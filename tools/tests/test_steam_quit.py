@@ -67,7 +67,7 @@ class SteamQuitTests(unittest.TestCase):
                 fields = notice.read_text().splitlines()
                 self.assertEqual(len(fields), 3, 'failure should show exactly one existing dialog')
                 self.assertEqual(fields[:2], ['--error', 'Steam Couldn’t ' + operation.capitalize()])
-                self.assertEqual(fields[2], 'Try again. If it keeps happening, send a bug report from Limen.')
+                self.assertEqual(fields[2], 'Try again. If it keeps happening, choose Report a Problem in Limen.')
                 self.assertFalse((home / '.local/share/Steam').exists())
                 # The recording parent owns its single error dialog even when
                 # this logger fails before it could start the inner wrapper.

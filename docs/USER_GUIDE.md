@@ -245,7 +245,7 @@ problem](TROUBLESHOOTING.md#reporting-a-problem) says what to send.
 ## Running a Windows program without Steam
 
 Double-click a Windows `.exe` or `.msi` file in Files or on the desktop. It
-opens with **Run with Limen Proton**. Download installers with the browser
+opens with **Run with Limen**. Download installers with the browser
 (they land in `~/Downloads`) or copy them in through a shared folder.
 
 - Each folder of programs gets its own Wine prefix (its own simulated
@@ -446,7 +446,7 @@ Shut down Linux before you power off or log out of the Mac:
 - Press **Cmd+Q**, use the **Power** toolbar button, or close the Limen window.
   Limen asks Linux to shut down and shows "Shutting Down…".
 - Or, inside Linux, open **Quick Settings** from the top bar and choose
-  **Shut Down…** → **Shut Down**. Open games and apps will quit.
+  **Shut Down…** → **Shut Down**. Open apps will quit.
 
 If Linux doesn't stop within 30 seconds, Limen says it is taking a while to
 shut down and offers **Force Stop**. Prefer waiting: Force Stop can interrupt
@@ -616,7 +616,7 @@ and start it again). Graphics routes apply to programs you open next.
 
 ### General
 
-Controls are grouped under Hardware, Connections, Storage and Privacy. Hover over an unavailable choice for a short explanation.
+Controls are grouped under Hardware, Connections, Storage, Updates and Privacy. On/off settings are switches. Hover over an unavailable control for a short explanation.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
@@ -627,7 +627,7 @@ Controls are grouped under Hardware, Connections, Storage and Privacy. Hover ove
 | **Clipboard** | Shares copied text: Off (default), Mac → Limen, Limen → Mac or Both Directions. Applies immediately. | Turn on to paste between Mac and Linux. |
 | **Disk size** | Maximum size of the Linux disk: 32 GB to 1 TB. It only grows, at the next VM start, and uses only the space actually written. | When games need more room. You can't shrink it later. |
 | **Keep a backup before updates** | Keeps one pre-update disk copy until an observed boot and verified clean shutdown; an existing valid backup is reused. Off by default. | An additional retained copy, separate from automatic interrupted-update recovery; no normal Restore Backup action is provided yet. |
-| **Storage** | **Delete Backup** removes the update backup; **Free Up Space…** deletes older versions of the disk. | To free Mac space after a successful update. |
+| **Free up space** | **Delete Backup** removes the update backup (greyed out when there isn't one); **Free Up Space…** deletes older versions of the disk. | To free Mac space after a successful update. |
 | **Cleanup** | **Retry Cleanup** runs storage cleanup again after Limen shuts down. | Only if cleanup reported a problem. |
 | **Share anonymous summaries** | Your answer to the first-start question: Share or Don't Share. **What is shared** → **Show Details…** lists what is and isn't sent. | Whenever you change your mind. |
 
@@ -648,9 +648,10 @@ The route pickers are **Direct3D 8**, **Direct3D 9**, **Direct3D 10**, **Direct3
 choices for that API and desktop. Changes apply to programs you open next; programs already running
 keep their route. See [Graphics routes explained](#graphics-routes-explained).
 
-**Desktop** chooses how the Linux desktop itself is drawn:
-Zink / Venus / KosmicKrisp (the default), VirGL / Apple OpenGL, or VirGL /
-ANGLE (legacy). Changing it needs a VM restart and resets API routes that
+**Desktop graphics** (under **Limen desktop**) chooses how the Linux desktop
+itself is drawn: **Vulkan · KosmicKrisp** (Zink over Venus, the default),
+**OpenGL 4.1 · Apple OpenGL** (VirGL), or **OpenGL 2.1 (Most compatible)**
+(VirGL over ANGLE). Changing it needs a VM restart and resets API routes that
 don't work with the new desktop.
 
 ### Sharing
@@ -661,7 +662,7 @@ don't work with the new desktop.
 
 ### Advanced
 
-Compatibility options are now in **Advanced → Game compatibility**. They need a restart. They apply to **every game
+Compatibility options are in **Advanced → Compatibility**. They need a restart. They apply to **every app
 in the session**, not to one title. To change something for a single game,
 use its Steam **Launch Options** instead, for example `VKD3D_FEATURE_LEVEL=12_1
 %command%`; launch options win over these settings. Each active option is
@@ -670,19 +671,19 @@ written to the game log.
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **Frame buffering** | 3 (default) or 2 frames queued for display. | 2 can lower input latency, at some risk of stutter. |
-| **Debug logs** | Extra Vulkan loader, DXVK and VirGL logging. Off by default. | Only when asked for graphics logs; it slows things down. |
-| **D3D12 feature level 12_0 (experimental)** | Turns on stricter sparse-memory behaviour in KosmicKrisp so Direct3D 12 can honestly report feature level 12_0. One conformance test still fails. | For a D3D12 game that needs 12_0; try this before claiming a level. |
+| **Graphics debug logs** | Extra Vulkan loader, DXVK and VirGL logging. Off by default. | Only when asked for graphics logs; it slows things down. |
+| **Direct3D 12 compatibility** | Turns on stricter sparse-memory behaviour in KosmicKrisp so Direct3D 12 can honestly report feature level 12_0. One conformance test still fails. | For a D3D12 game that needs 12_0; try this before claiming a level. |
 | **Report a different GPU** | Makes Direct3D games see an AMD RX 6800, NVIDIA RTX 3070 or Intel Arc A770 instead of the actual GPU. | For games that refuse to start on an unknown or Apple GPU. |
-| **D3D12 shader model 6.6 (experimental)** | Reports shader model 6.6 although Metal lacks the 64-bit atomics it includes. | For D3D12 games that refuse to start without 6.6. Shaders that really use 64-bit atomics still fail. |
-| **Claim a D3D12 feature level (experimental)** | Claims 12_0 or 12_1 regardless of what the GPU can do. Effects the GPU can't do are dropped silently or fail. | Last resort for a game that refuses to start; per game, prefer launch options. |
+| **Direct3D 12 shader model 6.6** | Reports shader model 6.6 although Metal lacks the 64-bit atomics it includes. | For D3D12 games that refuse to start without 6.6. Shaders that really use 64-bit atomics still fail. |
+| **Direct3D 12 feature level** | Claims 12_0 or 12_1 regardless of what the GPU can do. Effects the GPU can't do are dropped silently or fail. | Last resort for a game that refuses to start; per game, prefer launch options. |
 
-**Diagnostics** contains logging and cache controls. **Show Logs** opens
-Limen's saved session logs in Finder.
+**Diagnostics** contains logging and cache controls. **Saved logs → Show in
+Finder** opens Limen's saved session logs.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **Translation cache** | FEX's cache of translated x86 code: Off (Recommended, the default) or On (256 MB, Cleared at Restart). Next VM start. | Leave off unless you are comparing performance. |
-| **Game logs** | **Minimal (Recommended)**, the default, keeps only crash records; **Detailed for Every Game (Slower)** logs Proton, Wine, DXVK and VKD3D-Proton for every program. Logs are saved in `machines/default/game-logs`. Next VM start. | Prefer diagnostics mode for one game. Use Detailed only when you can't, and switch back: it can slow games noticeably. |
+| **Detailed app logs** | Off (the default) keeps only crash records; On logs Proton, Wine, DXVK and VKD3D-Proton for every program. Logs are saved in `machines/default/game-logs`. Next VM start. | Prefer diagnostics mode for one game. Use Detailed only when you can't, and switch back: it can slow games noticeably. |
 
 Developer tools are hidden. Developers can quit Limen, run
 `defaults write dev.limen.vm LimenDeveloperMode -bool true`, then reopen it.
@@ -692,8 +693,8 @@ you turn it on. Commands and file paths never appear in the window.
 
 | Developer setting | What it does | When to change it |
 | --- | --- | --- |
-| **SSH access (developer)** | Lets you `ssh` into Linux from this Mac only (127.0.0.1, port 38722), with a key Limen creates. Off by default. Next VM start. Needs Internet access on. | Developers and detailed bug hunting. **Connect with SSH → Copy Command** gives the exact command. |
-| **Recovery console (developer)** | A private text console into Linux through a socket on your Mac. Off by default. Next VM start. | When the desktop doesn't start and a developer asks for it. |
+| **SSH access** | Lets you `ssh` into Linux from this Mac only (127.0.0.1, port 38722), with a key Limen creates. Off by default. Next VM start. Needs Internet access on. | Developers and detailed bug hunting. **Connect with SSH → Copy Command** gives the exact command. |
+| **Recovery console** | A private text console into Linux through a socket on your Mac. Off by default. Next VM start. | When the desktop doesn't start and a developer asks for it. |
 
 Game logs land on the Mac in `machines/default/game-logs/` (see [Where Limen
 keeps its data](#where-limen-keeps-its-data)).

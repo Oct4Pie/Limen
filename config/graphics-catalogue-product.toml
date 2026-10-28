@@ -17,44 +17,44 @@ open-gl = "wined3d-zink-kosmickrisp"
 
 [options.drawable-count]
 label = "Frame buffering"
-description = "Two frames can feel more responsive. Three is the default."
+description = "Two can feel more responsive · three is the default"
 kind = "integer"
 values = [2, 3]
 default = 3
 restart_required = true
 
 [options.graphics-debug]
-label = "Debug logs"
-description = "Collects graphics logs to help fix problems."
+label = "Graphics debug logs"
+description = "Collects graphics logs to help fix problems"
 kind = "boolean"
 default = false
 restart_required = true
 
 [options.d3d12-feature-level-12]
-label = "Direct3D 12 compatibility (experimental)"
-description = "Helps some Direct3D 12 games start. Some may still have problems."
+label = "Direct3D 12 compatibility"
+description = "Helps some Direct3D 12 apps start"
 kind = "boolean"
 default = false
 restart_required = true
 
 [options.reported-gpu]
 label = "Report a different GPU"
-description = "For games that won’t start on an Apple GPU."
+description = "For apps that won’t start on an Apple GPU"
 kind = "choice"
 values = ["actual", "amd-rx-6800", "nvidia-rtx-3070", "intel-arc-a770"]
 default = "actual"
 restart_required = true
 
 [options.d3d12-shader-model-66]
-label = "D3D12 shader model 6.6 (experimental)"
-description = "Needed by some Direct3D 12 games. A few effects may not work."
+label = "Direct3D 12 shader model 6.6"
+description = "Needed by some apps · a few effects may not work"
 kind = "boolean"
 default = false
 restart_required = true
 
 [options.d3d12-claimed-feature-level]
-label = "Claim a D3D12 feature level (experimental)"
-description = "Tells games the GPU can do more than it can. Effects it can’t do are skipped."
+label = "Direct3D 12 feature level"
+description = "Claims more than the GPU supports"
 kind = "choice"
 values = ["actual", "12_0", "12_1"]
 default = "actual"

@@ -64,16 +64,19 @@ impl HomeState {
                 || "Limen’s disk needs repair before it can start.\nChoose Check Disk to look for problems, or Recover to repair it.".into(),
                 |reason| format!("{reason}\nChoose Check Disk or Recover.")))
         } else if stopped {
-            Some(self.refused_start.clone().unwrap_or_else(|| match disk {
-                VmDiskState::InUse { .. } => {
-                    "Limen’s disk is in use by another app. Quit that app, then choose Play.".into()
+            Some(self.refused_start.clone().unwrap_or_else(|| {
+                match disk {
+                    VmDiskState::InUse { .. } => {
+                        "Limen’s disk is in use by another app. Quit that app, then choose Start."
+                            .into()
+                    }
+                    VmDiskState::InvalidIdentity { message, .. }
+                    | VmDiskState::InspectionError { message, .. } => {
+                        format!("Limen can’t use its disk: {message}")
+                    }
+                    _ if matches!(lifecycle, VmLifecycleState::Failed { .. }) => failure.into(),
+                    _ => "Limen is off.\nChoose Start to turn it on.".into(),
                 }
-                VmDiskState::InvalidIdentity { message, .. }
-                | VmDiskState::InspectionError { message, .. } => {
-                    format!("Limen can’t use its disk: {message}")
-                }
-                _ if matches!(lifecycle, VmLifecycleState::Failed { .. }) => failure.into(),
-                _ => "Limen is off.\nPress Play to start.".into(),
             }))
         } else {
             None

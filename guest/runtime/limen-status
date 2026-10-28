@@ -54,10 +54,10 @@ def change_volume(change: str) -> None:
 
 def controls() -> None:
     state = mixer()
-    value = (f"{state.stdout.strip()}%" if state.returncode == 0
-             and state.stdout.strip().isdigit() else "Audio off")
+    level = (int(state.stdout.strip()) if state.returncode == 0
+             and state.stdout.strip().isdigit() else None)
     print("/usr/share/icons/Papirus/24x24/apps/preferences-system.svg")
-    print(f"Settings · {value}")
+    print("No Sound" if level is None else "Muted" if level == 0 else f"Volume {level}%")
 
 
 def main() -> None:

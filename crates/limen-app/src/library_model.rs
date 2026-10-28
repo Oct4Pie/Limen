@@ -651,7 +651,7 @@ impl LibraryModel {
         if let (Some(id), Some(title)) = (title_id, &title) {
             anyhow::ensure!(
                 title.title_id == id,
-                "title preference identity doesn't match its directory"
+                "title preference identity doesn’t match its directory"
             );
         }
         let resolved = resolve_graphics_preferences(&self.catalogue, &app, title.as_ref())?;
@@ -765,7 +765,7 @@ impl LibraryModel {
             });
         anyhow::ensure!(
             title.title_id == title_id,
-            "title preference identity doesn't match its directory"
+            "title preference identity doesn’t match its directory"
         );
         if let Some(value) = value {
             title
@@ -1637,12 +1637,7 @@ mod tests {
         assert_eq!(inherited[3].values, ["Use Limen Settings", "Off", "On"]);
         assert_eq!(
             inherited[4].values,
-            [
-                "Use Limen Settings",
-                "Use Available Features",
-                "12.0",
-                "12.1"
-            ]
+            ["Use Limen Settings", "Off", "12.0", "12.1"]
         );
 
         model

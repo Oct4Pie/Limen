@@ -1,5 +1,5 @@
 //! Plain session labels and bounded, local-only report inputs for `AppKit`.
-use crate::telemetry::{FrameTimeSource, Outcome, SessionRecord};
+use crate::telemetry::{Outcome, SessionRecord};
 use anyhow::{Result, ensure};
 use std::{
     fs,
@@ -27,7 +27,7 @@ pub fn outcome(record: &SessionRecord) -> String {
     } else if has(Outcome::Hang) {
         "Stopped responding".into()
     } else if has(Outcome::LaunchFailure) {
-        "Couldn't start".into()
+        "Couldn’t start".into()
     } else if has(Outcome::OutOfMemory) {
         "Ran out of memory".into()
     } else if has(Outcome::RendererFailure) {
@@ -64,14 +64,13 @@ pub fn frame_rate(record: &SessionRecord) -> String {
     if timing.total_us == 0 || timing.samples == 0 {
         return "Frame rate unavailable".into();
     }
-    let source = match record.performance.frame_time_source {
-        Some(FrameTimeSource::GamePresent) => "game presents",
-        Some(FrameTimeSource::VenusQueuePresentCall) => "Vulkan present calls",
-        Some(FrameTimeSource::NeptuneWsiPresentCall) => "graphics presenter calls",
-        None => return "Frame rate unavailable".into(),
-    };
+    // Only a labelled source is a frame rate; the source itself stays in the
+    // report's details.
+    if record.performance.frame_time_source.is_none() {
+        return "Frame rate unavailable".into();
+    }
     format!(
-        "Average {:.0} fps ({source})",
+        "Average {:.0} fps",
         timing.samples as f64 * 1_000_000.0 / timing.total_us as f64
     )
 }
@@ -80,7 +79,7 @@ pub fn frame_rate(record: &SessionRecord) -> String {
 /// observation. Keep that distinction in the label and retain each child.
 #[must_use]
 pub fn graphics_choice(record: &SessionRecord) -> String {
-    let mut rows: Vec<_> = record
+    let rows: Vec<_> = record
         .route
         .actual
         .iter()
@@ -94,9 +93,9 @@ pub fn graphics_choice(record: &SessionRecord) -> String {
                 _ => return None,
             };
             let driver = match fields.next()? {
-                "kosmickrisp" => " / KosmicKrisp",
-                "moltenvk" => " / MoltenVK",
-                "lavapipe" => " / Software",
+                "kosmickrisp" => " · KosmicKrisp",
+                "moltenvk" => " · MoltenVK",
+                "lavapipe" => " · Software",
                 "" => "",
                 _ => return None,
             };
@@ -115,40 +114,45 @@ pub fn graphics_choice(record: &SessionRecord) -> String {
             Some(format!("{name}: {family}{driver}.{reason}"))
         })
         .collect();
-    if let Some(counts) = &record.route.compiler {
-        rows.push(format!(
-            "Graphics preparation: {} converted, {} compatibility, {} internal stages; {} failed.",
-            counts.msc, counts.msl, counts.meta_msl, counts.failed
-        ));
-        for (reason, wait) in &counts.first_use_waits {
-            use limen_core::PipelineWaitReason as Reason;
-            let label = match reason {
-                Reason::OcclusionPrecise => "Counted visibility checks",
-                Reason::OcclusionBoolean => "Visibility checks",
-                Reason::PipelineStatistics => "Graphics counters",
-                Reason::Compute => "Compute effects",
-                Reason::Meta => "Internal graphics work",
-                Reason::Xfb => "Geometry capture",
-                Reason::BoundedTimeout => "Brief effect waits",
-                Reason::SkipDisabled => "Effects with skipping off",
-                Reason::TargetNotRepeated => "Protected one-off effects",
-                Reason::Ready => "Effects ready within the wait limit",
-                _ => "Other effect waits",
-            };
-            rows.push(format!(
-                "{label}: {} waits, {:.1} ms total, {:.1} ms longest; {} over 50 ms.",
-                wait.count,
-                std::time::Duration::from_nanos(wait.total_ns).as_secs_f64() * 1000.0,
-                std::time::Duration::from_nanos(wait.max_ns).as_secs_f64() * 1000.0,
-                wait.over_50_ms
-            ));
-        }
-    }
     if rows.is_empty() {
-        "Graphics choice hasn't been reported yet.".into()
+        "The graphics used weren’t recorded.".into()
     } else {
         rows.join("\n")
     }
+}
+
+/// Shader preparation counts and first-use waits, for developers.
+#[must_use]
+pub fn graphics_preparation(record: &SessionRecord) -> Option<String> {
+    let counts = record.route.compiler.as_ref()?;
+    let mut rows = vec![format!(
+        "Graphics preparation: {} converted, {} compatibility, {} internal stages; {} failed.",
+        counts.msc, counts.msl, counts.meta_msl, counts.failed
+    )];
+    for (reason, wait) in &counts.first_use_waits {
+        use limen_core::PipelineWaitReason as Reason;
+        let label = match reason {
+            Reason::OcclusionPrecise => "Counted visibility checks",
+            Reason::OcclusionBoolean => "Visibility checks",
+            Reason::PipelineStatistics => "Graphics counters",
+            Reason::Compute => "Compute effects",
+            Reason::Meta => "Internal graphics work",
+            Reason::Xfb => "Geometry capture",
+            Reason::BoundedTimeout => "Brief effect waits",
+            Reason::SkipDisabled => "Effects with skipping off",
+            Reason::TargetNotRepeated => "Protected one-off effects",
+            Reason::Ready => "Effects ready within the wait limit",
+            _ => "Other effect waits",
+        };
+        rows.push(format!(
+            "{label}: {} waits, {:.1} ms total, {:.1} ms longest; {} over 50 ms.",
+            wait.count,
+            std::time::Duration::from_nanos(wait.total_ns).as_secs_f64() * 1000.0,
+            std::time::Duration::from_nanos(wait.max_ns).as_secs_f64() * 1000.0,
+            wait.over_50_ms
+        ));
+    }
+    Some(rows.join("\n"))
 }
 
 /// A plain overview of the frozen report; full technical fields and exact
@@ -163,7 +167,7 @@ pub fn report_overview(preview: &crate::telemetry_store::ReportPreview) -> Strin
     if let Ok(record) = serde_json::from_value::<SessionRecord>(value["summary"].clone()) {
         let _ = writeln!(
             output,
-            "Session\n{}\nTime played: {}\n{}\n",
+            "{} · {}\n{}\n",
             outcome(&record),
             length(&record),
             frame_rate(&record)
@@ -178,13 +182,13 @@ pub fn report_overview(preview: &crate::telemetry_store::ReportPreview) -> Strin
         if logs.is_empty() {
             let _ = writeln!(output, "No logs available.");
         }
-        for (index, text) in logs.values().enumerate() {
-            let _ = writeln!(
-                output,
-                "\nLog {}\n{}",
-                index + 1,
-                text.as_str().unwrap_or_default()
-            );
+        for (index, (name, text)) in logs.iter().enumerate() {
+            let name = if name.is_empty() {
+                format!("Log {}", index + 1)
+            } else {
+                name.clone()
+            };
+            let _ = writeln!(output, "\n{name}\n{}", text.as_str().unwrap_or_default());
         }
     }
     if value.get("screenshot").is_some() {
@@ -192,7 +196,7 @@ pub fn report_overview(preview: &crate::telemetry_store::ReportPreview) -> Strin
     }
     let _ = writeln!(
         output,
-        "\nDetails shows the game's settings and all technical information included in the report."
+        "\nDetails shows the app’s settings and all technical information included in the report."
     );
     output
 }
@@ -263,7 +267,7 @@ mod tests {
         let mut record = record();
         assert_eq!(
             graphics_choice(&record),
-            "Graphics choice hasn't been reported yet."
+            "The graphics used weren’t recorded."
         );
         record.route.actual.insert(
             "process:Launcher.exe".into(),
@@ -275,7 +279,7 @@ mod tests {
         );
         assert_eq!(
             graphics_choice(&record),
-            "Launcher.exe: DXMT.\nWarframe.x64.exe: DXVK / KosmicKrisp. It also requests Direct3D 12, which needs this graphics setting."
+            "Launcher.exe: DXMT.\nWarframe.x64.exe: DXVK · KosmicKrisp. It also requests Direct3D 12, which needs this graphics setting."
         );
     }
 
@@ -288,7 +292,7 @@ mod tests {
         for (class, text) in [
             (Outcome::GameCrash, "Crashed"),
             (Outcome::Hang, "Stopped responding"),
-            (Outcome::LaunchFailure, "Couldn't start"),
+            (Outcome::LaunchFailure, "Couldn’t start"),
             (Outcome::OutOfMemory, "Ran out of memory"),
             (Outcome::RendererFailure, "Graphics stopped working"),
             (Outcome::CompileWorkerCrash, "Graphics had a problem"),
@@ -310,11 +314,9 @@ mod tests {
         }
         record.performance.game_frame_times = histogram.summary();
         assert_eq!(frame_rate(&record), "Frame rate unavailable");
-        record.performance.frame_time_source = Some(FrameTimeSource::VenusQueuePresentCall);
-        assert_eq!(
-            frame_rate(&record),
-            "Average 100 fps (Vulkan present calls)"
-        );
+        record.performance.frame_time_source =
+            Some(crate::telemetry::FrameTimeSource::VenusQueuePresentCall);
+        assert_eq!(frame_rate(&record), "Average 100 fps");
     }
     #[test]
     fn reports_save_the_frozen_preview_and_optional_attachment_without_transport() {
@@ -332,7 +334,7 @@ mod tests {
         .unwrap();
         let logs = vec![log_tail(&log).unwrap().unwrap()];
         let png = b"\x89PNG\r\n\x1a\nfixture";
-        let preview = ReportPreview::create(&record(), &logs, "Alice's problem", &["Alice".into()])
+        let preview = ReportPreview::create(&record(), &logs, "Alice’s problem", &["Alice".into()])
             .unwrap()
             .with_screenshot(png)
             .unwrap();
@@ -346,7 +348,7 @@ mod tests {
             assert!(!preview.contents().contains(private), "{private}");
             assert!(!report_overview(&preview).contains(private), "{private}");
         }
-        assert!(report_overview(&preview).contains("Time played: 42 min"));
+        assert!(report_overview(&preview).contains(" · 42 min"));
         assert!(!report_overview(&preview).contains("schema_version"));
         let path = dir.path().join("report.json");
         preview.save(&path).unwrap();

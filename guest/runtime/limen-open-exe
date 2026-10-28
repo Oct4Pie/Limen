@@ -100,7 +100,7 @@ if test "$status" != 0; then
     # Keep this text free of ASCII apostrophes: it is single-quoted below.
     failure_notice="The program quit unexpectedly (error $status)."
     if test "$status" = 124 && grep -q 'LIMEN_GAME_RECOVERY:closed game loader-lock owner' "$log"; then
-        failure_notice='The game didn’t close properly, so Limen stopped it. You can keep using Limen.'
+        failure_notice='The app didn’t close properly, so Limen stopped it. You can keep using Limen.'
         echo 'The game could not finish closing: Wine’s loader lock stayed blocked after its windows closed. Limen stopped this game prefix so the desktop can keep running. This was a recovered failure, not a normal game exit.' >>"$log"
     fi
     echo "launch failed (exit $status); see $log" >&2

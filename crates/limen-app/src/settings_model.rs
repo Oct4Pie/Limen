@@ -304,9 +304,9 @@ impl SettingsModel {
     pub fn desktop_labels() -> [&'static str; 4] {
         [
             "Choose a desktop profile",
-            "VirGL / ANGLE — compatibility (OpenGL 2.1)",
-            "VirGL / Apple OpenGL — experimental (OpenGL 4.1)",
-            "Zink / Venus / KosmicKrisp — experimental (Vulkan)",
+            "OpenGL 2.1 (Most compatible)",
+            "OpenGL 4.1 · Apple OpenGL",
+            "Vulkan · KosmicKrisp",
         ]
     }
 
@@ -1426,7 +1426,7 @@ impl SettingsModel {
 
     #[must_use]
     pub fn game_log_labels() -> [&'static str; 2] {
-        ["Detailed for Every Game (Slower)", "Minimal (Recommended)"]
+        ["Detailed for Every App (Slower)", "Minimal (Recommended)"]
     }
 
     #[must_use]
@@ -1544,7 +1544,7 @@ impl SettingsModel {
             .context("selected graphics stack is no longer in the catalogue")?;
         anyhow::ensure!(
             !Self::vulkan_only(stack),
-            "{} works only with Vulkan games. Choose it under Vulkan.",
+            "{} works only with Vulkan apps. Choose it under Vulkan.",
             stack.label
         );
         anyhow::ensure!(
@@ -2027,7 +2027,7 @@ pub(crate) fn option_values(option: &GraphicsOption) -> Vec<String> {
             .map(|value| {
                 match value.as_str() {
                     "actual" if values.iter().any(|value| value == "amd-rx-6800") => "This Mac",
-                    "actual" => "Use Available Features",
+                    "actual" => "Off",
                     "12_0" => "12.0",
                     "12_1" => "12.1",
                     "amd-rx-6800" => "AMD Radeon RX 6800",
@@ -3784,10 +3784,7 @@ mod tests {
         );
         assert!(options.iter().all(|option| option.supported));
         // A claimed level is a spoof, so it defaults to the honest answer.
-        assert_eq!(
-            options[0].values,
-            ["Use Available Features", "12.0", "12.1"]
-        );
+        assert_eq!(options[0].values, ["Off", "12.0", "12.1"]);
         assert_eq!(options[0].selected_index, 0);
         assert_eq!(options[1].values, ["Off", "On"]);
         assert_eq!(options[1].selected_index, 0);

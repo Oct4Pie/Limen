@@ -4,18 +4,63 @@
 use objc2::{MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBezelStyle, NSBorderType, NSBox, NSBoxType, NSButton, NSColor,
-    NSFont, NSPopUpButton, NSScrollView, NSTextField, NSTitlePosition, NSView,
+    NSFont, NSLineBreakMode, NSPopUpButton, NSScrollView, NSSwitch, NSTextField, NSTitlePosition,
+    NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use std::cell::Cell;
 
 const WIDTH: f64 = 640.0;
 const MARGIN: f64 = 24.0;
-const ROW_HEIGHT: f64 = 88.0;
+const ROW_HEIGHT: f64 = 52.0;
+const CARD_WIDTH: f64 = WIDTH - 2.0 * MARGIN;
+const CONTROL_WIDTH: f64 = 250.0;
+const CONTROL_X: f64 = CARD_WIDTH - 16.0 - CONTROL_WIDTH;
 
 pub(super) struct ChoiceRow {
     pub picker: Retained<NSPopUpButton>,
     pub detail: Retained<NSTextField>,
+    /// The visible control of an on/off row. Its hidden picker stays the
+    /// source of truth for actions and refreshes.
+    pub switch: Option<Retained<NSSwitch>>,
+}
+
+/// An on/off row's visible switch and the picker item that means "on".
+pub(super) struct SettingsSwitch {
+    pub switch: Retained<NSSwitch>,
+    pub picker: Retained<NSPopUpButton>,
+    pub on_index: isize,
+}
+
+impl SettingsSwitch {
+    /// Mirror the picker's value, availability and explanation.
+    pub fn sync(&self) {
+        let on_enabled = self
+            .picker
+            .itemAtIndex(self.on_index)
+            .is_none_or(|item| item.isEnabled());
+        self.switch.setState(isize::from(
+            self.picker.indexOfSelectedItem() == self.on_index,
+        ));
+        self.switch
+            .setEnabled(self.picker.isEnabled() && on_enabled);
+        let tip = self
+            .picker
+            .itemAtIndex(self.on_index)
+            .filter(|item| !item.isEnabled())
+            .and_then(|item| item.toolTip())
+            .or_else(|| self.picker.toolTip());
+        self.switch.setToolTip(tip.as_deref());
+    }
+
+    /// The picker index for the switch's current state.
+    pub fn selected_index(&self) -> isize {
+        if self.switch.state() == 1 {
+            self.on_index
+        } else {
+            1 - self.on_index
+        }
+    }
 }
 
 /// A vertically scrollable native pane; no controls can overflow the window
@@ -24,14 +69,22 @@ pub(super) struct SettingsForm {
     pub view: Retained<NSScrollView>,
     document: Retained<NSView>,
     top: Cell<f64>,
+    switches: std::cell::RefCell<Vec<SettingsSwitch>>,
     mtm: MainThreadMarker,
 }
 
 impl SettingsForm {
     pub fn section(&self, title: &str) {
-        let label = self.note(title, 22.0);
-        label.setFont(Some(&NSFont::boldSystemFontOfSize(12.0)));
+        let label = self.note(title, 18.0);
+        label.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
         label.setTextColor(Some(&NSColor::labelColor()));
+        // Keep a heading close to the card it names.
+        self.top.set(self.top.get() + 8.0);
+    }
+
+    /// The on/off rows built so far, for the owner to keep and refresh.
+    pub fn take_switches(&self) -> Vec<SettingsSwitch> {
+        self.switches.take()
     }
 
     /// Remove unused space below the last row, keeping the first row at the top.
@@ -73,6 +126,7 @@ impl SettingsForm {
             view,
             document,
             top: Cell::new(height - 82.0),
+            switches: std::cell::RefCell::new(Vec::new()),
             mtm,
         };
         form.text(
@@ -132,10 +186,13 @@ impl SettingsForm {
         let (top, detail) = self.row(group, index, label, detail);
         let picker = NSPopUpButton::initWithFrame_pullsDown(
             NSPopUpButton::alloc(self.mtm),
-            NSRect::new(NSPoint::new(216.0, top - 45.0), NSSize::new(360.0, 28.0)),
+            NSRect::new(
+                NSPoint::new(CONTROL_X, top - ROW_HEIGHT / 2.0 - 13.0),
+                NSSize::new(CONTROL_WIDTH, 26.0),
+            ),
             false,
         );
-        picker.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        picker.setFont(Some(&NSFont::systemFontOfSize(13.0)));
         picker.setToolTip(Some(&objc2_foundation::NSString::from_str(&format!(
             "{label}. {}",
             detail.stringValue()
@@ -144,11 +201,53 @@ impl SettingsForm {
             picker.addItemWithTitle(&objc2_foundation::NSString::from_str(value.as_ref()));
         }
         group.addSubview(&picker);
-        ChoiceRow { picker, detail }
+        ChoiceRow {
+            picker,
+            detail,
+            switch: None,
+        }
     }
 
-    /// A row of push buttons in the control column, left to right. The
-    /// caller sets each button's target and action.
+    /// An on/off row. `values` are the hidden picker's items and `on_index`
+    /// is the one the switch's "on" position selects.
+    pub fn toggle(
+        &self,
+        group: &NSView,
+        index: u32,
+        label: &str,
+        detail: &str,
+        values: &[impl AsRef<str>],
+        on_index: isize,
+    ) -> ChoiceRow {
+        let mut row = self.choice(group, index, label, detail, values);
+        row.picker.setHidden(true);
+        let top = group.bounds().size.height - f64::from(index) * ROW_HEIGHT;
+        let switch = NSSwitch::initWithFrame(
+            NSSwitch::alloc(self.mtm),
+            NSRect::new(NSPoint::ZERO, NSSize::new(10.0, 10.0)),
+        );
+        switch.setControlSize(objc2_app_kit::NSControlSize::Small);
+        let size = switch.fittingSize();
+        switch.setFrame(NSRect::new(
+            NSPoint::new(
+                // The small switch draws a few points inside its frame.
+                CARD_WIDTH - 13.0 - size.width,
+                top - ROW_HEIGHT / 2.0 - size.height / 2.0,
+            ),
+            size,
+        ));
+        group.addSubview(&switch);
+        self.switches.borrow_mut().push(SettingsSwitch {
+            switch: switch.clone(),
+            picker: row.picker.clone(),
+            on_index,
+        });
+        row.switch = Some(switch);
+        row
+    }
+
+    /// A row of push buttons, right-aligned in the control column and sized
+    /// to their titles. The caller sets each button's target and action.
     pub fn buttons(
         &self,
         group: &NSView,
@@ -158,22 +257,32 @@ impl SettingsForm {
         titles: &[&str],
     ) -> Vec<Retained<NSButton>> {
         let (top, _) = self.row(group, index, label, detail);
-        let mut x = 216.0;
-        titles
+        let buttons: Vec<_> = titles
             .iter()
             .map(|title| {
                 let button = NSButton::initWithFrame(
                     NSButton::alloc(self.mtm),
-                    NSRect::new(NSPoint::new(x, top - 46.0), NSSize::new(130.0, 30.0)),
+                    NSRect::new(NSPoint::ZERO, NSSize::new(10.0, 28.0)),
                 );
                 button.setTitle(&objc2_foundation::NSString::from_str(title));
                 button.setBezelStyle(NSBezelStyle::Push);
-                button.setFont(Some(&NSFont::systemFontOfSize(12.0)));
-                group.addSubview(&button);
-                x += 138.0;
+                button.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+                button.sizeToFit();
                 button
             })
-            .collect()
+            .collect();
+        let mut right = CARD_WIDTH - 16.0;
+        for button in buttons.iter().rev() {
+            let width = button.frame().size.width.max(88.0);
+            right -= width;
+            button.setFrame(NSRect::new(
+                NSPoint::new(right, top - ROW_HEIGHT / 2.0 - 14.0),
+                NSSize::new(width, 28.0),
+            ));
+            group.addSubview(button);
+            right -= 4.0;
+        }
+        buttons
     }
 
     /// Draw a row's label, detail and separator; return its top edge.
@@ -185,29 +294,49 @@ impl SettingsForm {
         detail: &str,
     ) -> (f64, Retained<NSTextField>) {
         let top = group.bounds().size.height - f64::from(index) * ROW_HEIGHT;
-        self.text(
-            group,
-            label,
-            NSRect::new(NSPoint::new(16.0, top - 36.0), NSSize::new(190.0, 30.0)),
-            12.5,
-            false,
-        );
-        let detail = self.text(
-            group,
-            detail,
-            NSRect::new(NSPoint::new(16.0, top - 81.0), NSSize::new(190.0, 44.0)),
-            10.5,
-            true,
-        );
+        let width = CONTROL_X - 28.0;
+        let title = self.line(group, label, 13.0, false);
+        title.setFrame(NSRect::new(
+            NSPoint::new(16.0, top - 26.0),
+            NSSize::new(width, 17.0),
+        ));
+        let detail = self.line(group, detail, 11.0, true);
+        detail.setFrame(NSRect::new(
+            NSPoint::new(16.0, top - 43.0),
+            NSSize::new(width, 15.0),
+        ));
         if index > 0 {
             let line = NSBox::initWithFrame(
                 NSBox::alloc(self.mtm),
-                NSRect::new(NSPoint::new(16.0, top), NSSize::new(560.0, 1.0)),
+                NSRect::new(NSPoint::new(16.0, top), NSSize::new(CARD_WIDTH - 32.0, 1.0)),
             );
             line.setBoxType(NSBoxType::Separator);
             group.addSubview(&line);
         }
         (top, detail)
+    }
+
+    /// A one-line label that truncates; its tooltip keeps the full text.
+    fn line(
+        &self,
+        parent: &NSView,
+        text: &str,
+        size: f64,
+        secondary: bool,
+    ) -> Retained<NSTextField> {
+        let label =
+            NSTextField::labelWithString(&objc2_foundation::NSString::from_str(text), self.mtm);
+        label.setFont(Some(&NSFont::systemFontOfSize(size)));
+        let color = if secondary {
+            NSColor::secondaryLabelColor()
+        } else {
+            NSColor::labelColor()
+        };
+        label.setTextColor(Some(&color));
+        label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        label.setToolTip(Some(&objc2_foundation::NSString::from_str(text)));
+        parent.addSubview(&label);
+        label
     }
 
     pub fn note(&self, text: &str, height: f64) -> Retained<NSTextField> {

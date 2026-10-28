@@ -242,7 +242,7 @@ class QuickSettings(Gtk.Window):
         self.shutdown_confirmation.set_no_show_all(True)
         self.shutdown_confirmation.pack_start(Gtk.Label(label="Shut down Limen?", xalign=0),
                                               False, False, 0)
-        warning = Gtk.Label(label="Open games and apps will quit.", xalign=0)
+        warning = Gtk.Label(label="Open apps will quit.", xalign=0)
         warning.get_style_context().add_class("secondary")
         self.shutdown_confirmation.pack_start(warning, False, False, 0)
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)

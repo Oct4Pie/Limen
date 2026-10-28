@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Run with Limen Proton
+Name=Run with Limen
 GenericName=Windows Program
 Comment=Run a Windows program or installer
 Exec=limen-open-exe %f

@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const PRIVACY_VERSION: u32 = 1;
-pub const PRIVACY_NOTICE: &str = "If you share, Limen sends the game's Steam ID, the graphics settings used, whether it started, crashed or hung, and its frame rate.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac.";
+pub const PRIVACY_NOTICE: &str = "If you share, Limen sends the app’s Steam ID, the graphics settings used, whether it started, crashed or hung, and its frame rate.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -44,7 +44,7 @@ pub struct ConsentRequired;
 
 impl std::fmt::Display for ConsentRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Choose whether to share anonymous game reports, then start Limen.")
+        f.write_str("Choose whether to share anonymous summaries, then start Limen.")
     }
 }
 impl std::error::Error for ConsentRequired {}

@@ -238,7 +238,8 @@ class AppCatalog(Gtk.ApplicationWindow):
                 transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
                 buttons=Gtk.ButtonsType.CLOSE, text=f"Couldn’t open {app.get_display_name()}",
             )
-            dialog.format_secondary_text(error.message)
+            print(f"Limen Apps launch failed: {error.message}", file=sys.stderr)
+            dialog.format_secondary_text("Try again. If it keeps happening, choose Report a Problem in Limen.")
             dialog.run()
             dialog.destroy()
             return

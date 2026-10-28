@@ -73,8 +73,8 @@ using Steam's launch options:
    or `12_0` if the game only needs that.
 3. Launch the game. Remove the line again if it doesn't help.
 
-Settings also has **Claim a D3D12 feature level (experimental)** and
-**D3D12 shader model 6.6 (experimental)**, but those apply to **every** game
+Settings also has **Direct3D 12 feature level** and
+**Direct3D 12 shader model 6.6**, but those apply to **every** game
 in the session, not one title. Prefer launch options, which also win over the
 Settings value. Some D3D12 games also need `VKD3D_SHADER_MODEL=6_6`, for
 example:
@@ -123,7 +123,7 @@ leftover debugging variables such as `PROTON_LOG=1`, `VKD3D_DEBUG=…`,
 every call and can make a game several times slower; Limen respects them
 because they were set on purpose. Remove them, and use the game's
 diagnostics mode ([Reporting a problem](#reporting-a-problem)) when you
-need logs. Also check that Settings → Advanced → **Game logs** is Minimal.
+need logs. Also check that Settings → Advanced → **Detailed app logs** is off.
 
 ### Steam's "Processing Vulkan shaders" is extremely slow or stuck at 0%
 
@@ -281,8 +281,8 @@ game, then let cloud sync finish. Right-click Steam in the dock and choose
 to close, then stops any stuck Steam processes after a short wait.
 
 Steam's own **Exit** menu can also leave it open. Use **Quit Steam** if that
-happens. If quitting fails, send a bug report from Limen and include the dialog
-text.
+happens. If quitting fails, choose Report a Problem in Limen and include the
+dialog text.
 
 ### Record With Steam does not start
 
@@ -296,7 +296,7 @@ closing, finish any Steam confirmation or cloud sync, then try again.
 
 **Recording Isn’t Ready** means the recording setup is missing or incomplete.
 Prepare recording again, then reopen the shortcut. **Recording Couldn’t Start**
-explains what to try next. If it keeps happening, send a bug report from Limen
+explains what to try next. If it keeps happening, choose Report a Problem in Limen
 and include the message.
 
 ### The browser is slow
@@ -408,7 +408,7 @@ the whole report and image, then choose **Save Report…**. **Details…** shows
 the exact saved contents. Nothing is sent when you save; there is no **Send**
 button until a destination exists.
 
-**View → Game History…** shows past sessions. A session that crashed, stopped
+**View → History…** shows past sessions. A session that crashed, stopped
 responding or couldn't start offers **Try Again with Diagnostics**. Close the
 game first if it's still open. You can also choose **Try Another Graphics
 Setting** when another supported option is available. If a game closes before
@@ -450,8 +450,8 @@ problem, run just that game in **diagnostics mode** while you reproduce it:
 - **Steam game icons on the desktop** start the game through Steam, so they
   follow the tool chosen in the game's Compatibility properties.
 - If neither entry is there after an update, quit and reopen Steam once. As a
-  last resort, Settings → Advanced → **Game logs** → **Detailed for Every
-  Game (Slower)** logs every game until you set it back.
+  last resort, turn on Settings → Advanced → **Detailed app logs**; it logs
+  every app until you turn it off.
 
 The logs land on your Mac, in:
 
@@ -463,7 +463,7 @@ In Finder use **Go → Go to Folder…** and paste that path. The `proton`
 folder has Proton/Wine logs; `launcher` has Limen's launcher records; crash
 records are kept even with minimal logging. Limen's own session logs are in
 `~/Library/Application Support/Limen/Logs/`.
-Use **Settings → Advanced → Show Logs** to open the session logs in Finder.
+Use **Settings → Advanced → Show in Finder** to open the session logs in Finder.
 
 **Check the logs before attaching them.** They can contain your macOS user
 name, folder names, and Steam account or persona names. Search for and

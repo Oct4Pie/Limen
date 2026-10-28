@@ -55,7 +55,7 @@ class GameFailureNoticeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 124)
             text = transcript.read_text()
-            reason = 'The game didn’t close properly, so Limen stopped it.'
+            reason = 'The app didn’t close properly, so Limen stopped it.'
             self.assertIn(reason, text)
             self.assertGreater(text.rfind(reason), text.rfind('wine-debug-139'))
             self.assertLessEqual((root / 'logs/unrelated-game.log').stat().st_size, 16 * 1024 * 1024)

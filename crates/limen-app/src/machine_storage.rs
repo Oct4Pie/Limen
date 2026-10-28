@@ -162,6 +162,12 @@ pub(crate) fn clone_backup(
     Ok(())
 }
 
+/// Whether an update backup exists to delete.
+#[must_use]
+pub fn has_update_backup(disks: &DiskStore) -> bool {
+    fs::symlink_metadata(backup_path(disks)).is_ok_and(|m| m.is_file())
+}
+
 /// # Errors
 /// Returns filesystem inspection errors. Allocated size includes shared APFS
 /// blocks: macOS doesn't expose a reliable per-file exclusive-block count.

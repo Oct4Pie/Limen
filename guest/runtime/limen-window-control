@@ -378,11 +378,11 @@ class Bridge:
                     finally:
                         os.close(fd)
                 except OSError as error:
-                    raise ValueError(f'Limen couldn’t force the app to quit: {error}') from error
+                    raise ValueError('Limen couldn’t force the app to quit.') from error
             else:
                 raise ValueError('Unknown window action')
         self.roundtrip()
-        return {'windows': list(self.windows.values())[:128], 'message': 'Request sent'}
+        return {'windows': list(self.windows.values())[:128], 'message': 'Request sent.'}
 
 
 class SteamLauncher:
@@ -606,7 +606,7 @@ class GuestControls:
             _, error = self._command([helper, setter, str(request['value'])])
             completed[control] = dict(
                 request, error=error is not None,
-                message=error or 'Change applied.')
+                message='Couldn’t make that change. Try again.' if error else 'Change applied.')
         values = {}
         sample_at = time.monotonic()
         for control, (helper, getter, _, minimum) in self.COMMANDS.items():
@@ -680,9 +680,10 @@ class WindowService:
             if self.bridge is not None:
                 self.bridge.sock.close()
                 self.bridge = None
-            message = (f'Guest window control lost its compositor connection: {error}. '
-                       'Refresh to reconnect; the last action may already have been sent.')
-            print(message, file=sys.stderr, flush=True)
+            print(f'Guest window control lost its compositor connection: {error}',
+                  file=sys.stderr, flush=True)
+            message = ('Lost touch with the Limen desktop. Refresh to reconnect; '
+                       'your last action may already have happened.')
             report = {'windows': [], 'message': message, 'error': True}
         report['guest_controls'] = self.controls.snapshot()
         inventory = self.catalogue.snapshot()

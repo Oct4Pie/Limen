@@ -47,7 +47,7 @@ impl SetupView {
         let detail = label(
             &content,
             mtm,
-            "Limen will set up everything it needs to run your Windows games. This only happens once.",
+            "Limen will set up everything it needs to run your Windows apps. This only happens once.",
             154.0,
             52.0,
             13.0,
@@ -114,9 +114,9 @@ impl SetupView {
             "Setting up Limen"
         }));
         self.detail.setStringValue(&NSString::from_str(if updating {
-            "Your games and saves stay as they are. If the update is interrupted, Limen safely undoes it and tries again."
+            "Your apps and saves stay as they are. If the update is interrupted, Limen safely undoes it and tries again."
         } else {
-            "Limen will set up everything it needs to run your Windows games. This only happens once."
+            "Limen will set up everything it needs to run your Windows apps. This only happens once."
         }));
         *self.current_status.borrow_mut() = value.message();
         self.tick();
@@ -193,7 +193,7 @@ impl SetupView {
         self.title
             .setStringValue(&NSString::from_str("Limen is ready"));
         self.detail.setStringValue(&NSString::from_str(
-            "Choose Start to open the desktop and play your games.",
+            "Choose Start to open the desktop and play.",
         ));
         self.status.setStringValue(&NSString::from_str(""));
         self.details.setHidden(true);

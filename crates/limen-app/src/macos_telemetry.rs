@@ -162,7 +162,7 @@ pub(super) fn check_offscreen(mtm: MainThreadMarker) -> Result<()> {
         false,
     );
     for _ in 0..2 {
-        add_session(&picker, "Game · Oct 23, 2026 · Crashed · 42 min", mtm);
+        add_session(&picker, "App · Oct 23, 2026 · Crashed · 42 min", mtm);
     }
     anyhow::ensure!(
         picker.numberOfItems() == 2,
@@ -176,20 +176,15 @@ pub(super) fn check_offscreen(mtm: MainThreadMarker) -> Result<()> {
     let prepare = alert(
         mtm,
         "Report a Problem",
-        "Describe what happened (optional). You'll review the report before saving it.",
+        "Describe what happened (optional). You’ll review the report before saving it.",
         &["Preview Report", "Cancel"],
     );
     prepare.setAccessoryView(Some(&form));
     let history = alert(
         mtm,
         "Crashed",
-        "Oct 23, 2026 · 42 min\nAverage 100 fps (Vulkan present calls)",
-        &[
-            "Done",
-            "Report a Problem…",
-            "Try Again with Diagnostics",
-            "Try Another Graphics Setting",
-        ],
+        "Oct 23, 2026 · 42 min\nAverage 100 fps\n\nWarframe.x64.exe: DXVK · KosmicKrisp.",
+        &["Done", "Report a Problem…", "Try Again…"],
     );
     let body = "Report details\n".repeat(500);
     let (scroll, text) = text_view(
@@ -207,9 +202,9 @@ pub(super) fn check_offscreen(mtm: MainThreadMarker) -> Result<()> {
         &fixture,
         &[(
             String::new(),
-            "Game stopped responding.\nNo personal details in this fixture.".into(),
+            "App stopped responding.\nNo personal details in this fixture.".into(),
         )],
-        "The game froze when I opened the menu.",
+        "The app froze when I opened the menu.",
         &[],
     )?;
     let review = report_review(mtm, &preview, None);
@@ -285,7 +280,7 @@ impl AppDelegate {
         alert(
             self.mtm(),
             title,
-            "Please try again. You can find more information in Limen's logs.",
+            "Please try again. You can find more information in Limen’s logs.",
             &["OK"],
         )
         .runModal();
@@ -333,7 +328,7 @@ impl AppDelegate {
         if records.is_empty() {
             alert(
                 self.mtm(),
-                "No Games Played Yet",
+                "No Apps Played Yet",
                 "Your sessions will appear here after you play.",
                 &["OK"],
             )
@@ -347,7 +342,7 @@ impl AppDelegate {
         );
         for record in &records {
             let name = game.as_ref().map_or_else(
-                || record.identity.executable_name.as_deref().unwrap_or("Game"),
+                || record.identity.executable_name.as_deref().unwrap_or("App"),
                 |(_, name, _)| name.as_str(),
             );
             add_session(
@@ -364,7 +359,7 @@ impl AppDelegate {
         loop {
             let choose = alert(
                 self.mtm(),
-                "Game History",
+                "History",
                 "Choose a session to see how it went.",
                 &["View Session", "Done"],
             );
@@ -386,34 +381,48 @@ impl AppDelegate {
             let alternative =
                 available && !self.history_graphics_choices(&title_id, record)?.is_empty();
             let retry = available && labels::can_retry(record);
+            // Three buttons at most, so the alert keeps a single row.
             let mut buttons = vec!["Done", "Report a Problem…"];
             if retry {
-                buttons.push("Try Again with Diagnostics");
+                buttons.push("Try Again…");
             }
-            if retry && alternative {
-                buttons.push("Try Another Graphics Setting");
-            }
-            let detail = alert(
-                self.mtm(),
-                &labels::outcome(record),
-                &format!(
-                    "{} · {}\n{}\n\n{}",
-                    date(self.mtm(), record.started_unix_seconds),
-                    labels::length(record),
-                    labels::frame_rate(record),
-                    labels::graphics_choice(record)
-                ),
-                &buttons,
+            let mut text = format!(
+                "{} · {}\n{}\n\n{}",
+                date(self.mtm(), record.started_unix_seconds),
+                labels::length(record),
+                labels::frame_rate(record),
+                labels::graphics_choice(record)
             );
+            if super::developer_mode()
+                && let Some(preparation) = labels::graphics_preparation(record)
+            {
+                text = format!("{text}\n\n{preparation}");
+            }
+            let detail = alert(self.mtm(), &labels::outcome(record), &text, &buttons);
             match detail.runModal() {
                 1001 => self.report_record(record)?,
                 1002 if retry => {
-                    self.retry_history_game(&title_id, true)?;
-                    break;
-                }
-                1003 if retry && alternative => {
-                    self.open_title_settings_from_history(&title_id);
-                    break;
+                    let mut choices = vec!["Play with Diagnostics", "Cancel"];
+                    if alternative {
+                        choices.insert(1, "Change Graphics…");
+                    }
+                    let again = alert(
+                        self.mtm(),
+                        "Try Again",
+                        "Play with diagnostics to collect extra information for this launch, or change this app’s graphics first. Nothing is sent automatically.",
+                        &choices,
+                    );
+                    match again.runModal() {
+                        1000 => {
+                            self.retry_history_game(&title_id, true)?;
+                            break;
+                        }
+                        1001 if alternative => {
+                            self.open_title_settings_from_history(&title_id);
+                            break;
+                        }
+                        _ => {}
+                    }
                 }
                 _ => {}
             }
@@ -464,8 +473,8 @@ impl AppDelegate {
         {
             alert(
                 self.mtm(),
-                "Close the Game First",
-                "Quit the game in Steam, then try again.",
+                "Close the App First",
+                "Quit the app, then try again.",
                 &["OK"],
             )
             .runModal();
@@ -479,17 +488,6 @@ impl AppDelegate {
         // forced process termination, Steam config or prefix replacement.
         if !self.history_retry_ready(title_id)? {
             return Ok(());
-        }
-        if diagnostics {
-            let confirm = alert(
-                self.mtm(),
-                "Try Again with Diagnostics",
-                "Limen will collect extra information for this launch. Nothing is sent automatically.",
-                &["Play", "Cancel"],
-            );
-            if confirm.runModal() != 1000 {
-                return Ok(());
-            }
         }
         let views = self.prepare_library_window(self.mtm());
         *views.selected_title_id.borrow_mut() = Some(title_id.to_owned());
@@ -523,7 +521,7 @@ impl AppDelegate {
                 windows_exception: None,
                 performance: Performance::default(),
                 wsi: None,
-                unavailable: vec!["No game session selected".into()],
+                unavailable: vec!["No session selected".into()],
             };
             return self.report_record(&record);
         }
@@ -533,7 +531,7 @@ impl AppDelegate {
             false,
         );
         for record in &records {
-            let name = record.identity.executable_name.as_deref().unwrap_or("Game");
+            let name = record.identity.executable_name.as_deref().unwrap_or("App");
             add_session(
                 &picker,
                 &format!(
@@ -547,7 +545,7 @@ impl AppDelegate {
         let choose = alert(
             self.mtm(),
             "Report a Problem",
-            "Choose the session you'd like to report.",
+            "Choose the session you’d like to report.",
             &["Continue", "Cancel"],
         );
         choose.setAccessoryView(Some(&picker));
@@ -564,7 +562,7 @@ impl AppDelegate {
         let prepare = alert(
             mtm,
             "Report a Problem",
-            "Describe what happened (optional). You'll review the report before saving it.",
+            "Describe what happened (optional). You’ll review the report before saving it.",
             &["Preview Report", "Cancel"],
         );
         prepare.setAccessoryView(Some(&form));
@@ -598,7 +596,7 @@ impl AppDelegate {
                 Ok(None) => {}
                 Err(error) => {
                     eprintln!("Report log omitted: {error:#}");
-                    logs.push((String::new(), "This log couldn't be read.".into()));
+                    logs.push((String::new(), "This log couldn’t be read.".into()));
                 }
             }
         }
@@ -650,7 +648,7 @@ impl AppDelegate {
                 eprintln!("Save report: {error:#}");
                 alert(
                     mtm,
-                    "Couldn't Save Report",
+                    "Couldn’t Save Report",
                     "Choose a new name or a different folder and try again.",
                     &["OK"],
                 )
