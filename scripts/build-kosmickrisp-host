@@ -91,7 +91,7 @@ msc_warm_workers_patch_sha256=7b9074830bd85fe26b4cfb2704539ab12be4011a0e86d8375b
 msc_audit_patch="$project_dir/patches/kosmickrisp/0151-msc-pipeline-audit.patch"
 msc_audit_patch_sha256=8691a6d1ed5f74aa51230906a6a7dcc976994a0d1d4c260ac7278537439c99dd
 msc_audit_source="$project_dir/tools/kk_msc_audit.h"
-msc_audit_source_sha256=2a8da7ead50a5d0bef1b467b09495aa3ae63530e2d8fa05cd42d99a150a3d6a2
+msc_audit_source_sha256=d99e4db74f6a6a92488d9aabb2b607325589718f43165d0323944f158a08ce1b
 msc_prune_patch="$project_dir/patches/kosmickrisp/0152-msc-prune-disabled-emulation.patch"
 msc_prune_patch_sha256=9ddd9fa653eb0dcf680d0e6b28b2a4363d119a7ccf2c03e0896eee321e1e63fa
 msc_no_unroll_patch="$project_dir/patches/kosmickrisp/0132-msc-skip-dxil-loop-unroll.patch"
@@ -125,13 +125,13 @@ graphics_key_patch_sha256=293d93eac35953350744a2d8365818e46f0152d8b96b8241cc61b0
 pipeline_futures_patch="$project_dir/patches/kosmickrisp/0149-msc-pipeline-futures.patch"
 pipeline_futures_patch_sha256=8df141f506c68dbcf900124543deae40b820228bb3fe22a0ec04a93d5b98871b
 pipeline_future_source="$project_dir/tools/kk_pipeline_future.h"
-pipeline_future_source_sha256=81689309ab6c7fcc0e0db7d07643e9774f2962d49a396016c97aed65a9df27c0
+pipeline_future_source_sha256=91f8f1e3096f82e24de082621fd5a23d88f548307dd1ab6ccf0af65e4f6f7232
 msc_futures_source="$project_dir/tools/kk_msc_futures.h"
-msc_futures_source_sha256=e4eec1d0f91fe26e3f81c2dc3c7ba75653a5eec3de97e4ab541516a9b7ed434c
+msc_futures_source_sha256=035445637249962978004a656d50bffad262535585dba9b0b59d459a18def097
 draw_skip_patch="$project_dir/patches/kosmickrisp/0153-warframe-pending-draw-policy.patch"
 draw_skip_patch_sha256=68545b2a60cf005c9260c345923f7fbe58a811d74d7d38405ff8b4769917ee69
 draw_skip_source="$project_dir/tools/kk_draw_skip.h"
-draw_skip_source_sha256=475e560dc24a8714fa6b55e99717eb5775fe5ae2d6c4ab2ddbf39dd9939e60fb
+draw_skip_source_sha256=1fe89bab04ec975efada095291673986bb75b71e6cd1e622aa8cde5feb70d483
 compile_qos_patch="$project_dir/patches/kosmickrisp/0154-end-to-end-compile-qos.patch"
 compile_qos_patch_sha256=69af90f0558fd8512c562429ad022c31ee91af0427f254f84c2bfa5cef11e6b4
 compile_qos_source="$project_dir/tools/kk_compile_qos.h"
@@ -148,6 +148,8 @@ occlusion_skip_patch="$project_dir/patches/kosmickrisp/0159-warframe-occlusion-d
 occlusion_skip_patch_sha256=c460e79d97a174aa34df2b60cb940b0613566b3012c807fc51c063420bc112ce
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
+host_hot_path_patch="$project_dir/patches/kosmickrisp/0161-host-hot-path-and-lazy-workers.patch"
+host_hot_path_patch_sha256=7f035e5f727e7afebc9b1f54575987ebfb7d2a5b70061a76a5be0ad7ca90144c
 msc_bundler="$project_dir/tools/msc_bundle.py"
 msc_bundler_sha256=a240e564ba365c0de071f3c044461498b0dcfdc92b45dbbf9763e4e2dd544ddd
 msc_bundle_notice="$project_dir/docs/third-party/metal-shader-converter/NOTICE"
@@ -157,8 +159,8 @@ msc_sdk_verifier_sha256=81bbfc35e62f10335a9b499f6fb12aef0ad288227e3f2b4029e7f189
 msc_sdk_manifest="$project_dir/config/metal-shader-converter.json"
 msc_sdk_manifest_sha256=f58472711f37c631efa17f075fc93eea7a425ad012024e2e502dfdf218ae97a2
 if test -n "$msc_sdk"; then
-    case "$source_dir" in "$project_dir"/build/results/msc-backend-*/source) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/source' >&2; exit 2;; esac
-    case "$output_dir" in "$project_dir"/build/results/msc-backend-*/driver) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/driver' >&2; exit 2;; esac
+    case "$source_dir" in "$project_dir"/build/results/*/source) ;; *) echo 'MSC requires a separate build/results/*/source' >&2; exit 2;; esac
+    case "$output_dir" in "$project_dir"/build/results/*/driver) ;; *) echo 'MSC requires a separate build/results/*/driver' >&2; exit 2;; esac
     test "$(shasum -a 256 "$msc_sdk_verifier" | awk '{print $1}')" = "$msc_sdk_verifier_sha256"
     test "$(shasum -a 256 "$msc_sdk_manifest" | awk '{print $1}')" = "$msc_sdk_manifest_sha256"
     test "$(shasum -a 256 "$msc_bundler" | awk '{print $1}')" = "$msc_bundler_sha256"
@@ -867,6 +869,9 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$occlusion_skip_patch" | awk '{print $1}')" = "$occlusion_skip_patch_sha256"
     git -C "$build_source_dir" apply --check "$occlusion_skip_patch"
     git -C "$build_source_dir" apply "$occlusion_skip_patch"
+    test "$(shasum -a 256 "$host_hot_path_patch" | awk '{print $1}')" = "$host_hot_path_patch_sha256"
+    git -C "$build_source_dir" apply --check "$host_hot_path_patch"
+    git -C "$build_source_dir" apply "$host_hot_path_patch"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
@@ -1176,6 +1181,8 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'title_gpl_patch_sha256=%s\n' "$title_gpl_patch_sha256"
         printf 'wait_reasons_patch_sha256=%s\n' "$wait_reasons_patch_sha256"
         printf 'occlusion_skip_patch_sha256=%s\n' "$occlusion_skip_patch_sha256"
+        printf 'host_hot_path_patch_sha256=%s\n' "$host_hot_path_patch_sha256"
+        printf 'msc_worker_start_policy=compile-demand\n'
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"

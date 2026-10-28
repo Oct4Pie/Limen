@@ -3,6 +3,10 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <time.h>
+#include <spawn.h>
+#include <sys/wait.h>
+
+extern char **environ;
 
 struct gate {
    pthread_mutex_t mutex;
@@ -224,67 +228,89 @@ static void check_compute_queue(bool qos)
    assert(!unsetenv("LIMEN_KK_COMPILE_QOS"));
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-#ifdef __APPLE__
-   /* With one background executor blocked, urgent work uses the reserved
-    * executor rather than waiting for a background compile to finish. */
-   assert(!setenv("LIMEN_KK_COMPILE_QOS", "1", 1));
-   {
-      struct kk_future_pool burst_pool;
-      struct gate burst_gate;
-      atomic_int burst_runs = 0, burst_frees = 0;
-      struct kk_future *jobs[503];
-      gate_init(&burst_gate);
-      assert(kk_future_pool_init(&burst_pool, 4));
-      for (unsigned i = 0; i < 3; ++i)
-         jobs[i] = submit(&burst_pool, NULL, &burst_gate, &burst_runs, &burst_frees, 0);
-      gate_wait_entered(&burst_gate, 3);
-      for (unsigned i = 3; i < 503; ++i)
-         jobs[i] = submit(&burst_pool, NULL, NULL, &burst_runs, &burst_frees, 0);
-      pthread_mutex_lock(&burst_pool.mutex);
-      unsigned pending = burst_pool.pending;
-      pthread_mutex_unlock(&burst_pool.mutex);
-      assert(pending == 503 && atomic_load(&burst_runs) == 3);
-      struct timespec start, finish;
-      clock_gettime(CLOCK_MONOTONIC, &start);
-      assert(kk_future_wait(jobs[502], false) == 0);
-      clock_gettime(CLOCK_MONOTONIC, &finish);
-      assert(atomic_load(&burst_runs) == 4); // none of the 499 older jobs won
-      long long urgent_ns = (finish.tv_sec - start.tv_sec) * 1000000000ll
-                          + finish.tv_nsec - start.tv_nsec;
-      printf("pipeline burst: background_pending=%u urgent_wait_ns=%lld older_background_started=0\n",
-             pending, urgent_ns);
-      gate_open(&burst_gate);
-      for (unsigned i = 0; i < 503; ++i) {
-         assert(kk_future_wait(jobs[i], false) == 0);
-         kk_future_unref(jobs[i]);
-      }
-      kk_future_pool_finish(&burst_pool);
-      gate_finish(&burst_gate);
-      assert(atomic_load(&burst_frees) == 503);
+   if (argc == 2 && strcmp(argv[1], "general")) {
+      assert(!strcmp(argv[1], "qos-on") || !strcmp(argv[1], "qos-off"));
+      check_compute_queue(!strcmp(argv[1], "qos-on"));
+      return 0;
    }
-   struct kk_future_pool priority_pool;
-   struct gate background_gate;
-   atomic_int priority_runs = 0, priority_frees = 0;
-   gate_init(&background_gate);
-   assert(kk_future_pool_init(&priority_pool, 2));
-   struct kk_future *background = submit(&priority_pool, NULL, &background_gate,
-      &priority_runs, &priority_frees, 0);
-   gate_wait_entered(&background_gate, 1);
-   struct kk_future *urgent = submit(&priority_pool, NULL, NULL,
-      &priority_runs, &priority_frees, 0);
-   assert(kk_future_wait(urgent, false) == 0);
-   assert(atomic_load(&priority_runs) == 2);
-   gate_open(&background_gate);
-   assert(kk_future_wait(background, false) == 0);
-   kk_future_unref(urgent); kk_future_unref(background);
-   kk_future_pool_finish(&priority_pool);
-   gate_finish(&background_gate);
-   assert(!unsetenv("LIMEN_KK_COMPILE_QOS"));
+   if (argc == 1) {
+#ifdef __APPLE__
+      /* With one background executor blocked, urgent work uses the reserved
+       * executor rather than waiting for a background compile to finish. */
+      assert(!setenv("LIMEN_KK_COMPILE_QOS", "1", 1));
+      {
+         struct kk_future_pool burst_pool;
+         struct gate burst_gate;
+         atomic_int burst_runs = 0, burst_frees = 0;
+         struct kk_future *jobs[503];
+         gate_init(&burst_gate);
+         assert(kk_future_pool_init(&burst_pool, 4));
+         for (unsigned i = 0; i < 3; ++i)
+            jobs[i] = submit(&burst_pool, NULL, &burst_gate, &burst_runs, &burst_frees, 0);
+         gate_wait_entered(&burst_gate, 3);
+         for (unsigned i = 3; i < 503; ++i)
+            jobs[i] = submit(&burst_pool, NULL, NULL, &burst_runs, &burst_frees, 0);
+         pthread_mutex_lock(&burst_pool.mutex);
+         unsigned pending = burst_pool.pending;
+         pthread_mutex_unlock(&burst_pool.mutex);
+         assert(pending == 503 && atomic_load(&burst_runs) == 3);
+         struct timespec start, finish;
+         clock_gettime(CLOCK_MONOTONIC, &start);
+         assert(kk_future_wait(jobs[502], false) == 0);
+         clock_gettime(CLOCK_MONOTONIC, &finish);
+         assert(atomic_load(&burst_runs) == 4); // none of the 499 older jobs won
+         long long urgent_ns = (finish.tv_sec - start.tv_sec) * 1000000000ll
+                             + finish.tv_nsec - start.tv_nsec;
+         printf("pipeline burst: background_pending=%u urgent_wait_ns=%lld older_background_started=0\n",
+                pending, urgent_ns);
+         gate_open(&burst_gate);
+         for (unsigned i = 0; i < 503; ++i) {
+            assert(kk_future_wait(jobs[i], false) == 0);
+            kk_future_unref(jobs[i]);
+         }
+         kk_future_pool_finish(&burst_pool);
+         gate_finish(&burst_gate);
+         assert(atomic_load(&burst_frees) == 503);
+      }
+      struct kk_future_pool priority_pool;
+      struct gate background_gate;
+      atomic_int priority_runs = 0, priority_frees = 0;
+      gate_init(&background_gate);
+      assert(kk_future_pool_init(&priority_pool, 2));
+      struct kk_future *background = submit(&priority_pool, NULL, &background_gate,
+         &priority_runs, &priority_frees, 0);
+      gate_wait_entered(&background_gate, 1);
+      struct kk_future *urgent = submit(&priority_pool, NULL, NULL,
+         &priority_runs, &priority_frees, 0);
+      assert(kk_future_wait(urgent, false) == 0);
+      assert(atomic_load(&priority_runs) == 2);
+      gate_open(&background_gate);
+      assert(kk_future_wait(background, false) == 0);
+      kk_future_unref(urgent); kk_future_unref(background);
+      kk_future_pool_finish(&priority_pool);
+      gate_finish(&background_gate);
+      assert(!unsetenv("LIMEN_KK_COMPILE_QOS"));
 #endif
-   check_compute_queue(false);
-   check_compute_queue(true);
+      /* Options are fixed at first use. Exercise each policy in a fresh process. */
+      for (unsigned i = 0; i < 2; ++i) {
+         char *child_argv[] = {argv[0], i ? "qos-on" : "qos-off", NULL};
+         pid_t child;
+         assert(!posix_spawn(&child, argv[0], NULL, NULL, child_argv, environ));
+         int status;
+         assert(waitpid(child, &status, 0) == child);
+         assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+      }
+      char *general_argv[] = {argv[0], "general", NULL};
+      pid_t general;
+      assert(!posix_spawn(&general, argv[0], NULL, NULL, general_argv, environ));
+      int status;
+      assert(waitpid(general, &status, 0) == general);
+      assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+      return 0;
+   }
+   assert(!setenv("LIMEN_KK_COMPILE_QOS", "0", 1));
    check_urgent_queue_and_bounded_wait();
    for (unsigned i = 0; i < 50; ++i) {
       check_parallel_and_orphaned_running();

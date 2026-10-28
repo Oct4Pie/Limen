@@ -238,6 +238,12 @@ int main(int argc,char **argv) {
         .descriptorType=separate?VK_DESCRIPTOR_TYPE_SAMPLER:VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=late_images};
     vkUpdateDescriptorSets(d,1,&late,0,0);
     if(submit_wait(d,queue,cmd)) return 2;
+    const char *repeat_env=getenv("LIMEN_LEAN_TEST_RESUBMITS");
+    unsigned repeats=repeat_env?strtoul(repeat_env,0,10):1;
+    REQUIRE(repeats>=1 && repeats<=10000);
+    for(unsigned repeat=1;repeat<repeats;repeat++)
+        if(submit_wait(d,queue,cmd)) return 2;
+    fprintf(stderr,"MSC_CUSTOM_BORDER_RESUBMITS count=%u\n",repeats);
     fprintf(stderr,"MSC_CUSTOM_BORDER_PHASE end=dispatches\n");
     unsigned failures=0;
     const unsigned arm_kind[ARMS]={1,0,2,2,0,1,2,3,0};

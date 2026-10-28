@@ -13,6 +13,11 @@ static uint64_t monotonic_ns(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) abort();
     return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + ts.tv_nsec;
 }
+static uint64_t thread_cpu_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)) abort();
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + ts.tv_nsec;
+}
 #define CHECK(call) do { VkResult r=(call); if (r!=VK_SUCCESS) { \
  fprintf(stderr,"%s: %d\n",#call,r); exit(1); } } while (0)
 
@@ -302,17 +307,19 @@ int main(int argc,char **argv) {
     VkClearValue clear={.color={.float32={17.0f/255,51.0f/255,85.0f/255,1}}};
     VkRenderPassBeginInfo rpbi={.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,.renderPass=rp,.framebuffer=fb,.renderArea=rect,.clearValueCount=1,.pClearValues=&clear};
     vkCmdBeginRenderPass(cmd,&rpbi,VK_SUBPASS_CONTENTS_INLINE);
-    uint64_t recording_ns=0;
+    uint64_t recording_ns=0,recording_cpu_ns=0;
     if(record_only){
         VkRect2D scissor={{0,0},{tile,height}};
         vkCmdSetScissor(cmd,0,1,&scissor);
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelines[0]);
         uint64_t begin_ns=monotonic_ns();
+        uint64_t begin_cpu_ns=thread_cpu_ns();
         for(unsigned i=0;i<draw_repeats;i++){
             VkDeviceSize offset=16,size=(vary_binding && (i&1))?48:64;
             vkCmdBindVertexBuffers2(cmd,0,1,&buffers[0],&offset,&size,NULL);
             vkCmdDraw(cmd,3,1,0,0);
         }
+        recording_cpu_ns=thread_cpu_ns()-begin_cpu_ns;
         recording_ns=monotonic_ns()-begin_ns;
     } else for(uint32_t i=0;i<3;i++){
         if(i==1 && override && expect_rejection)continue;
@@ -342,9 +349,10 @@ int main(int argc,char **argv) {
     CHECK(vkEndCommandBuffer(cmd));
     VkFence fence=VK_NULL_HANDLE;
     if(record_only){
-        printf("{\"mode\":\"record-only\",\"output_verified\":false,\"draws\":%u,\"binding_changes\":%s,\"recording_ns\":%llu,\"ns_per_draw\":%.3f}\n",
+        printf("{\"mode\":\"record-only\",\"output_verified\":false,\"draws\":%u,\"binding_changes\":%s,\"recording_ns\":%llu,\"ns_per_draw\":%.3f,\"recording_cpu_ns\":%llu,\"cpu_ns_per_draw\":%.3f}\n",
             draw_repeats,vary_binding?"true":"false",(unsigned long long)recording_ns,
-            (double)recording_ns/draw_repeats);
+            (double)recording_ns/draw_repeats,(unsigned long long)recording_cpu_ns,
+            (double)recording_cpu_ns/draw_repeats);
         goto cleanup_commands;
     }
     VkSubmitInfo submit={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cmd};

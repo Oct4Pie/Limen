@@ -110,7 +110,7 @@ kk_msc_query_mask(struct kk_cmd_buffer *cmd)
 void
 kk_msc_draw_audit(struct kk_cmd_buffer *cmd, bool admitted)
 {
-   if (!debug_get_bool_option("LIMEN_KK_QUERY_AUDIT", false)) return;
+   if (!kk_msc_query_audit_enabled()) return;
    uint32_t mask = kk_msc_query_mask(cmd);
    for (unsigned i = 0; i < 5; ++i) if (mask & (1u << i)) {
       cmd->msc_query_attempted[i]++;
@@ -122,7 +122,7 @@ kk_msc_draw_audit(struct kk_cmd_buffer *cmd, bool admitted)
 void
 kk_msc_query_audit_end(struct kk_cmd_buffer *cmd)
 {
-   if (!cmd->msc_draw_index || !debug_get_bool_option("LIMEN_KK_QUERY_AUDIT", false)) return;
+   if (!cmd->msc_draw_index || !kk_msc_query_audit_enabled()) return;
    static const char *names[5] = {"meta", "occlusion-precise", "occlusion-boolean", "pipeline-statistics", "xfb"};
    /* Count command-encoding attempts/admissions, not displayed GPU draws.
     * Multiple active query bits may count the same draw. Recording identity

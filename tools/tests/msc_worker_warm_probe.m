@@ -57,9 +57,8 @@ __attribute__((visibility("default"))) int kk_msc_worker_run(int input, int outp
 static void *second_device(void *unused)
 {
    (void)unused;
-   while (!atomic_load(&spawns)) usleep(1000);
    assert(msc_worker_pool_hold(true));
-   assert(atomic_load(&spawns) == 4);
+   assert(atomic_load(&spawns) == 0);
    assert(msc_worker_pool_hold(false));
    return NULL;
 }
@@ -87,12 +86,13 @@ __attribute__((visibility("default"))) int warm_probe(void)
    bool ready = msc_worker_pool_hold(true);
    if (warm && !bad) assert(!pthread_join(other, NULL));
    unsigned before = atomic_load(&spawns);
+   assert(ready && before == 0);
    if (bad) {
-      assert(!ready);
-      assert(before == 1 && msc_pool.live == 0 && msc_pool.idle_count == 0);
+      assert(!msc_worker_get(msc_worker_now() + 2000000000));
+      assert(atomic_load(&spawns) == 1 && msc_pool.live == 0 && msc_pool.idle_count == 0);
    } else {
       assert(ready);
-      assert(before == (warm ? 4u : 0u));
+      assert(before == 0);
       struct msc_worker *workers[4];
       unsigned background = 0;
       if (reserve) msc_waiter_urgent = &background;
@@ -108,7 +108,7 @@ __attribute__((visibility("default"))) int warm_probe(void)
          usleep(20000);
          assert(!atomic_load(&reserved_acquired));
          pthread_mutex_lock(&msc_pool.lock);
-         assert(msc_pool.idle_count == 1);
+         assert(msc_pool.live == 3 && msc_pool.idle_count == 0);
          pthread_mutex_unlock(&msc_pool.lock);
          __atomic_store_n(&promoted, 1, __ATOMIC_RELEASE);
          msc_pool_priority_changed(NULL);
@@ -130,6 +130,9 @@ __attribute__((visibility("default"))) int warm_probe(void)
    }
    msc_worker_pool_hold(false);
    assert(msc_pool.live == 0 && msc_pool.idle_count == 0);
+   assert(msc_worker_pool_hold(true));
+   assert(msc_pool.live == 0 && msc_pool.idle_count == 0);
+   assert(msc_worker_pool_hold(false));
    printf("warm=%d bad=%d reserved=%d spawns_before_requests=%u spawns_total=%u passed=1\n",
           warm, bad, reserve, before, atomic_load(&spawns));
    return 0;

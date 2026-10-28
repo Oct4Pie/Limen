@@ -3,6 +3,10 @@
 #include "vk_instance.h"
 #include "vk_alloc.h"
 
+DEBUG_GET_ONCE_BOOL_OPTION(msc_pipeline_promote, "LIMEN_KK_PIPELINE_PROMOTE", true)
+DEBUG_GET_ONCE_BOOL_OPTION(msc_pipeline_dedupe, "LIMEN_KK_PIPELINE_DEDUPE", true)
+DEBUG_GET_ONCE_BOOL_OPTION(msc_future_wait_idle, "LIMEN_KK_FUTURE_WAIT_IDLE", false)
+
 struct kk_msc_future_data {
    struct kk_device *dev;
    struct kk_msc_recipe *recipe;
@@ -169,7 +173,7 @@ static bool
 msc_future_pool_init(struct kk_device *dev)
 {
    fprintf(stderr, "LIMEN_QUERY_AUDIT:enabled=%d\n",
-      debug_get_bool_option("LIMEN_KK_QUERY_AUDIT", false));
+      kk_msc_query_audit_enabled());
    fprintf(stderr, "LIMEN_COMPILE_QOS:phase=policy enabled=%d\n", kk_compile_qos_enabled());
    msc_draw_skip_init(dev);
    const VkAllocationCallbacks *normal = vk_default_allocator();
@@ -184,8 +188,8 @@ msc_future_pool_init(struct kk_device *dev)
         !dev->msc->draw_skip_mode && !kk_msc_observed_enabled()) ||
        !kk_msc_requested() || application_allocator) {
       fprintf(stderr, "LIMEN_PIPELINE_FUTURES:enabled=0 threads=0 promote=%d dedupe=%d reason=%s\n",
-         debug_get_bool_option("LIMEN_KK_PIPELINE_PROMOTE", true),
-         debug_get_bool_option("LIMEN_KK_PIPELINE_DEDUPE", true),
+         debug_get_option_msc_pipeline_promote(),
+         debug_get_option_msc_pipeline_dedupe(),
          application_allocator ? "application-allocator" : "policy");
       return true;
    }
@@ -204,8 +208,8 @@ msc_future_pool_init(struct kk_device *dev)
    }
    dev->msc->future_pool = pool;
    fprintf(stderr, "LIMEN_PIPELINE_FUTURES:enabled=1 threads=%u promote=%d dedupe=%d\n",
-      count, debug_get_bool_option("LIMEN_KK_PIPELINE_PROMOTE", true),
-      debug_get_bool_option("LIMEN_KK_PIPELINE_DEDUPE", true));
+      count, debug_get_option_msc_pipeline_promote(),
+      debug_get_option_msc_pipeline_dedupe());
    return true;
 }
 
@@ -236,7 +240,7 @@ VkResult
 kk_msc_future_drain(struct kk_device *dev)
 {
    if (!dev->msc || !dev->msc->future_pool ||
-       !debug_get_bool_option("LIMEN_KK_FUTURE_WAIT_IDLE", false))
+       !debug_get_option_msc_future_wait_idle())
       return VK_SUCCESS;
    int64_t started = os_time_get_nano();
    VkResult result = kk_future_pool_drain(dev->msc->future_pool);
@@ -273,7 +277,7 @@ kk_msc_defer(struct kk_device *dev, uint32_t count,
    }
    msc_future_identity(data);
    uint8_t key[32];
-   bool keyed = debug_get_bool_option("LIMEN_KK_PIPELINE_DEDUPE", true);
+   bool keyed = debug_get_option_msc_pipeline_dedupe();
    // Retain the proven MSC dedupe key for its supported stage shapes. MSL
    // compatibility jobs still run on the pool, with their complete inputs,
    // but do not borrow a key which omits embedded sampler state.
@@ -344,7 +348,7 @@ kk_msc_future_status(struct kk_shader *shader, bool wait)
    if (!job)
       return VK_SUCCESS;
    if (wait) {
-      return kk_future_wait(job, debug_get_bool_option("LIMEN_KK_PIPELINE_PROMOTE", true));
+      return kk_future_wait(job, debug_get_option_msc_pipeline_promote());
    }
    int32_t result;
    return kk_future_ready_result(job, &result) ? result : VK_NOT_READY;

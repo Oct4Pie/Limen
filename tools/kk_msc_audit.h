@@ -1,10 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Diagnostic identity only; excluded from compiler keys. */
-static bool
-msc_audit_enabled(void)
-{
-   return debug_get_bool_option("LIMEN_KK_MSC_AUDIT", false);
-}
+DEBUG_GET_ONCE_BOOL_OPTION(msc_audit, "LIMEN_KK_MSC_AUDIT", false)
+#define msc_audit_enabled debug_get_option_msc_audit
 
 static void
 msc_audit_lowering(nir_shader *nir, const char *phase)

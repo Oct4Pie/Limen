@@ -57,15 +57,25 @@ struct kk_future {
    void (*destroy)(void *);
 };
 
-#ifdef __APPLE__
-static _Thread_local struct kk_future *kk_future_current;
+static bool kk_compile_qos;
+static pthread_once_t kk_compile_qos_once = PTHREAD_ONCE_INIT;
+
+static void
+kk_compile_qos_init(void)
+{
+   const char *value = getenv("LIMEN_KK_COMPILE_QOS");
+   kk_compile_qos = value && !strcmp(value, "1");
+}
 
 static bool
 kk_compile_qos_enabled(void)
 {
-   const char *value = getenv("LIMEN_KK_COMPILE_QOS");
-   return value && !strcmp(value, "1");
+   pthread_once(&kk_compile_qos_once, kk_compile_qos_init);
+   return kk_compile_qos;
 }
+
+#ifdef __APPLE__
+static _Thread_local struct kk_future *kk_future_current;
 
 /* Called while holding the job's pool mutex. FD lifetime is protected by that
  * same mutex: a completed request detaches before its worker can be reused. */
@@ -323,8 +333,7 @@ kk_future_submit(struct kk_future_pool *pool, const uint8_t *key, bool compute, 
       job->hash_next = pool->buckets[key[0]];
       pool->buckets[key[0]] = job;
    }
-   const char *qos = getenv("LIMEN_KK_COMPILE_QOS");
-   if (compute && qos && !strcmp(qos, "1")) {
+   if (compute && kk_compile_qos_enabled()) {
       /* Compute cannot skip first use. Keep urgent requests first, followed
        * by FIFO compute work, ahead of speculative graphics variants. */
       struct kk_future **link = &pool->head;
