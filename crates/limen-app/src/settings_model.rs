@@ -779,10 +779,13 @@ impl SettingsModel {
             .stacks
             .iter()
             .map(|stack| {
-                if stack.launchable {
-                    format!("{}{}", stack.label, status_suffix(stack.status))
+                let label = friendly_stack_label(&stack.label);
+                if !stack.launchable {
+                    format!("{label} (Unavailable)")
+                } else if stack.status == limen_core::GraphicsStackStatus::Diagnostic {
+                    format!("{label} (Troubleshooting)")
                 } else {
-                    format!("{} (Unavailable)", stack.label)
+                    label
                 }
             })
             .collect()
@@ -1923,33 +1926,55 @@ pub fn api_display_name(api: limen_core::GraphicsApiFamily) -> &'static str {
     }
 }
 
-/// Plain-language maturity for a picker label; stable paths need no suffix.
+/// The short name a player picks from: translator and Mac graphics driver,
+/// e.g. `DXVK · KosmicKrisp`. Transports appear only to tell apart two
+/// choices that would otherwise read the same.
+#[must_use]
+pub fn friendly_stack_label(label: &str) -> String {
+    let parts: Vec<&str> = label.split(" / ").map(str::trim).collect();
+    let translator = match parts.first().copied().unwrap_or_default() {
+        "Neptune" | "DXMT" => return "DXMT".into(),
+        "Venus" | "Vulkan" => "Vulkan",
+        "OpenGL" => "OpenGL",
+        name if name.starts_with("Wine vkd3d") => "Wine vkd3d",
+        name => name,
+    };
+    let zink = parts.iter().any(|part| part.ends_with("Zink"));
+    let gfxstream = parts.contains(&"gfxstream");
+    let driver = parts.last().copied().unwrap_or_default();
+    let driver = match driver {
+        "LLVMpipe" | "Lavapipe" => "Software",
+        "KosmicKrisp" | "MoltenVK" | "ANGLE" | "Apple OpenGL" => driver,
+        _ => "",
+    };
+    let mut name = translator.to_owned();
+    if zink && translator != "Zink" {
+        name.push_str(" (Zink)");
+    }
+    if !driver.is_empty() && parts.len() > 1 {
+        name.push_str(" · ");
+        name.push_str(driver);
+    }
+    if gfxstream {
+        name.push_str(" · gfxstream");
+    }
+    name
+}
+
+/// Picker label: the short name, plus a warning where one applies. Status
+/// words like "Experimental" add nothing when every choice carries them.
 pub(crate) fn api_stack_label(
     api: limen_core::GraphicsApiFamily,
     stack: &limen_core::GraphicsStack,
 ) -> String {
     let suffix = if crate::vm_service::api_route_warning(api, &stack.id).is_some() {
-        " (Experimental · Not recommended)"
+        " (Not recommended)"
+    } else if stack.status == limen_core::GraphicsStackStatus::Diagnostic {
+        " (Troubleshooting)"
     } else {
-        status_suffix(stack.status)
+        ""
     };
-    // Keep the warning readable in the native picker's fixed-width control.
-    let label = if stack.id == "wined3d-zink-kosmickrisp"
-        && crate::vm_service::api_route_warning(api, &stack.id).is_some()
-    {
-        "WineD3D / Zink"
-    } else {
-        &stack.label
-    };
-    format!("{label}{suffix}")
-}
-
-fn status_suffix(status: limen_core::GraphicsStackStatus) -> &'static str {
-    match status {
-        limen_core::GraphicsStackStatus::Stable => "",
-        limen_core::GraphicsStackStatus::Experimental => " (Experimental)",
-        limen_core::GraphicsStackStatus::Diagnostic => " (Troubleshooting)",
-    }
+    format!("{}{suffix}", friendly_stack_label(&stack.label))
 }
 
 fn api_key(api: limen_core::GraphicsApiFamily) -> &'static str {
@@ -3685,10 +3710,7 @@ mod tests {
                     continue;
                 }
                 let index = index.unwrap();
-                assert!(
-                    model.api_stack_labels(api)[index]
-                        .ends_with("(Experimental · Not recommended)")
-                );
+                assert!(model.api_stack_labels(api)[index].ends_with("(Not recommended)"));
                 assert!(crate::vm_service::api_route_warning(api, id).is_some());
                 assert!(!FRESH_API_STACKS.contains(&(api, id)));
                 assert_ne!(

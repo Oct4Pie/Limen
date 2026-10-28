@@ -259,40 +259,52 @@ opens with **Run with Limen Proton**. Download installers with the browser
 To capture logs for one program, right-click it and choose **Open With** →
 **Run with Diagnostics**. A double-click still runs it normally.
 
+## Library
+
+Open **View → Library…** (⌘L). Every app is listed in the sidebar with its
+icon and a short status: last played, size, **Running**, **Downloading** or
+**Needs setup**. Type in **Search** to filter. The list updates by itself
+when Steam installs or removes an app.
+
+Select an app to see when you last played it, your total play time, its
+size and the graphics it uses. **Play** (or Return, or a double-click) starts
+it; if Limen isn't running yet, Play starts Limen first. Apps you added
+yourself need Limen to be running. While an app starts or runs, the button
+says so. The **…** menu has **History…**, **Report a Problem…** and
+**Windows Components…** for that app.
+
+**Add App…** at the bottom of the sidebar lets you choose a Windows app,
+installer or shortcut. Windows programs opened outside Steam also appear
+after Limen has seen them run; moving the program creates a new entry, while
+updating it in place keeps its settings. An app marked **Needs setup** was
+found in an install record but needs its program: select it and choose
+**Choose App…**. Adding an app doesn't start it. **Missing** means its program
+is no longer at the saved location.
+
 ## Settings for one app
 
-In the next pre-release, open **View → Library…**, select an app,
-then choose **Settings…**. Steam apps appear by name and icon when available.
-Windows programs opened outside Steam appear after Limen has seen them run;
-moving the program creates a new entry, while updating it in place keeps its settings.
+In Library, select an app and choose **Settings…**.
 
-Library discovery is still being tested and isn't in the Revelations comparison
-build. In the next discovery build, **Add App…** lets you choose a Windows app,
-installer or shortcut. An app marked **Needs setup** was found in an install
-record but needs its executable: select it and choose **Link App…**.
-Adding or linking an app doesn't start it. **Missing** means its program is no
-longer at the saved location. Continue opening standalone apps from the desktop.
+**Graphics** lists the graphics types the app was seen using. Each menu
+starts on **Default**, which names what it uses now, for example
+**Default (DXVK · KosmicKrisp)**. Changing one type leaves the others on
+their defaults. Choose **All graphics types** to see the rest. A blue dot
+marks anything changed for this app.
 
-**Use Limen Settings** follows your choices in Settings. Choose **Customize**
-to change a graphics API or compatibility option for this app. APIs detected
-while the app ran appear first. Each API can still use **Use Limen
-Settings**, so changing Direct3D 11 leaves the other APIs alone. The menus
-show saved/default choices before the first support check, then narrow to
-the choices available for your setup.
+**Performance** has **Faster shader preparation** (on by default) and
+**Cold-scene effects**, which defaults to **Skip until ready**: a new effect
+may appear a moment late while its shaders prepare. Choose **Off** to wait
+for every effect instead. Changing either keeps a separate set of prepared
+shaders, so the first launch with a new combination can take longer.
 
-Changes apply the next time the app starts. If it is running, the sheet
-says so. **Reset to Limen Settings** removes this app's custom choices;
-it keeps your saves and Windows setup. These settings survive Limen updates.
-Open standalone apps from the desktop; the Library's Play button starts
-Steam apps.
+**Advanced** holds rarely needed choices: reporting a different GPU, D3D12
+compatibility claims, **Extra shader preparation** (leave it Off; it can add
+pauses) and fine control of cold-scene effects. It opens by itself when one
+of them is changed.
 
-**Faster shader preparation** and **Cold-scene effects** are separate choices
-under **Customize**. Faster preparation defaults to **On**. Cold-scene effects
-defaults to **Skip until ready**: a new effect may appear a moment late while
-its shaders prepare. Choose **Off** to wait for every effect instead. Changing
-either choice keeps a separate set of prepared shaders, so the first launch
-with a new combination can take longer. Reset restores both defaults.
-Leave **Extra shader preparation** Off for normal play; it can add pauses.
+Changes apply the next time the app starts; the sheet says so if the app is
+running. **Reset to Defaults** removes this app's changes and keeps your
+saves and Windows setup. These settings survive Limen updates.
 
 If a graphics choice is known to be incompatible, or a recorded session
 failed with that choice, Limen asks before changing it. Choose the suggested
@@ -320,7 +332,7 @@ later in Settings › General › **Share anonymous summaries**. **What is
 shared** → **Show Details…** lists exactly what is and isn't sent.
 
 Choose **View → History…** to see past sessions, even with the desktop
-closed. In **Library**, select an app and choose **History…** to see just
+closed. In **Library**, select an app and choose **…** → **History…** to see just
 its sessions. Each entry shows when it ran, how long it lasted,
 and what happened. Frame rate appears when available, with its measurement
 source. Desktop redraws never count as game frames.
@@ -332,8 +344,8 @@ the request expires after five minutes. Close the game first if it's still
 running. **Try Another Graphics Setting** appears when another supported choice
 is available. You choose the setting before playing again.
 
-Choose **Help → Report a Problem…**, or **Report a Problem…** for the selected
-game in Library. Add a description if you like. **Include a Screenshot** lets
+Choose **Help → Report a Problem…**, or **…** → **Report a Problem…** for the
+selected app in Library. Add a description if you like. **Include a Screenshot** lets
 you choose an image; Limen doesn't take a screenshot of your screen. Review
 the scrubbed text and any image, then choose **Save Report…**. **Details…**
 shows the exact saved contents. Recent logs may include activity from other

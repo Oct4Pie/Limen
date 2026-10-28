@@ -274,6 +274,29 @@ impl LibraryModel {
             .or_else(|| self.catalogue.stacks.iter().find(matching))
             .map(|s| s.id.clone())
     }
+    /// What "Default" means for each API: the app-wide choice, by short name.
+    /// # Errors
+    /// Returns malformed preferences or catalogue errors.
+    pub fn default_api_stack_labels(
+        &self,
+        capabilities: Option<&RuntimeCapabilities>,
+    ) -> Result<std::collections::BTreeMap<limen_core::GraphicsApiFamily, String>> {
+        let mut settings =
+            crate::settings_model::SettingsModel::open(self.root.clone(), &self.catalogue_path)?;
+        settings.set_capabilities(capabilities);
+        Ok(crate::settings_model::API_FAMILIES
+            .iter()
+            .filter_map(|&api| {
+                let id = settings.preferences().graphics.stack_for_api(api)?;
+                let stack = self.catalogue.stacks.iter().find(|s| s.id == id)?;
+                Some((
+                    api,
+                    crate::settings_model::friendly_stack_label(&stack.label),
+                ))
+            })
+            .collect())
+    }
+
     /// Per-API controls inherit independently; changing one never pins the others.
     /// # Errors
     /// Returns malformed preferences or catalogue errors.
@@ -602,11 +625,29 @@ impl LibraryModel {
         &self,
         title_id: Option<&str>,
     ) -> Result<Vec<GraphicsOptionSetting>> {
-        let app = self.store.load_app()?;
         let title = title_id
             .map(|id| self.store.load_title(id))
             .transpose()?
             .flatten();
+        self.compatibility_settings_for(title_id, title.as_ref())
+    }
+
+    /// The same controls as [`Self::title_compatibility_settings`] with this
+    /// title's saved overrides removed: what Reset would show.
+    ///
+    /// # Errors
+    /// Returns an error for invalid app preferences or catalogue values.
+    pub fn title_default_settings(&self, title_id: &str) -> Result<Vec<GraphicsOptionSetting>> {
+        self.compatibility_settings_for(Some(title_id), None)
+    }
+
+    fn compatibility_settings_for(
+        &self,
+        title_id: Option<&str>,
+        title: Option<&limen_core::TitlePreferences>,
+    ) -> Result<Vec<GraphicsOptionSetting>> {
+        let title = title.cloned();
+        let app = self.store.load_app()?;
         if let (Some(id), Some(title)) = (title_id, &title) {
             anyhow::ensure!(
                 title.title_id == id,
@@ -1011,11 +1052,7 @@ mod tests {
                 .unwrap();
             let (_, choices, selected) = rows.iter().find(|(key, _, _)| *key == api).unwrap();
             assert_eq!(choices[*selected].0, id);
-            assert!(
-                choices[*selected]
-                    .1
-                    .ends_with("(Experimental · Not recommended)")
-            );
+            assert!(choices[*selected].1.ends_with("(Not recommended)"));
             let saved = model.store.load_title("steam-480").unwrap().unwrap();
             assert_eq!(
                 limen_core::resolve_graphics_preferences_for_api(
