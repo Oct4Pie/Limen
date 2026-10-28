@@ -51,7 +51,13 @@ int main(int argc, char **argv) {
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
                     escaped = str(path).replace(' ', r'\040')
-                    raw = f'1000-2000 r-xp 00000000 00:01 123 {escaped}\n'
+                    # Real Wine maps include anonymous and bracketed entries
+                    # before the PE main image; these must not end selection.
+                    raw = ('00010000-00012000 r--p 00000000 00:01 123 /opt/wine/l_intl.nls\n'
+                           '00020000-00022000 ---p 00000000 00:00 0 \n'
+                           '00022000-00420000 rw-p 00000000 00:00 0\n'
+                           '00420000-00450000 rw-p 00000000 00:00 0 [heap]\n'
+                           f'140000000-140001000 r--p 00000000 00:01 123 {escaped}\n')
                 maps.write_text(raw)
                 run = subprocess.run([str(binary), str(maps), str(install)],
                                      env=env, capture_output=True, text=True, check=True)

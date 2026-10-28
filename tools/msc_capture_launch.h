@@ -89,6 +89,9 @@ static inline int limen_capture_mapped_image(FILE *maps, const char *root)
         if (!strchr(line, '\n')) return 0; /* No truncated or ambiguous paths. */
         if (sscanf(line, "%*s %*s %*s %*s %*s %n", &offset) != 0 || offset <= 0) continue;
         const char *path = line + offset;
+        /* Anonymous and bracketed mappings have no executable file path.
+         * scanf's trailing whitespace can consume their newline entirely. */
+        if (*path != '/') continue;
         size_t i = 0;
         while (*path && *path != '\n' && i + 1 < sizeof(decoded)) {
             if (path[0] == '\\' && path[1] >= '0' && path[1] <= '7' &&
