@@ -60,6 +60,9 @@ struct Stream {
 pub(crate) struct PresentStreams {
     streams: BTreeMap<String, Stream>,
     selected: Option<String>,
+    // A stream once matched to the focused game stays chosen over helpers
+    // (launchers, overlays) that keep presenting after the game stops.
+    focused_choice: Option<String>,
     watchdog_sequence: Option<(String, u64)>,
 }
 
@@ -240,8 +243,17 @@ impl PresentStreams {
             })
             .copied()
             .collect::<Vec<_>>();
+        if focused.len() == 1 {
+            self.focused_choice = Some(focused[0].0.clone());
+        }
+        let kept = self
+            .focused_choice
+            .as_ref()
+            .filter(|name| presenting.iter().any(|(candidate, _)| candidate == name));
         let choice = if focused.len() == 1 {
             Some(focused[0].0.clone())
+        } else if let Some(name) = kept {
+            Some(name.clone())
         } else if live.len() == 1 {
             Some(live[0].0.clone())
         } else if presenting.len() == 1 {
@@ -492,6 +504,52 @@ mod tests {
             Some(FrameTimeSource::VenusQueuePresentCall)
         );
         assert_eq!(performance.present_calls, Some(100)); // never 300
+    }
+
+    #[test]
+    fn focused_game_is_kept_when_only_a_helper_keeps_presenting() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut streams = PresentStreams::default();
+        let mut helper = snapshot(id, 41, 10, 1);
+        helper.app_name = "SocialClubHelper.exe".into();
+        let helper_name = format!("{id}.41.0.present.json");
+        let game_name = format!("{id}.42.0.present.json");
+        streams
+            .observe(&helper_name, helper, Duration::ZERO)
+            .unwrap();
+        streams
+            .observe(&game_name, snapshot(id, 42, 100, 1), Duration::ZERO)
+            .unwrap();
+        let mut performance = Performance::default();
+        let mut unavailable = Vec::new();
+        let mut watchdog = HangWatchdog::default();
+        streams.apply(
+            &mut performance,
+            &mut unavailable,
+            &mut watchdog,
+            Duration::ZERO,
+            Some("Warframe.exe"),
+        );
+        assert_eq!(performance.present_calls, Some(100));
+        // The game exits; its overlay keeps presenting and takes focus.
+        let mut game = snapshot(id, 42, 100, 2);
+        game.completed = true;
+        streams
+            .observe(&game_name, game, Duration::from_secs(10))
+            .unwrap();
+        let mut helper = snapshot(id, 41, 20, 2);
+        helper.app_name = "SocialClubHelper.exe".into();
+        streams
+            .observe(&helper_name, helper, Duration::from_secs(10))
+            .unwrap();
+        streams.apply(
+            &mut performance,
+            &mut unavailable,
+            &mut watchdog,
+            Duration::from_secs(10),
+            Some("steamwebhelper"),
+        );
+        assert_eq!(performance.present_calls, Some(100));
     }
 
     #[test]
