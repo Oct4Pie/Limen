@@ -1970,7 +1970,7 @@ pub fn friendly_stack_label(label: &str) -> String {
     let driver = parts.last().copied().unwrap_or_default();
     let driver = match driver {
         "LLVMpipe" | "Lavapipe" => "Software",
-        "KosmicKrisp" | "MoltenVK" | "ANGLE" | "Apple OpenGL" => driver,
+        "KosmicKrisp" | "MoltenVK" | "MoltenVK (fallback)" | "ANGLE" | "Apple OpenGL" => driver,
         _ => "",
     };
     let mut name = translator.to_owned();
@@ -2445,6 +2445,12 @@ mod tests {
                 .graphics
                 .stack_for_api(limen_core::GraphicsApiFamily::Vulkan),
             Some("venus-moltenvk")
+        );
+        assert!(
+            reopened
+                .api_stack_labels(limen_core::GraphicsApiFamily::Vulkan)
+                .iter()
+                .any(|label| label == "Vulkan · MoltenVK (fallback)")
         );
     }
 
