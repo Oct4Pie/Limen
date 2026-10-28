@@ -1644,17 +1644,26 @@ mod tests {
 
     #[test]
     fn native_api_never_borrows_the_d3d11_default() {
-        for api in [GraphicsApiFamily::Vulkan, GraphicsApiFamily::D3d12] {
-            assert!(matches!(
-                resolve_graphics_preferences_for_api(
-                    &catalogue(),
-                    &AppPreferences::default(),
-                    None,
-                    Some(api)
-                ),
-                Err(PreferencesError::NoDefaultForApi(_))
-            ));
-        }
+        assert_eq!(
+            resolve_graphics_preferences_for_api(
+                &catalogue(),
+                &AppPreferences::default(),
+                None,
+                Some(GraphicsApiFamily::Vulkan)
+            )
+            .unwrap()
+            .stack,
+            "venus-kosmickrisp"
+        );
+        assert!(matches!(
+            resolve_graphics_preferences_for_api(
+                &catalogue(),
+                &AppPreferences::default(),
+                None,
+                Some(GraphicsApiFamily::D3d12)
+            ),
+            Err(PreferencesError::NoDefaultForApi(_))
+        ));
     }
 
     #[test]
