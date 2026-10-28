@@ -35,6 +35,7 @@ use std::{
 };
 
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(30);
+const QUIT_STOP_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// A process observation that a Home or Diagnostics view can render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +67,7 @@ pub struct VmController {
     session_selection: String,
     session_catalogue: Option<limen_core::GraphicsCatalogue>,
     stop_requested_at: Option<Instant>,
+    quit_requested_at: Option<Instant>,
     force_stop_offered: bool,
     clean_guest_poweroff: bool,
     program_renderer_failure: Option<limen_core::GraphicsContextFailure>,
@@ -1103,6 +1105,7 @@ impl VmController {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null())
+            .env("LIMEN_VMM_OWNER_PID", std::process::id().to_string())
             .env("LIMEN_HOST_WINDOW_CONTROL", "1");
         let window_commands = crate::vm_process::WindowCommandPipe::configure(&mut command)
             .map_err(|error| self.fail(FailureStage::Vm, &error))?;
@@ -1206,6 +1209,7 @@ impl VmController {
 
     fn adopt_started_process(&mut self, process: VmmProcess) {
         self.process = Some(process);
+        self.quit_requested_at = None;
         self.clean_guest_poweroff = false;
         self.program_renderer_failure = None;
         self.shader_activity = crate::shader_activity::ShaderActivity::default();
@@ -1302,6 +1306,11 @@ impl VmController {
             .try_wait()
             .context("could not observe VMM process")?;
         let Some(status) = status else {
+            if self.quit_deadline_reached(Instant::now()) {
+                return self
+                    .force_stop_with_status()
+                    .map(VmProcessObservation::Exited);
+            }
             return Ok(VmProcessObservation::Running);
         };
         let final_lines = self
@@ -1401,15 +1410,40 @@ impl VmController {
         Ok(())
     }
 
+    /// Quit owns a bounded shutdown even if a previous Stop or failure is pending.
+    /// Repeated Quit requests cannot postpone the deadline. Ordinary Stop still
+    /// lets the player choose whether to force-stop after its warning.
+    pub fn request_quit(&mut self) {
+        self.quit_requested_at.get_or_insert_with(Instant::now);
+        if self.process.is_some()
+            && let Err(error) = self.request_graceful_stop()
+        {
+            // Failed lifecycle states can still own a live child. Try the
+            // signal directly and retain the deadline even if delivery fails.
+            eprintln!("quit graceful shutdown: {error:#}");
+            if let Some(process) = &self.process {
+                let _ = process.request_graceful_stop();
+            }
+        }
+    }
+
+    fn quit_deadline_reached(&self, now: Instant) -> bool {
+        self.quit_requested_at
+            .is_some_and(|start| now.saturating_duration_since(start) >= QUIT_STOP_TIMEOUT)
+    }
+
     /// Force-stop a VMM that cannot be shut down through the guest control path.
     ///
-    /// This is a recovery primitive for an explicit user action. The ordinary
-    /// UI must use the guest's eventual control shutdown protocol instead.
+    /// Used by explicit Force Stop and by Quit after its graceful deadline.
     ///
     /// # Errors
     ///
     /// Returns an error if no child exists or it cannot be terminated/reaped.
     pub fn force_stop(&mut self) -> Result<()> {
+        self.force_stop_with_status().map(|_| ())
+    }
+
+    fn force_stop_with_status(&mut self) -> Result<ExitStatus> {
         if self.process.is_none() {
             bail!("Limen isn’t running.");
         }
@@ -1444,11 +1478,11 @@ impl VmController {
         self.finish_session_telemetry(false);
         self.transition_to_stopped()?;
         self.persist_session_summary(&format!(
-            "{}\nVMM {status}\nForce-stopped by explicit request; disk quarantined.",
+            "{}\nVMM {status}\nForce-stopped; disk quarantined.",
             self.session_selection
         ));
         eprintln!("Limen force-stopped VMM process: {status}");
-        Ok(())
+        Ok(status)
     }
 
     fn ensure_stopped(&mut self) -> Result<()> {
@@ -1494,6 +1528,7 @@ impl VmController {
     }
 
     fn transition_to_stopped(&mut self) -> Result<()> {
+        self.quit_requested_at = None;
         self.stop_requested_at = None;
         self.force_stop_offered = false;
         let before = self.lifecycle.state().clone();
@@ -3339,6 +3374,61 @@ while True:
         controller.force_stop().unwrap();
         assert!(!controller.force_stop_available());
         assert!(!controller.owns_process());
+    }
+
+    #[test]
+    fn quit_reaps_graceful_child_before_its_deadline() {
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let mut controller = booting_controller();
+        let mut session = writable_session(&disk);
+        session.activate_mutable().unwrap();
+        let mut process = post_spawn_stub(directory.path(), true, false, session);
+        process.start_output_capture(None).unwrap();
+        controller.adopt_started_process(process);
+        controller.request_quit();
+        let deadline = controller.quit_requested_at;
+        controller.request_quit();
+        assert_eq!(controller.quit_requested_at, deadline);
+        assert!(
+            matches!(poll_until_exit(&mut controller), VmProcessObservation::Exited(s) if s.success())
+        );
+        assert!(!controller.owns_process());
+        assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
+    }
+
+    #[test]
+    fn quit_bounds_stuck_and_previously_failed_children_and_keeps_quarantine() {
+        for failed in [false, true] {
+            let directory = tempdir().unwrap();
+            let disk = directory.path().join("runtime.ext4");
+            let mut controller = booting_controller();
+            let mut session = writable_session(&disk);
+            session.activate_mutable().unwrap();
+            let process = post_spawn_stub(directory.path(), true, true, session);
+            controller.adopt_started_process(process);
+            if failed {
+                controller.fail(FailureStage::Vm, &anyhow::anyhow!("prior failure"));
+            } else {
+                controller.request_graceful_stop().unwrap();
+            }
+            controller.request_quit();
+            let requested = controller.quit_requested_at.unwrap();
+            assert!(!controller.quit_deadline_reached(
+                requested + QUIT_STOP_TIMEOUT.saturating_sub(Duration::from_millis(1))
+            ));
+            assert!(controller.quit_deadline_reached(requested + QUIT_STOP_TIMEOUT));
+            controller.quit_requested_at =
+                Some(Instant::now().checked_sub(QUIT_STOP_TIMEOUT).unwrap());
+            assert!(
+                matches!(controller.poll().unwrap(), VmProcessObservation::Exited(s) if !s.success())
+            );
+            assert!(!controller.owns_process());
+            assert_eq!(
+                disk_reuse_state(&disk).unwrap(),
+                DiskReuseState::Quarantined
+            );
+        }
     }
 
     #[test]

@@ -305,27 +305,13 @@ define_class!(
                 self.refresh("Disk recovery is still running. Quit again when it finishes.");
                 NSApplicationTerminateReply::TerminateCancel
             } else if self.ivars().controller.borrow().owns_process() {
-                let stop = self
-                    .ivars()
-                    .controller
-                    .borrow_mut()
-                    .request_graceful_stop();
-                match stop {
-                    Ok(()) => {
-                        self.ivars().termination_pending.set(true);
-                        // Home is still visible until TerminateLater completes.
-                        // Keep the display channel alive while Linux flushes and
-                        // closes its desktop; only the controller requests power-off.
-                        self.refresh("Shutting Down…");
-                        NSApplicationTerminateReply::TerminateLater
-                    }
-                    Err(error) => {
-                        self.refresh(&format!(
-                            "Couldn’t shut down Limen: {error:#}"
-                        ));
-                        NSApplicationTerminateReply::TerminateCancel
-                    }
-                }
+                self.ivars().controller.borrow_mut().request_quit();
+                self.ivars().termination_pending.set(true);
+                // Home is still visible until TerminateLater completes.
+                // Keep the display channel alive while Linux flushes and
+                // closes its desktop; only the controller requests power-off.
+                self.refresh("Shutting Down…");
+                NSApplicationTerminateReply::TerminateLater
             } else {
                 self.refresh("Limen is still shutting down.");
                 NSApplicationTerminateReply::TerminateCancel
@@ -1386,15 +1372,6 @@ define_class!(
                 self.end_home_presentation();
                 NSApplication::sharedApplication(self.mtm())
                     .replyToApplicationShouldTerminate(true);
-            } else if self.ivars().termination_pending.get()
-                && self.ivars().controller.borrow().force_stop_available()
-            {
-                // A stuck guest must not leave Quit pending forever. Keep Home
-                // open so the player can choose Force Stop or continue waiting.
-                self.ivars().termination_pending.set(false);
-                NSApplication::sharedApplication(self.mtm())
-                    .replyToApplicationShouldTerminate(false);
-                self.refresh_runtime("Limen is taking a long time to shut down. Keep waiting or choose Force Stop.");
             }
         }
 
@@ -2152,6 +2129,9 @@ impl AppDelegate {
             // own timer only while a VM session exists.
             let run_loop = NSRunLoop::currentRunLoop();
             run_loop.addTimer_forMode(&lifecycle_timer, NSRunLoopCommonModes);
+            // TerminateLater runs AppKit's modal loop. Quit's deadline and
+            // child reaping must keep advancing in that mode too.
+            run_loop.addTimer_forMode(&lifecycle_timer, objc2_app_kit::NSModalPanelRunLoopMode);
         }
         // Do not block applicationDidFinishLaunching on first-use seed
         // extraction. The native shell should be visible before any VM work.

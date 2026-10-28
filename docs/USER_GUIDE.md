@@ -1,5 +1,10 @@
 # Limen user guide
 
+Quit asks the desktop and Steam to close, then force-stops the VM if it still
+hasn't exited after 45 seconds. A forced stop leaves the disk requiring
+recovery before its next start. The Power/Stop action still lets you choose
+Force Stop after a long wait.
+
 This guide is for people testing the Limen pre-release: installing it,
 playing games, and understanding its settings. Limen is experimental; please
 read [Troubleshooting](TROUBLESHOOTING.md) for known problems and how to

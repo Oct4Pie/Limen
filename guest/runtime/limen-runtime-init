@@ -370,7 +370,7 @@ stop_desktop_account() {
     if test "${steam_shutdown_attempted:-0}" != 1; then
         steam_shutdown_attempted=1
         if test -x /usr/local/bin/limen-steam-observer; then
-            /usr/local/bin/limen-steam-observer --shutdown-session "$desktop_user" || \
+            timeout --kill-after=1s 20s /usr/local/bin/limen-steam-observer --shutdown-session "$desktop_user" || \
                 echo LIMEN_DESKTOP_STOP_STEAM_UNCLEAN
         fi
     fi

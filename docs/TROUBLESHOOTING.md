@@ -1,5 +1,10 @@
 # Troubleshooting and known issues
 
+Quit now waits up to 45 seconds for normal guest shutdown, then ends the VMM
+and leaves the disk marked for recovery. It also handles an app crash through
+an independent VMM watchdog. If the next start requires a disk check, use
+Limen's recovery flow; don't delete the unclean marker.
+
 ### Graphics preparation counts in History
 
 History counts preparation observed during the launch, including cached work.

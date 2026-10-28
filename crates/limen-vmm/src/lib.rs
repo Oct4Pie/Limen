@@ -50,6 +50,9 @@ mod iosurface;
 #[cfg(target_os = "macos")]
 mod machine;
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod owner_watch;
+#[cfg(target_os = "macos")]
 mod png;
 #[cfg(target_os = "macos")]
 mod presentation;

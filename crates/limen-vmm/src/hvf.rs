@@ -379,6 +379,17 @@ fn probe_protected_store(
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
+    if request.control == ControlMode::Enabled {
+        install_graceful_stop_signal_handler()?;
+    }
+    let _owner_watch = request
+        .host_owns_force_stop
+        .then(|| {
+            crate::owner_watch::OwnerWatch::start(|| {
+                GRACEFUL_STOP_REQUESTED.store(true, Ordering::Release);
+            })
+        })
+        .transpose()?;
     let hardware_tso =
         debug_hardware_tso(std::env::var("LIMEN_DEBUG_DISABLE_TSO").ok().as_deref())?;
     let advertise_tso = experimental_tso_abi(
@@ -486,9 +497,6 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         .map(ShareListWatcher::new);
     let mut control = DirectControl::new(request.control, request.clipboard);
     install_storage_resume_signal_handler()?;
-    if request.control == ControlMode::Enabled {
-        install_graceful_stop_signal_handler()?;
-    }
 
     eprintln!(
         "starting direct guest: {} vCPUs, {} MiB, {} KiB HVF IPA; kernel={kernel_start:#x}, initrd={INITRD_START:#x}, dtb={DTB_START:#x}",
@@ -2355,7 +2363,15 @@ fn run_vcpu_worker(
         prepare_vcpu_start(&vcpu, index, pc, arguments, reset_sctlr)?;
 
         loop {
+            // Cancellation can race a timer/sysreg exit. Don't re-enter the
+            // guest indefinitely waiting specifically for a CANCELED exit.
+            if stopping.load(Ordering::Acquire) {
+                break 'worker;
+            }
             vcpu.run()?;
+            if stopping.load(Ordering::Acquire) {
+                break 'worker;
+            }
             let exit = vcpu.exit()?;
             match exit.reason {
                 HV_EXIT_REASON_EXCEPTION => {

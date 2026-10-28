@@ -228,7 +228,10 @@ def quit_client(native, proc=Path('/proc'), graceful=False, timeout=8):
             request.wait(timeout=1)
         except subprocess.TimeoutExpired:
             request.kill()
-            request.wait()
+            try:
+                request.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass  # PID 1 continues account teardown, even for a stuck task.
         status = 124
     if wait_closed(uid, root, proc, max(0, deadline - time.monotonic())):
         print('LIMEN_STEAM_QUIT_COMPLETE', flush=True)
@@ -261,7 +264,7 @@ def steam_clients(uid, proc=Path('/proc')):
     return clients
 
 
-def shutdown_session(user, proc=Path('/proc'), timeout=30):
+def shutdown_session(user, proc=Path('/proc'), timeout=15):
     """Ask Steam to finish writes before the desktop/account is terminated."""
     account = pwd.getpwnam(user)
     if os.geteuid() not in (0, account.pw_uid):
@@ -288,14 +291,26 @@ def shutdown_session(user, proc=Path('/proc'), timeout=30):
                            extra_groups=os.getgrouplist(user, account.pw_gid))
     print('LIMEN_STEAM_SHUTDOWN_REQUESTED', flush=True)
     try:
-        request = subprocess.run(
+        request = subprocess.Popen(
             ['/usr/local/bin/limen-steam', '--quit', '--graceful'], env=env, cwd=account.pw_dir,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=max(0.01, deadline - time.monotonic()), check=False, **credentials)
-        if request.returncode:
-            print(f'LIMEN_STEAM_SHUTDOWN_FAILED:request-status={request.returncode}', flush=True)
+            start_new_session=True, **credentials)
+        status = request.wait(timeout=max(0.01, deadline - time.monotonic()))
+        if status:
+            print(f'LIMEN_STEAM_SHUTDOWN_FAILED:request-status={status}', flush=True)
             return 1
     except subprocess.TimeoutExpired:
+        # subprocess.run(timeout=...) kills only the shell, then waits without
+        # a bound. Its Python/Steam descendants can survive it. Own a private
+        # group and bound reaping too; PID 1 will then stop the desktop account.
+        try:
+            os.killpg(request.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            request.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
         print('LIMEN_STEAM_SHUTDOWN_TIMEOUT:request', flush=True)
         return 1
     while steam_clients(account.pw_uid, proc):

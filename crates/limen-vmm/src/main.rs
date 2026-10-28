@@ -201,8 +201,8 @@ enum Command {
         #[arg(long, requires = "control")]
         keep_control_session: bool,
 
-        /// Leave an unanswered host shutdown request pending instead of ending
-        /// the VM after the escalation timeout; the owning app offers Force Stop.
+        /// Let the launching app own force-stop while alive; bound shutdown
+        /// after its death. Limen also bounds its normal Quit path.
         #[arg(long)]
         host_owns_force_stop: bool,
 

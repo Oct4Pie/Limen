@@ -18,6 +18,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -61,25 +62,29 @@ class SteamSessionShutdownTests(unittest.TestCase):
             self.assertEqual(env['XDG_CACHE_HOME'], '/private/cache')
             self.assertNotIn('LD_PRELOAD', env)
             self.assertNotIn('SECRET', env)
-            self.assertGreater(kwargs['timeout'], 0)
-            self.assertLessEqual(kwargs['timeout'], 30)
+            self.assertTrue(kwargs['start_new_session'])
             (self.client / 'comm').unlink()
-            return SimpleNamespace(returncode=0)
-        with patch.object(OBSERVER.subprocess, 'run', side_effect=finish) as run:
+            return Mock(wait=Mock(return_value=0))
+        with patch.object(OBSERVER.subprocess, 'Popen', side_effect=finish) as run:
             self.assertEqual(OBSERVER.shutdown_session('limen', self.root), 0)
         self.assertEqual(run.call_count, 1)
         self.assertIn('LIMEN_STEAM_SHUTDOWN_COMPLETE', self.output.getvalue())
 
     def test_request_timeout_is_bounded_and_reported(self):
-        with patch.object(OBSERVER.subprocess, 'run',
-                          side_effect=subprocess.TimeoutExpired(['quit'], 30)), \
+        request = Mock(pid=999, wait=Mock(side_effect=[
+            subprocess.TimeoutExpired(['quit'], 15),
+            subprocess.TimeoutExpired(['quit'], 1)]))
+        with patch.object(OBSERVER.subprocess, 'Popen', return_value=request), \
+             patch.object(OBSERVER.os, 'killpg') as killpg, \
              patch.object(OBSERVER.time, 'sleep') as sleep:
             self.assertEqual(OBSERVER.shutdown_session('limen', self.root), 1)
+        killpg.assert_called_once_with(999, OBSERVER.signal.SIGKILL)
+        self.assertEqual(request.wait.call_args_list[-1].kwargs, {'timeout': 1})
         sleep.assert_not_called()
         self.assertIn('TIMEOUT:request', self.output.getvalue())
 
     def test_client_that_ignores_request_uses_same_deadline(self):
-        with patch.object(OBSERVER.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+        with patch.object(OBSERVER.subprocess, 'Popen', return_value=Mock(wait=Mock(return_value=0))), \
              patch.object(OBSERVER.time, 'monotonic', side_effect=[0, 1, 31]), \
              patch.object(OBSERVER.time, 'sleep') as sleep:
             self.assertEqual(OBSERVER.shutdown_session('limen', self.root), 1)
@@ -88,18 +93,43 @@ class SteamSessionShutdownTests(unittest.TestCase):
 
     def test_already_closed_and_zombie_clients_do_not_launch_steam(self):
         (self.client / 'stat').write_text('42 (steam) Z 1 2 3')
-        with patch.object(OBSERVER.subprocess, 'run') as run:
+        with patch.object(OBSERVER.subprocess, 'Popen') as run:
             self.assertEqual(OBSERVER.shutdown_session('limen', self.root), 0)
         run.assert_not_called()
 
     def test_failed_shutdown_request_is_not_reported_as_clean(self):
-        with patch.object(OBSERVER.subprocess, 'run', return_value=SimpleNamespace(returncode=7)):
+        with patch.object(OBSERVER.subprocess, 'Popen', return_value=Mock(wait=Mock(return_value=7))):
             self.assertEqual(OBSERVER.shutdown_session('limen', self.root), 1)
         self.assertIn('FAILED:request-status=7', self.output.getvalue())
         self.assertNotIn('SHUTDOWN_COMPLETE', self.output.getvalue())
 
 
 class TeardownOrderTests(unittest.TestCase):
+    def test_outer_timeout_continues_account_teardown_when_observer_never_returns(self):
+        source = (ROOT / 'guest/runtime/limen-runtime-init').read_text()
+        function = 'stop_desktop_account() {' + source.split(
+            'stop_desktop_account() {', 1)[1].split('\nprepare_internet()', 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            helper = root / 'steam-stop'
+            helper.write_text('#!/bin/sh\ntrap "" TERM\nwhile :; do sleep 1; done\n')
+            helper.chmod(0o755)
+            function = function.replace('/usr/local/bin/limen-steam-observer', str(helper))
+            function = function.replace('/run/user/1000', str(root))
+            function = function.replace('--kill-after=1s 20s', '--kill-after=0.1s 0.1s')
+            result = subprocess.run(
+                ['/bin/sh', '-eu'], input='''
+desktop_user=limen
+desktop_session_pid=123
+kill() { :; }
+pkill() { :; }
+ps() { :; }
+''' + function + '\nstop_desktop_account\n',
+                capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('LIMEN_DESKTOP_STOP_STEAM_UNCLEAN', result.stdout)
+            self.assertIn('LIMEN_DESKTOP_STOP_END', result.stdout)
+
     def test_account_teardown_follows_normal_request_even_on_timeout(self):
         source = (ROOT / 'guest/runtime/limen-runtime-init').read_text()
         function = 'stop_desktop_account() {' + source.split(
@@ -148,6 +178,7 @@ sleep() { :; }
                 path.chmod(0o755)
             source = (ROOT / 'guest/runtime/limen-shutdown').read_text().replace(
                 '/usr/local/bin/limen-steam-observer', str(helper))
+            source = source.replace('timeout --kill-after', str(shutil.which('timeout')) + ' --kill-after')
             for session in ('wayland', 'x11'):
                 with self.subTest(session=session):
                     events.write_text('')
