@@ -368,7 +368,18 @@ if test "$steam_driver_probe" = 0 && test -n "${LIMEN_SHADER_CACHE_ROOT:-}"; the
     # pipelines before Wine starts. The replay uses the same saved route/lease.
     case "${LIMEN_SHADER_PRECOMPILE:-off}" in
         off) ;;
-        *) python3 -I "$cache_helper" precompile "$shader_title_id" || exit 2 ;;
+        *)
+            if python3 -I "$cache_helper" precompile "$shader_title_id"; then
+                :
+            else
+                case "$?" in
+                    # The collector already logged one skipped marker. Do not
+                    # retry capture or log the same failure again in Proton.
+                    75) unset LIMEN_SHADER_CAPTURE_APPLICATION ;;
+                    *) exit 2 ;;
+                esac
+            fi
+            ;;
     esac
 fi
 # A crashing game otherwise starts winedbg. Under FEX its crash handler can

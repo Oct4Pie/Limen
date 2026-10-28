@@ -214,14 +214,15 @@ incomplete recordings are never treated as ready, and repeated imports do not
 duplicate a recording.
 
 Pending captures use the guest's `$XDG_CACHE_HOME/limen/shader-captures/v1`
-(`~/build/limen/shader-captures/v1` by default). At most two pending launches
-are admitted across all titles. Each launch reserves at most eight devices,
-with up to 512 MiB of pipeline data and 1 MiB of profile data per device.
-Limen automatically retires completed pending launches after importing every
-device and checking that all capture children have exited. It also collects
-closed launches when switching titles. Interrupted recordings stay available
-for diagnosis; a full store of those recordings still stops another capture.
-The imported title cache is separate.
+(`~/build/limen/shader-captures/v1` by default). At most two pending launches are
+admitted across all titles. Each launch reserves at most eight devices, with up
+to 512 MiB of pipeline data and 1 MiB of profile data per device. Automatic
+recording selects executable images under the title's install directory and
+excludes Wine services and known launcher helpers. Once the wrapper and its
+children exit, Limen imports complete devices and frees the pending slot even if
+other devices were interrupted. It keeps at most two interrupted device
+directories, capped at 1 MiB each, for diagnosis. The imported title cache is
+separate.
 
 Preparation uses the recording's device settings and waits for compilation
 before the game starts. The experimental completion barrier currently requires

@@ -6,11 +6,13 @@
 #define LIMEN_CAPTURE_LAUNCH_H
 
 #include <errno.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -52,6 +54,59 @@ static inline int limen_capture_context(void)
     return value && value <= UINT32_MAX;
 }
 
+/* Automatic wildcard capture uses the mapped PE image, not VkApplicationInfo
+ * (which launchers can share with the game). The inherited session scopes the
+ * launch tree; the canonical install root excludes prefix-wide services.
+ * Known launcher/web/crash helpers never reserve a device, even inside a title.
+ * Failure to identify a mapped image disables recording only.
+ */
+static inline int limen_capture_image_selected(const char *path, const char *root)
+{
+    if (!path || !root || root[0] != '/' || !root[1]) return 0;
+    size_t length = strlen(root), size = strlen(path);
+    if (strncmp(path, root, length) || path[length] != '/' || size < 4 ||
+        strcasecmp(path + size - 4, ".exe")) return 0;
+    const char *base = strrchr(path, '/');
+    char name[256];
+    base = base ? base + 1 : path;
+    if (strlen(base) >= sizeof(name)) return 0;
+    for (size_t i = 0; i <= strlen(base); ++i) name[i] = (char)tolower((unsigned char)base[i]);
+    const char *system[] = { "explorer.exe", "services.exe", "winedevice.exe", "plugplay.exe",
+        "rpcss.exe", "tabtip.exe", "xalia.exe", "wineboot.exe", "winedbg.exe", "conhost.exe",
+        "rundll32.exe", "regsvr32.exe", "steam.exe", "steamservice.exe",
+        "playgtaiv.exe", "rockstarservice.exe", "start_protected_game.exe" };
+    for (size_t i = 0; i < sizeof(system) / sizeof(system[0]); ++i)
+        if (!strcmp(name, system[i])) return 0;
+    return !strstr(name, "launcher") && !strstr(name, "helper") &&
+           !strstr(name, "crash") && !strstr(name, "cef") && !strstr(name, "webview");
+}
+
+static inline int limen_capture_mapped_image(FILE *maps, const char *root)
+{
+    char line[8192], decoded[4096], canonical[4096];
+    while (fgets(line, sizeof(line), maps)) {
+        int offset = 0;
+        if (!strchr(line, '\n')) return 0; /* No truncated or ambiguous paths. */
+        if (sscanf(line, "%*s %*s %*s %*s %*s %n", &offset) != 0 || offset <= 0) continue;
+        const char *path = line + offset;
+        size_t i = 0;
+        while (*path && *path != '\n' && i + 1 < sizeof(decoded)) {
+            if (path[0] == '\\' && path[1] >= '0' && path[1] <= '7' &&
+                path[2] >= '0' && path[2] <= '7' && path[3] >= '0' && path[3] <= '7') {
+                decoded[i++] = (char)((path[1]-'0')*64 + (path[2]-'0')*8 + path[3]-'0');
+                path += 4;
+            } else decoded[i++] = *path++;
+        }
+        decoded[i] = 0;
+        if (*path != '\n' || strlen(decoded) != i) return 0;
+        if (i < 4 || strcasecmp(decoded + i - 4, ".exe")) continue;
+        /* Only one PE main image is expected. Do not admit a later auxiliary
+         * mapping if the main executable is a service or external launcher. */
+        return realpath(decoded, canonical) && limen_capture_image_selected(canonical, root);
+    }
+    return 0;
+}
+
 static inline int limen_capture_selected(const char *application)
 {
     const char *name = getenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION");
@@ -60,7 +115,16 @@ static inline int limen_capture_selected(const char *application)
         (strcmp(name, "*") && (!application || strcmp(name, application))))
         return 0;
     int mode = limen_capture_mode();
-    if (mode == 2) return !pid && limen_capture_context();
+    if (mode == 2) {
+        if (pid || !limen_capture_context()) return 0;
+        const char *root = getenv("LIMEN_FOSSILIZE_CAPTURE_INSTALL_ROOT");
+        if (!root) return 1; /* Exact-name/explicit diagnostic controls. */
+        FILE *maps = fopen("/proc/self/maps", "r");
+        if (!maps) return 0;
+        int selected = limen_capture_mapped_image(maps, root);
+        fclose(maps);
+        return selected;
+    }
     if (mode != 1 || !pid) return 0;
     char current[32];
     snprintf(current, sizeof(current), "%ld", (long)getpid());

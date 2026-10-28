@@ -834,6 +834,35 @@ class GameSessionRecord:
         return list(result.values())[-16:]
 
 
+def skip_shader_capture(env, error):
+    """Recording is optional, including broken manifests and full/offline stores."""
+    for key in list(env):
+        if key.startswith('LIMEN_FOSSILIZE_CAPTURE_') or key in (
+                'LIMEN_SHADER_CAPTURE_APPLICATION', 'LIMEN_MSC_CAPTURE_SESSION',
+                'LIMEN_MSC_DEVICE_CAPTURE_DIR', 'FOSSILIZE_DUMP_PATH',
+                'STEAM_FOSSILIZE_DUMP_PATH'):
+            env.pop(key, None)
+    for key, separator in (('VK_INSTANCE_LAYERS', ':'), ('VK_LOADER_LAYERS_ENABLE', ',')):
+        if key in env:
+            env[key] = separator.join(name for name in env[key].split(separator)
+                if name not in ('VK_LAYER_fossilize', 'VK_LAYER_LIMEN_msc_device_capture'))
+    reason = str(error).replace('\n', ' ').replace('\r', ' ')[:512]
+    print('LIMEN_SHADER_CAPTURE_SKIPPED:reason=' + reason, file=sys.stderr, flush=True)
+
+
+def begin_optional_device_capture(env, program):
+    original = dict(env)
+    try:
+        policy = runpy.run_path(str(Path(__file__).with_name('limen-shader-cache')))
+        capture = policy['begin_device_capture'](env, program)
+        return policy, capture
+    except Exception as error:
+        env.clear()
+        env.update(original)
+        skip_shader_capture(env, error)
+        return None, None
+
+
 def install_session_records(session_type):
     """Wrap Limen's Proton adapter seam, never patch Valve/FEX/DXMT code."""
     original = getattr(session_type, 'run_proc', None)
@@ -853,8 +882,7 @@ def install_session_records(session_type):
                 # prefix helpers; don't mutate later helper environments.
                 # Steam's adapter already consumes this opt-in.
                 env = dict(env)
-                capture_policy = runpy.run_path(str(Path(__file__).with_name('limen-shader-cache')))
-                capture = capture_policy['begin_device_capture'](env)
+                capture_policy, capture = begin_optional_device_capture(env, program)
                 local_env = env
             status = original(session, args, local_env)
             return status
@@ -862,9 +890,8 @@ def install_session_records(session_type):
             if capture is not None:
                 try:
                     capture_policy['finish_device_capture'](capture, status)
-                except (OSError, ValueError, TypeError, KeyError) as error:
-                    print('LIMEN_SHADER_CAPTURE:queue-hint-failed:' + type(error).__name__,
-                          file=sys.stderr, flush=True)
+                except Exception as error:
+                    skip_shader_capture(env, error)
             if record:
                 record.finish(status, env)
                 for selected in (env, record_env):
