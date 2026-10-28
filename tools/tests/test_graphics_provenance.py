@@ -148,7 +148,7 @@ class GraphicsProvenanceTests(unittest.TestCase):
                 record['components']['proton'] = {'source_revision': revision,
                     'patches': [{'id': p.name, 'sha256': gate.sha(p)} for p in wanted]}
                 gate.check_guest_record(record)
-                for prefix in ('0010', '0011', '0008' if omitted == '0009' else '0009'):
+                for prefix in ('0010', '0011', '0012', '0008' if omitted == '0009' else '0009'):
                     old = copy.deepcopy(record)
                     old['components']['proton']['patches'] = [
                         p for p in old['components']['proton']['patches'] if not p['id'].startswith(prefix)]

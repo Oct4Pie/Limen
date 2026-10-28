@@ -128,6 +128,7 @@ if test -n "$proton_frozen"; then
         dxvk_compute_patch_sha256:dxvk/0001-compute-precompile-without-gpl.patch \
         wine_per_process_routes_patch_sha256:proton/0010-wine-per-process-d3d-routes.patch \
         wine_follow_unscaled_output_patch_sha256:proton/0011-wine-follow-unscaled-output-mode.patch \
+        wine_swapchain_pnext_chain_patch_sha256:proton/0012-wine-keep-swapchain-pnext-chain.patch \
         fex_process_config_path_patch_sha256:fex/0013-upstream-fix-process-config-path.patch
     do
         patch_hash=$(shasum -a 256 "$project_dir/patches/${entry#*:}" | awk '{print $1}')
@@ -757,6 +758,7 @@ write_runtime_manifest() {
         "$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch" \
         "$project_dir/patches/proton/0010-wine-per-process-d3d-routes.patch" \
         "$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch" \
+        "$project_dir/patches/proton/0012-wine-keep-swapchain-pnext-chain.patch" \
         "$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.patch"
     if test "$runtime_variant" = fex-2610-candidate; then
         write_component_patches proton "$project_dir/patches/proton/0009-dxvk-seq-cst-cache-flush.patch"
