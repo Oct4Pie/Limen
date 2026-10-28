@@ -70,6 +70,56 @@ pub fn disk_size_label(gib: u32) -> String {
     }
 }
 
+/// The unit a disk size is typed in. Decimal, as Finder shows sizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskUnit {
+    Gigabytes,
+    Terabytes,
+}
+
+impl DiskUnit {
+    const fn bytes(self) -> f64 {
+        match self {
+            Self::Gigabytes => 1e9,
+            Self::Terabytes => 1e12,
+        }
+    }
+
+    /// The unit a size reads best in.
+    #[must_use]
+    pub fn for_gib(gib: u32) -> Self {
+        if u64::from(gib) * 1024 * 1024 * 1024 >= 1_000_000_000_000 {
+            Self::Terabytes
+        } else {
+            Self::Gigabytes
+        }
+    }
+}
+
+/// The GiB a typed size needs, rounded up so the disk is never smaller
+/// than asked. `None` for an empty, negative or absurd value.
+#[must_use]
+pub fn disk_gib_from(value: f64, unit: DiskUnit) -> Option<u32> {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let gib = (value * unit.bytes() / GIB - 1e-9).ceil();
+    // Saturating float-to-int: out-of-range sizes are rejected below.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    (gib <= f64::from(u32::MAX)).then_some(gib as u32)
+}
+
+/// A GiB size in `unit`: whole gigabytes, or terabytes to one decimal.
+#[must_use]
+pub fn disk_size_in(gib: u32, unit: DiskUnit) -> f64 {
+    let value = f64::from(gib) * 1024.0 * 1024.0 * 1024.0 / unit.bytes();
+    match unit {
+        DiskUnit::Gigabytes => value.round(),
+        DiskUnit::Terabytes => (value * 10.0).round() / 10.0,
+    }
+}
+
 /// A memory size held in MiB, shown the way macOS labels a Mac's memory
 /// (binary units named GB, as in About This Mac).
 #[must_use]
@@ -85,6 +135,26 @@ pub fn memory_label(mib: impl Into<u64>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_disk_sizes_round_trip_and_never_come_out_smaller() {
+        use super::{DiskUnit, disk_gib_from, disk_size_in, disk_size_label};
+        for typed in [32.0, 100.0, 550.0, 600.0, 750.0, 999.0] {
+            let gib = disk_gib_from(typed, DiskUnit::Gigabytes).unwrap();
+            assert!(f64::from(gib) * 1_073_741_824.0 >= typed * 1e9);
+            assert!((disk_size_in(gib, DiskUnit::Gigabytes) - typed).abs() <= 1.0);
+        }
+        // The 512 GiB disk reads as Finder shows it.
+        assert!((disk_size_in(512, DiskUnit::Gigabytes) - 550.0).abs() < f64::EPSILON);
+        assert_eq!(disk_size_label(512), "550 GB");
+        let gib = disk_gib_from(1.5, DiskUnit::Terabytes).unwrap();
+        assert!((disk_size_in(gib, DiskUnit::Terabytes) - 1.5).abs() < f64::EPSILON);
+        assert_eq!(DiskUnit::for_gib(512), DiskUnit::Gigabytes);
+        assert_eq!(DiskUnit::for_gib(1024), DiskUnit::Terabytes);
+        for bad in [0.0, -5.0, f64::NAN, f64::INFINITY, 1e30] {
+            assert_eq!(disk_gib_from(bad, DiskUnit::Gigabytes), None, "{bad}");
+        }
+    }
+
     use super::*;
     use tempfile::tempdir;
 

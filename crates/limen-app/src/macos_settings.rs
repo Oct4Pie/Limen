@@ -4,7 +4,7 @@
 //! themselves. `SettingsModel` owns those two responsibilities.
 
 use crate::presentation_host::HomePresentationHost;
-use crate::settings_form::{ChoiceRow, SettingsForm, SettingsSwitch};
+use crate::settings_form::{ChoiceRow, SettingsForm, SettingsSwitch, SizeRow};
 use crate::setup_view::SetupView;
 #[path = "macos_library.rs"]
 mod library_ui;
@@ -44,9 +44,9 @@ use objc2_app_kit::{
     NSApplicationDelegate, NSApplicationPresentationOptions, NSApplicationTerminateReply,
     NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControlTextEditingDelegate, NSEvent,
     NSEventModifierFlags, NSFont, NSImage, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
-    NSPopUpButton, NSRunningApplication, NSScreen, NSScrollView, NSSlider, NSTableColumn,
-    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextAlignment, NSTextField,
-    NSTitlePosition, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
+    NSPopUpButton, NSRunningApplication, NSScreen, NSScrollView, NSSlider, NSStepper,
+    NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextAlignment,
+    NSTextField, NSTitlePosition, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
     NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
     NSWindowToolbarStyle, NSWorkspace, NSWorkspaceDidWakeNotification,
@@ -179,6 +179,11 @@ struct PreferencePickers {
     memory: Retained<NSPopUpButton>,
     resource_notice: Retained<NSTextField>,
     disk_size: Retained<NSPopUpButton>,
+    disk_field: Retained<NSTextField>,
+    disk_stepper: Retained<NSStepper>,
+    disk_unit: Retained<NSPopUpButton>,
+    disk_detail: Retained<NSTextField>,
+    disk_path: std::path::PathBuf,
     update_backup: Retained<NSPopUpButton>,
     delete_backup: Retained<NSButton>,
     storage_summary: Retained<NSTextField>,
@@ -949,6 +954,11 @@ define_class!(
         #[unsafe(method(selectDiskSize:))]
         fn select_disk_size(&self, _sender: &AnyObject) {
             self.change_selected(|views| &views.preferences.disk_size, SettingsModel::select_disk_size);
+        }
+
+        #[unsafe(method(changeDiskSize:))]
+        fn change_disk_size(&self, sender: &AnyObject) {
+            self.apply_disk_size(sender);
         }
 
         #[unsafe(method(hideShaderNotice:))]
@@ -3733,12 +3743,39 @@ impl AppDelegate {
         );
         general.section("Storage");
         let group = general.group(4);
+        let SizeRow {
+            field: disk_field,
+            stepper: disk_stepper,
+            unit: disk_unit,
+            detail: disk_detail,
+        } = general.size(
+            &group,
+            0,
+            "Disk size",
+            "Uses Mac space only as apps fill it",
+            &["GB", "TB"],
+        );
+        // SAFETY: AppDelegate outlives these controls and implements changeDiskSize:.
+        unsafe {
+            disk_field.setTarget(Some(self));
+            disk_field.setAction(Some(sel!(changeDiskSize:)));
+            disk_stepper.setTarget(Some(self));
+            disk_stepper.setAction(Some(sel!(changeDiskSize:)));
+            disk_unit.setTarget(Some(self));
+            disk_unit.setAction(Some(sel!(changeDiskSize:)));
+        }
+        // The typed size replaces the old preset menu. Its picker stays, unshown,
+        // for saved-value refresh and the preset policy checks.
+        let unshown = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(NSPoint::ZERO, NSSize::new(592.0, 52.0)),
+        );
         let disk_size = self.bind_settings_choice(
             &general.choice(
-                &group,
+                &unshown,
                 0,
                 "Disk size",
-                "Uses Mac space only as apps fill it",
+                "",
                 &SettingsModel::disk_size_labels(),
             ),
             sel!(selectDiskSize:),
@@ -4266,6 +4303,11 @@ impl AppDelegate {
             memory,
             resource_notice,
             disk_size,
+            disk_field,
+            disk_stepper,
+            disk_unit,
+            disk_detail,
+            disk_path: self.ivars().disks.default_disk_path(),
             update_backup,
             delete_backup: storage_buttons[0].clone(),
             storage_summary,
@@ -4437,6 +4479,125 @@ impl AppDelegate {
         Self::apply_prerelease_picker_policy(model, pickers);
     }
 
+    /// Apply a typed, stepped or re-united disk size. A disk never shrinks,
+    /// so sizes below the existing disk are refused with its current size.
+    fn apply_disk_size(&self, sender: &AnyObject) {
+        use limen_app::{disk_gib_from, disk_size_label};
+        let Some(views) = self.ivars().settings_views.get() else {
+            return;
+        };
+        let pickers = &views.preferences;
+        let is = |control: &AnyObject| std::ptr::eq(control, sender);
+        if is(&pickers.disk_unit) {
+            // Switching units only rewrites the number; the size stays.
+            if let Some(model) = self.ivars().model.borrow().as_ref() {
+                Self::sync_disk_size(model, pickers);
+            }
+            return;
+        }
+        let value = if is(&pickers.disk_stepper) {
+            pickers.disk_stepper.doubleValue()
+        } else {
+            pickers
+                .disk_field
+                .stringValue()
+                .to_string()
+                .trim()
+                .replace(',', ".")
+                .parse()
+                .unwrap_or(f64::NAN)
+        };
+        let Some(gib) = disk_gib_from(value, Self::disk_unit(pickers)) else {
+            self.refresh("Type a size, like 600 GB or 1.5 TB.");
+            return;
+        };
+        let existing = Self::existing_disk_gib(&pickers.disk_path);
+        if gib < existing {
+            self.refresh(&format!(
+                "Limen’s disk is already {}. It can’t get smaller.",
+                disk_size_label(existing)
+            ));
+            return;
+        }
+        if self
+            .ivars()
+            .model
+            .borrow()
+            .as_ref()
+            .map(SettingsModel::disk_size_gib)
+            == Some(gib)
+        {
+            if let Some(model) = self.ivars().model.borrow().as_ref() {
+                Self::sync_disk_size(model, pickers);
+            }
+            return;
+        }
+        self.change(|model| model.set_disk_size_gib(gib));
+    }
+
+    fn disk_unit(pickers: &PreferencePickers) -> limen_app::DiskUnit {
+        if pickers.disk_unit.indexOfSelectedItem() == 1 {
+            limen_app::DiskUnit::Terabytes
+        } else {
+            limen_app::DiskUnit::Gigabytes
+        }
+    }
+
+    /// The disk file's current size in whole GiB, or 0 before it exists.
+    fn existing_disk_gib(path: &std::path::Path) -> u32 {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        std::fs::metadata(path)
+            .ok()
+            .and_then(|metadata| u32::try_from(metadata.len().div_ceil(GIB)).ok())
+            .unwrap_or(0)
+    }
+
+    fn sync_disk_size(model: &SettingsModel, pickers: &PreferencePickers) {
+        use limen_app::settings_model::{DISK_SIZE_MAX_GIB, DISK_SIZE_MIN_GIB};
+        use limen_app::{DiskUnit, disk_size_in, disk_size_label};
+        let gib = model.disk_size_gib();
+        if pickers.disk_unit.tag() == 0 {
+            // Start in the unit the size reads best in; keep the player's choice after.
+            pickers
+                .disk_unit
+                .selectItemAtIndex(isize::from(DiskUnit::for_gib(gib) == DiskUnit::Terabytes));
+            pickers.disk_unit.setTag(1);
+        }
+        let unit = Self::disk_unit(pickers);
+        let value = disk_size_in(gib, unit);
+        let text = match unit {
+            DiskUnit::Gigabytes => format!("{value:.0}"),
+            DiskUnit::Terabytes => format!("{value:.1}"),
+        };
+        pickers
+            .disk_field
+            .setStringValue(&NSString::from_str(&text));
+        let existing = Self::existing_disk_gib(&pickers.disk_path);
+        pickers
+            .disk_stepper
+            .setMinValue(disk_size_in(existing.max(DISK_SIZE_MIN_GIB), unit));
+        pickers
+            .disk_stepper
+            .setMaxValue(disk_size_in(DISK_SIZE_MAX_GIB, unit));
+        pickers.disk_stepper.setIncrement(match unit {
+            DiskUnit::Gigabytes => 10.0,
+            DiskUnit::Terabytes => 0.1,
+        });
+        pickers.disk_stepper.setDoubleValue(value);
+        // The Mac's free space is in the summary below the Storage card.
+        let detail = if existing > 0 && gib > existing {
+            format!("Grows from {} at next start", disk_size_label(existing))
+        } else {
+            "Uses Mac space only as apps fill it".to_owned()
+        };
+        pickers
+            .disk_detail
+            .setStringValue(&NSString::from_str(&detail));
+        pickers
+            .disk_detail
+            .setToolTip(Some(&NSString::from_str(&detail)));
+    }
+
     fn bind_settings_choice(
         &self,
         row: &ChoiceRow,
@@ -4456,6 +4617,7 @@ impl AppDelegate {
     }
 
     fn refresh_resource_pickers(model: &SettingsModel, views: &PreferencePickers) {
+        Self::sync_disk_size(model, views);
         Self::select_picker(&views.update_channel, model.update_channel_index());
         Self::select_picker(
             &views.update_checks,

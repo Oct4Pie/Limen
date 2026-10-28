@@ -4,8 +4,8 @@
 use objc2::{MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBezelStyle, NSBorderType, NSBox, NSBoxType, NSButton, NSColor,
-    NSFont, NSLineBreakMode, NSPopUpButton, NSScrollView, NSSwitch, NSTextField, NSTitlePosition,
-    NSView,
+    NSFont, NSLineBreakMode, NSPopUpButton, NSScrollView, NSStepper, NSSwitch, NSTextAlignment,
+    NSTextField, NSTitlePosition, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use std::cell::Cell;
@@ -23,6 +23,14 @@ pub(super) struct ChoiceRow {
     /// The visible control of an on/off row. Its hidden picker stays the
     /// source of truth for actions and refreshes.
     pub switch: Option<Retained<NSSwitch>>,
+}
+
+/// A typed size: a number, arrows that step it, and its unit.
+pub(super) struct SizeRow {
+    pub field: Retained<NSTextField>,
+    pub stepper: Retained<NSStepper>,
+    pub unit: Retained<NSPopUpButton>,
+    pub detail: Retained<NSTextField>,
 }
 
 /// An on/off row's visible switch and the picker item that means "on".
@@ -244,6 +252,70 @@ impl SettingsForm {
         });
         row.switch = Some(switch);
         row
+    }
+
+    /// A size the player types, with arrows and a unit menu, right-aligned
+    /// like the other controls. The caller sets targets, actions and limits.
+    pub fn size(
+        &self,
+        group: &NSView,
+        index: u32,
+        label: &str,
+        detail: &str,
+        units: &[&str],
+    ) -> SizeRow {
+        let (top, detail) = self.row(group, index, label, detail);
+        let middle = top - ROW_HEIGHT / 2.0;
+        let unit = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(self.mtm),
+            NSRect::new(NSPoint::ZERO, NSSize::new(72.0, 26.0)),
+            false,
+        );
+        unit.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        for title in units {
+            unit.addItemWithTitle(&objc2_foundation::NSString::from_str(title));
+        }
+        let right = CARD_WIDTH - 16.0 - 72.0;
+        unit.setFrameOrigin(NSPoint::new(right, middle - 13.0));
+        let stepper = NSStepper::initWithFrame(
+            NSStepper::alloc(self.mtm),
+            NSRect::new(NSPoint::ZERO, NSSize::new(10.0, 10.0)),
+        );
+        stepper.setAutorepeat(true);
+        stepper.setValueWraps(false);
+        let size = stepper.fittingSize();
+        let right = right - 6.0 - size.width;
+        stepper.setFrame(NSRect::new(
+            NSPoint::new(right, middle - size.height / 2.0),
+            size,
+        ));
+        let field = NSTextField::initWithFrame(
+            NSTextField::alloc(self.mtm),
+            NSRect::new(
+                NSPoint::new(right - 2.0 - 84.0, middle - 11.0),
+                NSSize::new(84.0, 22.0),
+            ),
+        );
+        field.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+            13.0, 0.0,
+        )));
+        field.setAlignment(NSTextAlignment::Right);
+        if let Some(cell) = field.cell() {
+            // Apply a typed value when the field loses focus, not only on Return.
+            cell.setSendsActionOnEndEditing(true);
+        }
+        let tip =
+            objc2_foundation::NSString::from_str(&format!("{label}. {}", detail.stringValue()));
+        for control in [&*field as &NSView, &stepper, &unit] {
+            control.setToolTip(Some(&tip));
+            group.addSubview(control);
+        }
+        SizeRow {
+            field,
+            stepper,
+            unit,
+            detail,
+        }
     }
 
     /// A row of push buttons, right-aligned in the control column and sized

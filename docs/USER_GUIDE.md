@@ -625,7 +625,7 @@ Controls are grouped under Hardware, Connections, Storage, Updates and Privacy. 
 | **Internet access** | Network for Linux (NAT through your Mac). On by default. Next VM start. | Turn off for offline testing. Developer SSH needs it on. |
 | **Sound** | Audio output from Linux to your Mac. On by default. Next VM start. | Turn off to rule out audio problems. |
 | **Clipboard** | Shares copied text: Off (default), Mac → Limen, Limen → Mac or Both Directions. Applies immediately. | Turn on to paste between Mac and Linux. |
-| **Disk size** | Maximum size of the Linux disk: 32 GB to 1 TB. It only grows, at the next VM start, and uses only the space actually written. | When games need more room. You can't shrink it later. |
+| **Disk size** | Maximum size of the Linux disk. Type any size in GB or TB, or use the arrows (34 GB to 8.8 TB). It only grows, at the next start, and uses only the Mac space your apps actually fill. | When games need more room. You can't shrink it later. |
 | **Keep a backup before updates** | Keeps one pre-update disk copy until an observed boot and verified clean shutdown; an existing valid backup is reused. Off by default. | An additional retained copy, separate from automatic interrupted-update recovery; no normal Restore Backup action is provided yet. |
 | **Free up space** | **Delete Backup** removes the update backup (greyed out when there isn't one); **Free Up Space…** deletes older versions of the disk. | To free Mac space after a successful update. |
 | **Cleanup** | **Retry Cleanup** runs storage cleanup again after Limen shuts down. | Only if cleanup reported a problem. |

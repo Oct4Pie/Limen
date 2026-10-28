@@ -26,7 +26,9 @@ mod shader_activity;
 #[cfg(unix)]
 pub mod single_instance;
 mod storage_capacity;
-pub use storage_capacity::{disk_size_label, human_bytes, memory_label};
+pub use storage_capacity::{
+    DiskUnit, disk_gib_from, disk_size_in, disk_size_label, human_bytes, memory_label,
+};
 pub mod cold_compilation;
 pub mod game_settings;
 mod storage_retention;

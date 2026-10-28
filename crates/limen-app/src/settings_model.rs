@@ -22,6 +22,9 @@ pub const API_FAMILIES: [limen_core::GraphicsApiFamily; 7] = [
 ];
 /// Linux disk sizes in GiB. The disk only grows; 32 is the size it's built at.
 pub(crate) const DISK_SIZE_PRESETS: [u32; 6] = [32, 64, 128, 256, 512, 1024];
+/// The smallest and largest Linux disk Settings accepts, in GiB.
+pub const DISK_SIZE_MIN_GIB: u32 = 32;
+pub const DISK_SIZE_MAX_GIB: u32 = 8192;
 
 /// A catalogue option in the form the native Settings view needs to render it.
 ///
@@ -1259,6 +1262,29 @@ impl SettingsModel {
             .get(index)
             .context("selected disk size is no longer available")?;
         Ok(())
+    }
+
+    /// Set the Linux disk to a typed size. Like `select_disk_size`, it takes
+    /// effect at the next VM start; the caller rejects sizes below the disk
+    /// that already exists, since a disk never shrinks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error outside 32 GiB to 8 TiB.
+    pub fn set_disk_size_gib(&mut self, gib: u32) -> Result<()> {
+        anyhow::ensure!(
+            (DISK_SIZE_MIN_GIB..=DISK_SIZE_MAX_GIB).contains(&gib),
+            "Choose a size from {} to {}.",
+            crate::storage_capacity::disk_size_label(DISK_SIZE_MIN_GIB),
+            crate::storage_capacity::disk_size_label(DISK_SIZE_MAX_GIB),
+        );
+        self.preferences.vm.disk_gib = gib;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn disk_size_gib(&self) -> u32 {
+        self.preferences.vm.disk_gib
     }
 
     ///
@@ -2566,6 +2592,19 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(root.join("preferences.toml")).unwrap(),
             saved
+        );
+    }
+
+    #[test]
+    fn typed_disk_sizes_are_bounded_and_kept_exactly() {
+        let (mut model, _root) = model();
+        assert!(model.set_disk_size_gib(DISK_SIZE_MIN_GIB - 1).is_err());
+        assert!(model.set_disk_size_gib(DISK_SIZE_MAX_GIB + 1).is_err());
+        model.set_disk_size_gib(559).unwrap();
+        assert_eq!(model.disk_size_gib(), 559);
+        assert_eq!(
+            model.disk_size_choice_labels()[model.selected_disk_size_index()],
+            "600 GB (Custom)"
         );
     }
 
