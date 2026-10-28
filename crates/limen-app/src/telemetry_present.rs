@@ -73,6 +73,12 @@ fn same_app(a: &str, b: &str) -> bool {
 }
 
 impl PresentStreams {
+    pub fn matches_app(&self, name: &str) -> bool {
+        self.streams
+            .values()
+            .any(|stream| same_app(&stream.snapshot.app_name, name))
+    }
+
     pub fn wsi(&self) -> Option<WsiObservations> {
         const MODES: [&str; 8] = [
             "immediate",
@@ -179,7 +185,12 @@ impl PresentStreams {
             }
             ensure!(
                 snapshot.sequence > previous.snapshot.sequence
-                    && snapshot.sample_monotonic_ns > previous.snapshot.sample_monotonic_ns
+                    && (snapshot.sample_monotonic_ns > previous.snapshot.sample_monotonic_ns
+                        || (snapshot.completed
+                            && !previous.snapshot.completed
+                            && snapshot.sample_monotonic_ns
+                                == previous.snapshot.sample_monotonic_ns))
+                    && (!previous.snapshot.completed || snapshot.completed)
                     && snapshot.present_calls >= previous.snapshot.present_calls
                     && snapshot.present_successes >= previous.snapshot.present_successes
                     && snapshot.present_errors >= previous.snapshot.present_errors,
@@ -320,6 +331,33 @@ impl PresentStreams {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn process_exit_completion_keeps_last_sample_and_does_not_revive() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let name = format!("{id}.42.0.present.json");
+        let mut streams = PresentStreams::default();
+        let mut live = snapshot(id, 42, 100, 1);
+        live.app_name = "PathOfExileSteam.exe".into();
+        streams
+            .observe(&name, live, Duration::from_secs(2))
+            .unwrap();
+        let mut final_sample = snapshot(id, 42, 100, 1);
+        final_sample.app_name = "PathOfExileSteam.exe".into();
+        final_sample.sequence = 2;
+        final_sample.completed = true;
+        streams
+            .observe(&name, final_sample, Duration::from_secs(4))
+            .unwrap();
+        assert!(streams.streams[&name].snapshot.completed);
+        assert_eq!(streams.streams[&name].snapshot.present_calls, 100);
+        let mut revival = snapshot(id, 42, 100, 3);
+        revival.app_name = "PathOfExileSteam.exe".into();
+        assert!(
+            streams
+                .observe(&name, revival, Duration::from_secs(6))
+                .is_err()
+        );
+    }
     fn snapshot(id: &str, pid: u32, calls: u64, sequence: u64) -> PresentSnapshot {
         let mut bins = vec![0_u64; 1024];
         bins[13 * 32 + 7] = calls.saturating_sub(1); // 9984..10239 us

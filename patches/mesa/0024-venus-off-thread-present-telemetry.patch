@@ -12,6 +12,9 @@ These are API call measurements, not displayed-frame/scanout measurements.
 The host must not add unrelated process/device streams into one game FPS.
 No ring, wait, present synchronization, failure, or abort policy is changed.
 
+Previously it counted only explicit VkSwapchainPresentModeInfoKHR entries,
+so fixed-mode applications misleadingly had all-zero mode counters.
+
 
 !42501 is open and has a maintainer NAK on changing fatal ring behavior.
 This patch does not adopt that proposal. The merged async-present and WSI
@@ -527,6 +530,14 @@ new file mode 100644
 diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
 --- a/src/virtio/vulkan/vn_wsi.c
 +++ b/src/virtio/vulkan/vn_wsi.c
+@@ -8,6 +8,7 @@
+  * Copyright © 2016 Bas Nieuwenhuizen
+  */
+ 
++#include <stdatomic.h>
+ #include "vn_wsi.h"
+ 
+ #include "vk_enum_to_str.h"
 @@ -17,6 +17,7 @@
  #include "vn_image.h"
  #include "vn_instance.h"
@@ -535,10 +546,18 @@ diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
  #include "vn_queue.h"
  
  #ifndef DRM_FORMAT_MOD_LINEAR
-@@ -845,6 +846,9 @@
+@@ -64,5 +66,6 @@
+ struct vn_swapchain {
+    VkSwapchainKHR handle;
++   atomic_uint_fast32_t telemetry_present_mode;
+    /* lock chain access */
+    simple_mtx_t mutex;
+    /* sub-lock for image acquire */
+@@ -845,6 +846,10 @@
        return vn_error(dev->instance, result);
     }
  
++   atomic_init(&chain->telemetry_present_mode, pCreateInfo->presentMode);
 +   vn_present_telemetry_swapchain_create(dev->present_telemetry,
 +      pCreateInfo->presentMode, pCreateInfo->oldSwapchain != VK_NULL_HANDLE);
 +
@@ -553,7 +572,7 @@ diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
     return wsi_DestroySwapchainKHR(device, swapchain, pAllocator);
  }
  
-@@ -1002,12 +1007,27 @@
+@@ -1002,12 +1007,34 @@
     VK_FROM_HANDLE(vk_queue, queue_vk, _queue);
     struct vn_device *dev = vn_device_from_vk(queue_vk->base.device);
  
@@ -562,10 +581,17 @@ diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
 +   if (dev->present_telemetry) {
 +      const VkSwapchainPresentModeInfoKHR *modes = vk_find_struct_const(
 +         pPresentInfo->pNext, SWAPCHAIN_PRESENT_MODE_INFO_KHR);
-+      if (modes) {
-+         for (uint32_t i = 0; i < modes->swapchainCount; i++)
-+            vn_present_telemetry_present_mode(dev->present_telemetry,
-+                                              modes->pPresentModes[i]);
++      for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
++         struct vn_swapchain *chain =
++            vn_wsi_chain_lookup(dev, pPresentInfo->pSwapchains[i]);
++         uint32_t mode = atomic_load_explicit(&chain->telemetry_present_mode,
++                                               memory_order_relaxed);
++         if (modes && modes->pPresentModes && i < modes->swapchainCount) {
++            mode = modes->pPresentModes[i];
++            atomic_store_explicit(&chain->telemetry_present_mode, mode,
++                                  memory_order_relaxed);
++         }
++         vn_present_telemetry_present_mode(dev->present_telemetry, mode);
 +      }
 +   }
 +   VkResult result;

@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -42,11 +42,35 @@ struct GuestSession {
     #[serde(default)]
     cold_draws: Option<limen_core::ColdDrawPolicy>,
     status: Option<i32>,
+    #[serde(default)]
+    game_exited: bool,
     windows_exception: Option<String>,
     #[serde(default)]
     launch_failure: bool,
     #[serde(default)]
     process_routes: Vec<ProcessRoute>,
+}
+
+impl GuestSession {
+    fn validate(&self, name: &str) -> Result<()> {
+        ensure!(
+            self.schema_version == SCHEMA_VERSION
+                && valid_id(&self.session_id)
+                && name == self.session_id,
+            "invalid guest session identity"
+        );
+        ensure!(
+            self.executable_name.len() <= 256
+                && !self.executable_name.contains(['/', '\\'])
+                && !self.executable_name.chars().any(char::is_control),
+            "invalid executable basename"
+        );
+        ensure!(
+            self.requested_route.len() <= 96 && self.process_role.len() <= 32,
+            "oversized guest route"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -75,6 +99,7 @@ pub struct SessionTelemetry {
     store: TelemetryStore,
     source: PathBuf,
     active: BTreeMap<String, Active>,
+    finished: BTreeSet<String>,
     seen: BTreeMap<String, (u64, SystemTime)>,
     versions: BTreeMap<String, String>,
     requested: RouteSummary,
@@ -174,7 +199,7 @@ fn record_process_routes(record: &mut SessionRecord, routes: Vec<ProcessRoute>) 
                 && route
                     .program
                     .chars()
-                    .all(|c| c.is_alphanumeric() || " .()+-".contains(c))
+                    .all(|c| c.is_alphanumeric() || " _.()+-".contains(c))
                 && matches!(route.family.as_str(), "dxvk" | "dxmt" | "wined3d")
                 && matches!(
                     route.device.as_str(),
@@ -187,6 +212,8 @@ fn record_process_routes(record: &mut SessionRecord, routes: Vec<ProcessRoute>) 
                         | "d3d12-dxgi-rule"
                         | "mixed-apis-d3d11-route-lacks-d3d10"
                         | "mixed-apis-d3d11-route-supports-d3d10"
+                        | "standalone-d3d8"
+                        | "standalone-d3d9"
                 ),
             "invalid process route"
         );
@@ -215,6 +242,7 @@ impl SessionTelemetry {
             store,
             source: game_logs.join("sessions"),
             active: BTreeMap::new(),
+            finished: BTreeSet::new(),
             seen: BTreeMap::new(),
             versions: BTreeMap::from([
                 ("limen".into(), env!("CARGO_PKG_VERSION").into()),
@@ -355,11 +383,12 @@ impl SessionTelemetry {
                 } else if let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) {
                     let event: GuestSession =
                         serde_json::from_slice(&Self::read_handoff(&path, 16384)?)?;
-                    if event.status.is_some() {
+                    if event.status.is_some() || event.game_exited {
                         // A short game may start and finish between host polls.
                         // Establish identity before ingesting its final counters.
                         let mut start = event.clone();
                         start.status = None;
+                        start.game_exited = false;
                         start.windows_exception = None;
                         self.observe_guest(id, start, now)?;
                         endings.push((id.to_owned(), event));
@@ -373,7 +402,6 @@ impl SessionTelemetry {
                 self.last_error = Some(error.to_string());
             }
         }
-        self.sync_compiles();
         let elapsed = self.started.elapsed();
         for (name, snapshot) in snapshots {
             if let Some(active) = self.active.get_mut(&snapshot.session_id)
@@ -382,6 +410,9 @@ impl SessionTelemetry {
                 self.last_error = Some(error.to_string());
             }
         }
+        // The child's own launch-scoped stream also supplies identity when
+        // its API has no D3D loader marker. Join before closing short games.
+        self.sync_compiles();
         let foreground = self
             .foreground
             .as_ref()
@@ -421,22 +452,10 @@ impl SessionTelemetry {
     }
 
     fn observe_guest(&mut self, name: &str, event: GuestSession, now: Instant) -> Result<()> {
-        ensure!(
-            event.schema_version == SCHEMA_VERSION
-                && valid_id(&event.session_id)
-                && name == event.session_id,
-            "invalid guest session identity"
-        );
-        ensure!(
-            event.executable_name.len() <= 256
-                && !event.executable_name.contains(['/', '\\'])
-                && !event.executable_name.chars().any(char::is_control),
-            "invalid executable basename"
-        );
-        ensure!(
-            event.requested_route.len() <= 96 && event.process_role.len() <= 32,
-            "oversized guest route"
-        );
+        event.validate(name)?;
+        if self.finished.contains(name) {
+            return Ok(());
+        }
         let active = self.active.entry(name.to_owned()).or_insert_with(|| {
             let mut route = self.requested.clone();
             record_cold_draw_policy(&mut route, &event);
@@ -493,10 +512,10 @@ impl SessionTelemetry {
         active.record.windows_exception = event
             .windows_exception
             .filter(|code| code.len() == 8 && code.bytes().all(|b| b.is_ascii_hexdigit()));
-        if let Some(status) = event.status {
+        if event.status.is_some() || event.game_exited {
             let outcome = if event.launch_failure {
                 Outcome::LaunchFailure
-            } else if status == 0 {
+            } else if event.status == Some(0) {
                 Outcome::CleanExit
             } else if active.record.windows_exception.is_some() {
                 Outcome::GameCrash
@@ -506,7 +525,10 @@ impl SessionTelemetry {
             active.record.outcome(
                 outcome,
                 event.duration_ms,
-                &format!("Wine command exit status={status}; exception evidence is separate"),
+                &event.status.map_or_else(
+                    || "game process exited; exit status unavailable; launcher may still be running".into(),
+                    |status| format!("Wine command exit status={status}; exception evidence is separate"),
+                ),
             );
             self.store
                 .save_session(&active.record, true, unix_seconds())?;
@@ -514,6 +536,7 @@ impl SessionTelemetry {
                 wakeup.notify();
             }
             self.active.remove(name);
+            self.finished.insert(name.to_owned());
         } else {
             self.store
                 .save_session(&active.record, false, unix_seconds())?;
@@ -738,12 +761,13 @@ impl SessionTelemetry {
                 .active
                 .iter_mut()
                 .filter(|(_, active)| {
-                    active
-                        .record
-                        .identity
-                        .executable_name
-                        .as_ref()
-                        .is_some_and(|exe| exe.eq_ignore_ascii_case(name))
+                    active.present_streams.matches_app(name)
+                        || active
+                            .record
+                            .identity
+                            .executable_name
+                            .as_ref()
+                            .is_some_and(|exe| exe.eq_ignore_ascii_case(name))
                         || active.record.route.actual.keys().any(|key| {
                             key.strip_prefix("process:")
                                 .is_some_and(|exe| exe.eq_ignore_ascii_case(name))
@@ -812,6 +836,75 @@ impl SessionTelemetry {
 mod tests {
     use super::*;
     use crate::telemetry::ConsentChoice;
+    #[test]
+    fn gta_child_compiles_and_new_launch_survive_lingering_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let logs = dir.path().join("logs");
+        let mut runtime =
+            SessionTelemetry::new(store.clone(), &logs, "test", RouteSummary::default()).unwrap();
+        let source = logs.join("sessions");
+        fs::create_dir_all(&source).unwrap();
+        let gta = "a".repeat(32);
+        let tomb = "b".repeat(32);
+        let mut handoff = serde_json::json!({
+            "schema_version":1,"session_id":gta,"started_unix_seconds":100,
+            "duration_ms":1000,"steam_app_id":12210,"executable_name":"PlayGTAIV.exe",
+            "process_role":"game","requested_route":"composed","status":null,
+            "process_routes":[{"program":"GTAIV.exe","family":"dxvk",
+                "device":"kosmickrisp","reason":"standalone-d3d9"}]
+        });
+        let write = |id: &str, value: &serde_json::Value| {
+            fs::write(
+                source.join(format!("{id}.json")),
+                serde_json::to_vec(value).unwrap(),
+            )
+            .unwrap();
+        };
+        runtime.observe_compiles(&BTreeMap::from([(
+            (42, 21, "GTAIV.exe".into()),
+            limen_core::CompileCounts {
+                msc: 27,
+                ..Default::default()
+            },
+        )]));
+        write(&gta, &handoff);
+        runtime.poll().unwrap();
+        let record = runtime.active_records()[0];
+        assert_eq!(record.route.compiler.as_ref().unwrap().msc, 27);
+        assert!(crate::telemetry_presentation::graphics_choice(record).contains("GTAIV.exe"));
+        // A second launch receives a record even while the first is active.
+        let mut next = handoff.clone();
+        next["session_id"] = tomb.clone().into();
+        next["steam_app_id"] = 750_920.into();
+        next["executable_name"] = "SOTTR.exe".into();
+        next["process_routes"] = serde_json::json!([]);
+        write(&tomb, &next);
+        runtime.last_poll = None;
+        runtime.poll().unwrap();
+        assert_eq!(runtime.active_records().len(), 2);
+        handoff["game_exited"] = true.into();
+        handoff["duration_ms"] = 5000.into();
+        write(&gta, &handoff);
+        runtime.last_poll = None;
+        runtime.poll().unwrap();
+        assert_eq!(runtime.active_records().len(), 1);
+        let saved = store.sessions().unwrap();
+        let game = saved.iter().find(|r| r.session_id == gta).unwrap();
+        assert!(game.finalized);
+        assert_eq!(game.duration_ms, 5000);
+        assert_eq!(game.route.compiler.as_ref().unwrap().msc, 27);
+        assert_eq!(game.primary_outcome(), Some(Outcome::Interrupted)); // unknown status
+        // A late helper exit/update must not resurrect the first session.
+        handoff["game_exited"] = false.into();
+        handoff["status"] = 0.into();
+        write(&gta, &handoff);
+        runtime.last_poll = None;
+        runtime.poll().unwrap();
+        assert_eq!(runtime.active_records().len(), 1);
+        assert_eq!(store.sessions().unwrap().len(), 2);
+        assert!(runtime.last_error.is_none());
+    }
     #[test]
     fn faster_preparation_does_not_enable_a_disabled_metal_api_in_history() {
         let mut route = RouteSummary {
@@ -892,6 +985,7 @@ mod tests {
             faster_shader_preparation: None,
             cold_draws: None,
             status,
+            game_exited: false,
             windows_exception: exception.map(str::to_owned),
             launch_failure: false,
             process_routes: Vec::new(),
@@ -1080,6 +1174,12 @@ mod tests {
             device: "kosmickrisp".into(),
             reason: "d3d12-dxgi-rule".into(),
         });
+        ended.process_routes.push(ProcessRoute {
+            program: "game_win64.exe".into(),
+            family: "dxvk".into(),
+            device: "kosmickrisp".into(),
+            reason: "standalone-d3d9".into(),
+        });
         runtime.observe_guest(&id, ended, Instant::now()).unwrap();
         let record = store
             .sessions()
@@ -1116,7 +1216,7 @@ mod tests {
         let event = serde_json::json!({
             "schema_version":1,"session_id":id,"started_unix_seconds":100,
             "started_monotonic_ns":1_000_000,"duration_ms":1234,"steam_app_id":230_410,
-            "executable_name":"Warframe.exe","process_role":"game",
+            "executable_name":"Launcher.exe","process_role":"game",
             "requested_route":"dxvk-kosmickrisp","lean":true,
             "graphics_pipeline_library":false,"status":0,"windows_exception":null
         });
@@ -1125,7 +1225,7 @@ mod tests {
         let present = serde_json::json!({
             "schema_version":1,"producer":"venus-queue-present-call","session_id":id,
             "pid":42,"device":0,"sequence":2,"sample_monotonic_ns":12_000_000_000_u64,
-            "completed":true,"app_name":"Warframe.exe","present_calls":1000,
+            "completed":true,"app_name":"Warframe.x64.exe","present_calls":1000,
             "present_successes":1000,"present_errors":0,
             "first_present_ns":1_000_000_000,"last_present_ns":11_000_000_000_u64,
             "intervals":{"bins":bins,"total_us":9_990_000,"maximum_us":10_000},
@@ -1150,6 +1250,13 @@ mod tests {
             vec![b'x'; 65537],
         )
         .unwrap();
+        runtime.observe_compiles(&BTreeMap::from([(
+            (42, 21, "Warframe.x64.exe".into()),
+            limen_core::CompileCounts {
+                msc: 5,
+                ..Default::default()
+            },
+        )]));
         runtime.poll().unwrap();
         assert!(runtime.active_records().is_empty());
         assert!(
@@ -1162,6 +1269,7 @@ mod tests {
         assert!(record.finalized);
         assert_eq!(record.primary_outcome(), Some(Outcome::CleanExit));
         assert_eq!(record.duration_ms, 1234);
+        assert_eq!(record.route.compiler.as_ref().unwrap().msc, 5);
         assert_eq!(record.performance.present_calls, Some(1000));
         assert_eq!(record.performance.time_to_first_frame_ms, Some(999));
         assert_eq!(

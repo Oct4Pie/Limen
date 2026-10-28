@@ -150,7 +150,7 @@ test "$(shasum -a 256 "$async_descriptors_patch" | awk '{print $1}')" = \
 }
 present_telemetry_patch="$project_dir/patches/mesa/0024-venus-off-thread-present-telemetry.patch"
 test "$(shasum -a 256 "$present_telemetry_patch" | awk '{print $1}')" = \
-    8d951ffdf3b729f928ae9fd1cf1b1f0b6d33f1215fe0892859ce53a46308892b || {
+    57f21d751a4be35a7f7035e10f86ca89a2ba41e83c8a65dade947199aebc3b2f || {
     echo 'Venus present telemetry patch hash mismatch' >&2; exit 1
 }
 patches="$patches $feedback_tls_patch $ring_wait_patch $async_descriptors_patch $present_telemetry_patch"

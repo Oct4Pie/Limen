@@ -613,7 +613,7 @@ class CappedLog:
 
 
 class GameSessionRecord:
-    """Two bounded local lifecycle writes around the real Wine game command.
+    """Launch-scoped lifecycle and child-process observations.
 
     These records travel through Limen's existing log share, even when Steam
     redirects stdout. They contain no argv, environment, prefix path or account
@@ -630,6 +630,11 @@ class GameSessionRecord:
         self.started = clock()
         self.record = {}
         self.log_start = None
+        self.monitor_stop = threading.Event()
+        self.monitor = None
+        self.game_pids = {}
+        self.game_gone_at = None
+        self.observed_route_lines = set()
         name = str(program).replace('\\', '/').rsplit('/', 1)[-1][:256]
         if (env.get('LIMEN_STEAM_DRIVER_PROBE') == '1' or not name.lower().endswith('.exe')
                 or name.lower().startswith(('steam.', 'wineboot', 'iscriptevaluator', 'msiexec'))
@@ -648,7 +653,8 @@ class GameSessionRecord:
                 if old.is_symlink() or old.stat().st_size > 16384:
                     continue
                 try:
-                    if json.loads(old.read_text()).get('status') is not None:
+                    saved = json.loads(old.read_text())
+                    if saved.get('status') is not None or saved.get('game_exited'):
                         complete.append(old)
                 except (OSError, ValueError):
                     continue
@@ -692,6 +698,7 @@ class GameSessionRecord:
                     skip_occlusion=env.get('LIMEN_COLD_DRAW_SKIP_OCCLUSION') == '1')
                     if env.get('LIMEN_COLD_DRAW_MODE') in ('off', 'skip-until-ready', 'bounded') else None),
                 status=None, windows_exception=None,
+                process_routes=[],
             )
             self.write()
             if appid and env.get('PROTON_LOG_DIR'):
@@ -730,13 +737,21 @@ class GameSessionRecord:
     def finish(self, status, env):
         if self.path is None:
             return
-        self.record['duration_ms'] = max(0, int((self.clock() - self.started) * 1000))
-        self.record['status'] = status if isinstance(status, int) else -1
-        self.record['process_routes'] = self.process_routes(env)
+        self.stop_monitor()
+        try:
+            self.refresh(env)
+        except Exception as error:
+            print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
         if self.previous_route_log is None:
             env.pop('LIMEN_D3D_ROUTE_LOG', None)
         else:
             env['LIMEN_D3D_ROUTE_LOG'] = self.previous_route_log
+        # A late launcher exit must never reopen/replace the game's result.
+        if self.record.get('game_exited'):
+            return
+        self.record['duration_ms'] = max(0, int((self.clock() - self.started) * 1000))
+        self.record['status'] = status if isinstance(status, int) else -1
+        self.record['process_routes'] = self.process_routes(env)
         # Exception evidence is optional. Never search arbitrary guest files.
         appid = self.record['steam_app_id']
         log_dir = env.get('PROTON_LOG_DIR')
@@ -769,6 +784,123 @@ class GameSessionRecord:
         except OSError as error:
             print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
 
+    def start_monitor(self, env):
+        if self.path is None:
+            return
+        # Copy before launching: later prefix/launcher setup must not change
+        # this launch's route or process association.
+        env = dict(env)
+        def observe():
+            while not self.monitor_stop.wait(1):
+                try:
+                    self.refresh(env)
+                    if self.record.get('game_exited'):
+                        return
+                except Exception as error:
+                    print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
+        try:
+            self.monitor = threading.Thread(target=observe, name='limen-game-history', daemon=True)
+            self.monitor.start()
+        except (OSError, RuntimeError) as error:
+            self.monitor = None
+            print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
+
+    def stop_monitor(self):
+        self.monitor_stop.set()
+        if self.monitor is not None:
+            self.monitor.join()
+            self.monitor = None
+
+    @staticmethod
+    def game_image(name):
+        name = name.lower()
+        return (name.endswith('.exe') and 'launcher' not in name and name not in (
+            'explorer.exe', 'services.exe', 'winedevice.exe', 'wineboot.exe',
+            'steam.exe', 'steamwebhelper.exe', 'gameoverlayui.exe',
+            'socialclubhelper.exe', 'rockstarservice.exe', 'rockstarerrorhandler.exe',
+            'crashreporter.exe', 'crashpad_handler.exe'))
+
+    @staticmethod
+    def process_alive(pid, sampled_ns, proc=Path('/proc')):
+        """PID reuse and zombies aren't the process that published a snapshot."""
+        try:
+            fields = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+            started_ns = int(fields[19]) * 1_000_000_000 // os.sysconf('SC_CLK_TCK')
+            return fields[0] != 'Z' and started_ns <= sampled_ns
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, IndexError):
+            return None  # inaccessible isn't dead
+
+    def refresh(self, env, proc=Path('/proc')):
+        """Publish child routes now; reconcile abrupt exits off the present path.
+
+        Device destruction isn't process exit. Conversely, Wine termination
+        can skip vkDestroyDevice entirely. Only /proc death closes a stream.
+        No helper is killed and no command exit status is invented.
+        """
+        if self.path is None or self.record.get('game_exited'):
+            return
+        routes = self.process_routes(env)
+        changed = routes != self.record.get('process_routes', [])
+        self.record['process_routes'] = routes
+        alive = set()
+        unknown = False
+        for index, path in enumerate(self.path.parent.glob(self.path.stem + '.*.present.json')):
+            if index >= 256:
+                break
+            try:
+                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(descriptor, 'rb') as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        continue
+                    raw = stream.read(65537)
+                if len(raw) > 65536:
+                    continue
+                snapshot = json.loads(raw)
+                pid = snapshot['pid']
+                if (snapshot['session_id'] != self.path.stem or type(pid) is not int or pid <= 0
+                        or path.name not in (f'{self.path.stem}.{pid}.{snapshot["device"]}.present.json',
+                                            f'{self.path.stem}.{pid}.npt.{snapshot["device"]}.present.json')):
+                    continue
+                running = self.process_alive(pid, snapshot['sample_monotonic_ns'], proc)
+                if running is False and not snapshot['completed']:
+                    # No producer can write after process death. Preserve all
+                    # counters and its last sampling time; only advance sequence.
+                    snapshot['completed'] = True
+                    snapshot['sequence'] += 1
+                    descriptor, temporary = tempfile.mkstemp(prefix='.present-', dir=path.parent)
+                    try:
+                        with os.fdopen(descriptor, 'w') as stream:
+                            json.dump(snapshot, stream, separators=(',', ':'))
+                        os.replace(temporary, path)
+                    finally:
+                        Path(temporary).unlink(missing_ok=True)
+                name = snapshot['app_name']
+                if snapshot['present_calls'] > 0 and self.game_image(name):
+                    self.game_pids[pid] = snapshot['sample_monotonic_ns']
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        # Missing/malformed handoffs are not proof of process death either.
+        for pid, sampled_ns in self.game_pids.items():
+            running = self.process_alive(pid, sampled_ns, proc)
+            if running is not False:
+                alive.add(pid)
+                unknown |= running is None
+        if self.game_pids and not alive and not unknown:
+            now = self.clock()
+            if self.game_gone_at is None:
+                self.game_gone_at = now
+            # Allow a short renderer-process handoff, never a heartbeat timeout.
+            if now - self.game_gone_at >= 3:
+                self.record['game_exited'] = True
+                self.record['duration_ms'] = max(0, int((self.game_gone_at - self.started) * 1000))
+                changed = True
+        else:
+            self.game_gone_at = None
+        if changed:
+            self.write()
+
     def process_routes(self, env):
         """Loader choices, not proof of mapped drivers or rendered APIs."""
         try:
@@ -782,12 +914,15 @@ class GameSessionRecord:
         except OSError:
             return []
         result = {}
+        route_lines = set()
         observed_apis = set()
         process_apis = []
         for line in lines:
             if not line.startswith('LIMEN_PROCESS_ROUTE:'):
                 continue
-            route_notice(line, env, self.path.parent.parent, emit=False, remember=False)
+            route_lines.add(line)
+            if line not in self.observed_route_lines:
+                route_notice(line, env, self.path.parent.parent, emit=False, remember=False)
             match = re.fullmatch(r'LIMEN_PROCESS_ROUTE:pid=[0-9a-f]+:image=L"(.+)":apis=([a-z0-9,]*):route=L"(.+)":device=L"([a-z]*)":reason=L"([a-z0-9-]+)"', line)
             if not match:
                 continue
@@ -800,7 +935,8 @@ class GameSessionRecord:
                     device not in ('', 'kosmickrisp', 'moltenvk', 'lavapipe') or
                     reason not in ('d3d11-selection', 'd3d10-selection', 'd3d12-dxgi-rule',
                                    'mixed-apis-d3d11-route-lacks-d3d10',
-                                   'mixed-apis-d3d11-route-supports-d3d10')):
+                                   'mixed-apis-d3d11-route-supports-d3d10',
+                                   'no-static-api-d3d11-default')):
                 continue
             observed_apis.update(api for api in apis.split(',') if api in ('d3d8', 'd3d9', 'd3d10', 'd3d11', 'd3d12'))
             group = sorted(api for api in apis.split(',') if api in ('d3d8', 'd3d9', 'd3d10', 'd3d11', 'd3d12'))
@@ -809,8 +945,19 @@ class GameSessionRecord:
             # D3D8/9 have independent standalone DLLs. A shared-family decision
             # isn't evidence that those APIs loaded that D3D11 implementation.
             if not any(api in apis.split(',') for api in ('d3d10', 'd3d11', 'd3d12')):
-                continue
+                # The shared DXGI family in the marker is unrelated to the
+                # standalone D3D8/9 DLL. Use that API's installed selection.
+                api = next((api for api in ('d3d9', 'd3d8') if api in apis.split(',')), None)
+                if api is None:
+                    continue
+                profile = env.get('LIMEN_API_' + api.upper() + '_PROFILE', '')
+                family = next((f for f in ('dxvk', 'wined3d') if profile.startswith(f + '-')), None)
+                if family is None:
+                    continue
+                reason = 'standalone-' + api
             result[name] = dict(program=name, family=family, device=device, reason=reason)
+        # Only the bounded tail is retained; unchanged polls never replay it.
+        self.observed_route_lines = route_lines
         title_id = env.get('LIMEN_ROUTE_TITLE_ID', '')
         if observed_apis and re.fullmatch(r'(?:steam-[1-9][0-9]{0,9}|exe-[0-9a-f]{64})', title_id):
             path = self.path.parent.parent / 'titles' / (title_id + '.json')
@@ -876,6 +1023,8 @@ def install_session_records(session_type):
         capture = capture_policy = None
         status = -1
         try:
+            if record and hasattr(record, 'start_monitor'):
+                record.start_monitor(env)
             if record and env.get('LIMEN_SHADER_CAPTURE_APPLICATION'):
                 # Direct desktop launches use Valve's runinprefix path, not
                 # the Steam adapter. Capture only the actual app call, after

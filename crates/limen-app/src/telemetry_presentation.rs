@@ -106,9 +106,11 @@ pub fn graphics_choice(record: &SessionRecord) -> String {
                 "mixed-apis-d3d11-route-lacks-d3d10" => {
                     " It also requests Direct3D 10, which needs this graphics setting."
                 }
-                "d3d10-selection" | "d3d11-selection" | "mixed-apis-d3d11-route-supports-d3d10" => {
-                    ""
-                }
+                "d3d10-selection"
+                | "d3d11-selection"
+                | "mixed-apis-d3d11-route-supports-d3d10"
+                | "standalone-d3d8"
+                | "standalone-d3d9" => "",
                 _ => return None,
             };
             Some(format!("{name}: {family}{driver}.{reason}"))

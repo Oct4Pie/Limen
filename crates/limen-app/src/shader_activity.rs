@@ -6,6 +6,8 @@ use std::{
 };
 
 const NOTICE_DELAY: Duration = Duration::from_secs(2);
+// Once frames arrive, don't flash the preparation card between loading frames.
+const NOTICE_RETURN_DELAY: Duration = Duration::from_secs(10);
 const NO_PROGRESS: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Default, Clone)]
@@ -40,7 +42,7 @@ impl ContextActivity {
                 && now.saturating_duration_since(started) >= NOTICE_DELAY
                 && self
                     .last_frame
-                    .is_none_or(|frame| now.saturating_duration_since(frame) >= NOTICE_DELAY)
+                    .is_none_or(|frame| now.saturating_duration_since(frame) >= NOTICE_RETURN_DELAY)
         })
     }
 }
@@ -533,7 +535,8 @@ mod tests {
         ui.app_frame("game.exe", now + Duration::from_secs(3));
         ui.apply_ingress_snapshot(source.clone());
         assert!(ui.notice(now + Duration::from_secs(4)).is_none());
-        assert!(ui.notice(now + Duration::from_secs(6)).is_some());
+        assert!(ui.notice(now + Duration::from_secs(6)).is_none());
+        assert!(ui.notice(now + Duration::from_secs(13)).is_some());
         assert!(ui.card_notice(now + Duration::from_secs(6)).is_none());
         assert_eq!(ui.contexts[&21].burst_started, Some(now));
         source.pipeline(event(21, 1, false), now + Duration::from_secs(7));
@@ -565,6 +568,44 @@ mod tests {
             ring: None,
             timestamp_ns: None,
         }
+    }
+
+    #[test]
+    fn sparse_loading_frames_do_not_flash_preparation_notice() {
+        let now = Instant::now();
+        let mut activity = ShaderActivity::default();
+        activity.renderer(
+            RendererActivity {
+                context: 21,
+                kind: RendererActivityKind::Created,
+                name: "GTAIV.exe".into(),
+                ring: 0,
+                fence: 0,
+                command: 0,
+            },
+            now,
+        );
+        activity.pipeline(event(21, 1, true), now);
+        let text = activity.notice(now + Duration::from_secs(3));
+        assert!(
+            text.as_ref()
+                .unwrap()
+                .starts_with("Preparing graphics… GTAIV.exe")
+        );
+        for second in 4..40 {
+            if second % 4 == 0 {
+                activity.app_frame("GTAIV.exe", now + Duration::from_secs(second));
+            }
+            assert!(activity.notice(now + Duration::from_secs(second)).is_none());
+            assert!(
+                activity
+                    .card_notice(now + Duration::from_secs(second))
+                    .is_none()
+            );
+        }
+        assert!(activity.notice(now + Duration::from_secs(47)).is_some());
+        activity.lost(21);
+        assert!(activity.notice(now + Duration::from_secs(48)).is_none());
     }
 
     #[test]

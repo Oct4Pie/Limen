@@ -140,6 +140,61 @@ def added_file(name):
 
 
 class VenusPresentTests(unittest.TestCase):
+    def test_wsi_hook_counts_fixed_modes_and_retains_each_swapchains_override(self):
+        # Compile the actual patch hook, rather than calling the counter by
+        # hand. The old override-only hook passes the counter tests but fails
+        # a fixed-mode game such as Wolfenstein on MoltenVK.
+        patch = PATCH.read_text()
+        section = patch.split('diff --git a/src/virtio/vulkan/vn_wsi.c', 1)[1]
+        hook = section.split('+   const uint64_t telemetry_begin =', 1)[1].split('+   VkResult result;', 1)[0]
+        hook = '   const uint64_t telemetry_begin =' + ''.join(
+            line[1:] if line.startswith('+') else line for line in hook.splitlines(keepends=True))
+        source = r'''
+#include <assert.h>
+#include "vn_present_telemetry.c"
+typedef struct { unsigned swapchainCount; const uint32_t *pPresentModes; } VkSwapchainPresentModeInfoKHR;
+struct vn_swapchain { atomic_uint_fast32_t telemetry_present_mode; };
+struct device { struct vn_present_telemetry *present_telemetry; struct vn_swapchain chains[2]; };
+struct info { unsigned swapchainCount; const unsigned *pSwapchains; const void *pNext; };
+#define SWAPCHAIN_PRESENT_MODE_INFO_KHR 1
+#define vk_find_struct_const(next, kind) ((const VkSwapchainPresentModeInfoKHR *)(next))
+static struct vn_swapchain *vn_wsi_chain_lookup(struct device *dev, unsigned chain) { return &dev->chains[chain]; }
+static void present(struct device *dev, const struct info *pPresentInfo) {
+HOOK
+   vn_present_telemetry_end(dev->present_telemetry, telemetry_begin, true);
+}
+int main(void) {
+   struct device dev = { .present_telemetry = vn_present_telemetry_create("Wolfenstein.exe") };
+   assert(dev.present_telemetry);
+   atomic_init(&dev.chains[0].telemetry_present_mode, 2);
+   atomic_init(&dev.chains[1].telemetry_present_mode, 0);
+   const unsigned chains[] = {0, 1};
+   struct info info = { .swapchainCount = 2, .pSwapchains = chains };
+   present(&dev, &info); /* two fixed-mode swapchains, no extension */
+   const uint32_t overrides[] = {1, 2};
+   const VkSwapchainPresentModeInfoKHR modes = {2, overrides};
+   info.pNext = &modes;
+   present(&dev, &info);
+   info.pNext = NULL;
+   present(&dev, &info); /* per-chain overrides persist */
+   assert(atomic_load(&dev.present_telemetry->dynamic_modes[0]) == 1);
+   assert(atomic_load(&dev.present_telemetry->dynamic_modes[1]) == 2);
+   assert(atomic_load(&dev.present_telemetry->dynamic_modes[2]) == 3);
+   vn_present_telemetry_destroy(dev.present_telemetry);
+   dev.present_telemetry = NULL;
+   present(&dev, &info); /* disabled telemetry does not dereference chains */
+}
+'''.replace('HOOK', hook)
+        path = self.directory / 'wsi-hook.c'
+        path.write_text(source)
+        binary = self.directory / 'wsi-hook'
+        subprocess.run([os.environ.get('CC', 'clang'), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
+            '-D_DARWIN_C_SOURCE', '-DLIMEN_PRESENT_TELEMETRY_TEST', '-pthread', '-Wall',
+            '-Wextra', '-Werror', '-O2', str(path), '-o', str(binary)], check=True)
+        with tempfile.TemporaryDirectory(dir=self.directory) as directory:
+            subprocess.run([str(binary)], env=dict(os.environ,
+                LIMEN_VN_TELEMETRY_PREFIX=str(Path(directory) / IDENTITY)), check=True)
+
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory(prefix='venus-present-')
