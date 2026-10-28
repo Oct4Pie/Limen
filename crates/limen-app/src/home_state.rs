@@ -59,6 +59,9 @@ impl HomeState {
             );
         let notice = if force_stop && owns_process {
             Some("Limen is taking a while to shut down. Keep waiting, or choose Force Stop.\nForce Stop can interrupt files being saved, so Limen will need to repair its disk before you play again.".into())
+        } else if stopped && recovery_active {
+            // Recovery holds the disk itself, so the disk reads as in use.
+            Some("Repairing Limen’s disk…\nThis can take a few minutes.".into())
         } else if quarantined {
             Some(self.refused_start.as_ref().map_or_else(
                 || "Limen’s disk needs repair before it can start.\nChoose Check Disk to look for problems, or Recover to repair it.".into(),
@@ -192,5 +195,20 @@ mod tests {
             "",
         );
         assert!(recovering.check_disk && !recovering.recover && !recovering.can_start);
+        assert!(recovering.notice.unwrap().starts_with("Repairing"));
+        let held_by_recovery = HomeState::default().status(
+            &VmDiskState::InUse {
+                path: PathBuf::from("/test/disk"),
+            },
+            &VmLifecycleState::Stopped,
+            false,
+            false,
+            true,
+            false,
+            "",
+        );
+        let notice = held_by_recovery.notice.unwrap();
+        assert!(notice.starts_with("Repairing") && !notice.contains("another app"));
+        assert!(!held_by_recovery.can_start);
     }
 }
