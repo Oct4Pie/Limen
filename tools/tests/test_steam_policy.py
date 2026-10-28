@@ -252,13 +252,14 @@ class SteamPolicyTests(unittest.TestCase):
             text = '"InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" {' \
                 '"4185400" { "name" "'+policy.TOOL+'" } "1493710" { "name" "user-tool" } } } } } }'
             updated = policy.enforce_text(text, {'2938050'}, policy.NATIVE_TOOLS)
-            self.assertNotIn('4185400', updated)
+            self.assertIn('4185400', updated)
             self.assertIn('"name"\t"user-tool"', updated)
             self.assertEqual(updated.count(policy.TOOL), 2)  # global + game
             tree = policy.parse(updated)
             for key in policy.PATH:
                 tree = policy.find(tree, key)[1]
-            self.assertEqual(policy.find(policy.find(tree, '0')[1], 'priority')[1], '75')
+            self.assertEqual(policy.find(policy.find(tree, '0')[1], 'priority')[1], '250')
+            self.assertEqual(policy.find(policy.find(tree, '4185400')[1], 'name')[1], 'native')
             self.assertEqual(policy.find(policy.find(tree, '2938050')[1], 'priority')[1], '250')
 
     def test_a_games_diagnostics_choice_survives_and_is_undone_for_tools(self):
@@ -274,8 +275,126 @@ class SteamPolicyTests(unittest.TestCase):
         self.assertEqual(name('2231770'), policy.DIAGNOSTICS_TOOL)
         self.assertEqual(name('2738000'), policy.TOOL)
         self.assertEqual(name('0'), policy.TOOL)  # never a session-wide default
-        self.assertIsNone(policy.find(tree, '4185400'))
+        self.assertEqual(name('4185400'), 'native')
         self.assertEqual(policy.enforce_text(updated, {'2231770', '2738000'}, policy.NATIVE_TOOLS), updated)
+
+    def test_windows_wildcard_preserves_player_choices_and_protects_dependencies(self):
+        text = '"InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" {' \
+            '"380840" { "name" "native" "config" "saved" "priority" "250" } ' \
+            '"440" { "name" "custom-proton" "config" "nofsync" "priority" "250" } ' \
+            '"570" { "name" "native" "priority" "80" } ' \
+            '"3127680" { "name" "native" "priority" "75" } } } } } }'
+        updated = policy.enforce_text(text, {'380840', '440', '570'}, policy.NATIVE_TOOLS)
+        tree = policy.parse(updated)
+        for key in policy.PATH:
+            tree = policy.find(tree, key)[1]
+        entry = lambda appid, field: policy.find(policy.find(tree, appid)[1], field)[1]
+        self.assertEqual(entry('0', 'priority'), '250')
+        self.assertEqual(entry('380840', 'name'), 'native')
+        self.assertEqual(entry('380840', 'config'), 'saved')
+        self.assertEqual(entry('440', 'name'), 'custom-proton')
+        self.assertEqual(entry('440', 'config'), 'nofsync')
+        self.assertEqual(entry('570', 'name'), policy.TOOL)
+        for appid in policy.NATIVE_TOOLS:
+            self.assertEqual(entry(appid, 'name'), 'native')
+            self.assertEqual(entry(appid, 'priority'), '250')
+        self.assertEqual(policy.enforce_text(updated, {'380840', '440', '570'}, policy.NATIVE_TOOLS), updated)
+
+    def test_offline_version_selection_survives_startup_and_rejects_running_steam(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(policy.subprocess, 'run') as run:
+            root = Path(directory)
+            run.return_value.returncode = 1
+            for version, tool in (('linux', 'native'), ('windows', policy.TOOL)):
+                policy.enforce(root, ('380840', version))  # also works before install
+                path = root / 'config/config.vdf'
+                before = path.read_bytes()
+                policy.enforce(root)
+                self.assertEqual(path.read_bytes(), before)
+
+                tree = policy.parse(before.decode())
+                for key in policy.PATH:
+                    tree = policy.find(tree, key)[1]
+                self.assertEqual(policy.find(policy.find(tree, '380840')[1], 'name')[1], tool)
+            run.return_value.returncode = 0
+            with self.assertRaisesRegex(ValueError, 'quit Steam'):
+                policy.enforce(root, ('380840', 'linux'))
+            self.assertEqual(path.read_bytes(), before)
+            run.return_value.returncode = 1
+            for appid, version in (('0', 'linux'), ('../1', 'windows'), ('4294967296', 'linux'),
+                                   ('4185400', 'windows'), ('228980', 'linux'), ('380840', 'macos')):
+                with self.assertRaises(ValueError):
+                    policy.enforce(root, (appid, version))
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_windows_redistributables_are_neither_native_exceptions_nor_game_choices(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(policy.subprocess, 'run') as run:
+            root = Path(directory)
+            (root / 'steamapps').mkdir()
+            (root / 'steamapps/appmanifest_228980.acf').write_text(
+                '"AppState" { "appid" "228980" "installdir" "Steamworks Shared" }')
+            self.assertEqual(policy.installed_ids_by_kind(root), (set(), set()))
+            run.return_value.returncode = 1
+            policy.enforce(root)
+            tree = policy.parse((root / 'config/config.vdf').read_text())
+            for key in policy.PATH:
+                tree = policy.find(tree, key)[1]
+            self.assertIsNone(policy.find(tree, '228980'))
+            self.assertEqual(policy.find(policy.find(tree, '0')[1], 'name')[1], policy.TOOL)
+
+    def test_host_request_is_correlated_and_consumed_once_without_undoing_steam(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(policy.subprocess, 'run') as run:
+            root = Path(directory) / 'Steam'
+            request = Path(directory) / 'settings/steam-title-version.json'
+            result = Path(directory) / 'logs/steam-title-version.json'
+            request.parent.mkdir()
+            body = dict(schema_version=1, request_id='a' * 32, app_id='380840', version='linux')
+            request.write_text(json.dumps(body))
+            run.return_value.returncode = 0
+            with patch.object(policy, 'VERSION_REQUEST', request), patch.object(policy, 'VERSION_RESULT', result):
+                policy.configure(root)
+                self.assertFalse(result.exists())  # Running Steam leaves the request pending.
+                run.return_value.returncode = 1
+                policy.configure(root)
+                self.assertEqual(json.loads(result.read_text()), dict(body, state='applied'))
+                # A later per-title Steam choice must survive an unchanged host file.
+                policy.enforce(root, ('380840', 'windows'))
+                before = (root / 'config/config.vdf').read_bytes()
+                result.unlink()  # Lost host result is exported again, not reapplied.
+                policy.configure(root)
+                self.assertEqual((root / 'config/config.vdf').read_bytes(), before)
+                self.assertEqual(json.loads(result.read_text()), dict(body, state='applied'))
+                body['version'] = 'windows'  # Reusing an ID with different content is rejected.
+                request.write_text(json.dumps(body))
+                policy.configure(root)
+                self.assertEqual(json.loads(result.read_text())['state'], 'rejected')
+                body.update(request_id='b' * 32, version='linux')
+                request.write_text(json.dumps(body))
+                policy.configure(root)
+                self.assertEqual(json.loads(result.read_text()), dict(body, state='applied'))
+                self.assertNotEqual((root / 'config/config.vdf').read_bytes(), before)
+
+    def test_invalid_host_requests_cannot_change_title_selection_or_leak_content(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(policy.subprocess, 'run') as run:
+            root = Path(directory) / 'Steam'
+            request = Path(directory) / 'request.json'
+            result = Path(directory) / 'result.json'
+            run.return_value.returncode = 1
+            policy.enforce(root)
+            before = (root / 'config/config.vdf').read_bytes()
+            with patch.object(policy, 'VERSION_REQUEST', request), patch.object(policy, 'VERSION_RESULT', result):
+                for data in ('private-not-json', '[]', json.dumps(dict(
+                        schema_version=True, request_id='a'*32, app_id='380840', version='linux')),
+                        json.dumps(dict(schema_version=1, request_id='a'*32, app_id='4185400', version='windows'))):
+                    request.write_text(data)
+                    policy.configure(root)
+                    self.assertEqual(json.loads(result.read_text())['state'], 'rejected')
+                    self.assertNotIn('private-not-json', result.read_text())
+                    self.assertEqual((root / 'config/config.vdf').read_bytes(), before)
+                request.unlink()
+                request.symlink_to(root / 'config/config.vdf')
+                policy.configure(root)
+                self.assertEqual(json.loads(result.read_text())['state'], 'rejected')
+                self.assertEqual((root / 'config/config.vdf').read_bytes(), before)
 
 
 if __name__ == '__main__':

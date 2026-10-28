@@ -29,9 +29,15 @@ _tools_file = next((path for path in (
 ) if path.is_file()), None)
 if _tools_file is None:
     raise FileNotFoundError('Steam runtime package catalogue is missing')
-NATIVE_TOOLS = set(json.loads(_tools_file.read_text())['native'])
+_packages = json.loads(_tools_file.read_text())
+NATIVE_TOOLS = set(_packages['native'])
+# Common Redistributables contains Windows installers: keep the Windows
+# wildcard for it, but never offer it as a selectable game version.
+LIBRARY_PACKAGES = set(_packages.get('library_only', {}))
 PATH = ("InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping")
 TOKEN = re.compile(r'\s+|//[^\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"]+')
+VERSION_REQUEST = Path('/mnt/mac/Shared/LimenSettings/steam-title-version.json')
+VERSION_RESULT = Path('/mnt/mac/Shared/LimenLogs/steam-title-version.json')
 
 
 def parse(text):
@@ -92,18 +98,27 @@ def render(pairs):
                                   else '\t' + quoted(v)) for k, v, *_ in pairs)
 
 
-def enforce_text(text, appids, excluded=()):
+def enforce_text(text, appids, excluded=(), selection=None):
+    """Force the Windows default, with native dependency and player exceptions.
+
+    A forced wildcard without explicit native dependency entries makes Steam
+    delete its runtime depots. Per-app priority 250 is Steam's player override;
+    keep those entries, including native and third-party tools, across starts.
+    ``selection`` is an explicit offline Version change, never a startup policy.
+    """
+    excluded = set(excluded)
     def fields(appid):
-        # Steam's global default is a recommendation, not a forced Windows
-        # platform wildcard. Only explicit game entries use force priority.
-        return [("name", TOOL), ("config", ""), ("priority", "75" if appid == '0' else "250")]
+        name = 'native' if appid in excluded else TOOL
+        if selection and appid == selection[0]:
+            name = 'native' if selection[1] == 'linux' else TOOL
+        return [("name", name), ("config", ""), ("priority", "250")]
     tree = parse(text)
     current = tree
     for depth, key in enumerate(PATH):
         pair = find(current, key)
         if pair is None:
             mapping = [(appid, fields(appid))
-                       for appid in sorted(set(appids) | {'0'}, key=int)]
+                       for appid in sorted(set(appids) | excluded | {'0'}, key=int)]
             addition = mapping
             for ancestor in reversed(PATH[depth:]):
                 addition = [(ancestor, addition)]
@@ -114,17 +129,18 @@ def enforce_text(text, appids, excluded=()):
             raise ValueError("Steam mapping ancestor is not an object")
         parent = pair
         current = pair[1]
-    desired = set(appids) | {'0'}
+    desired = set(appids) | excluded | {'0'}
     mapping = []
     for key, value, *_ in current:
-        if key in excluded and isinstance(value, list):
-            name = find(value, 'name')
-            if name and name[1] in (TOOL, DIAGNOSTICS_TOOL):
-                continue  # Undo our earlier mapping, never another user's tool.
         if key in desired:
             desired.remove(key)
             name = find(value, 'name') if isinstance(value, list) else None
-            if key != '0' and name and name[1] == DIAGNOSTICS_TOOL:
+            priority = find(value, 'priority') if isinstance(value, list) else None
+            player = priority and str(priority[1]).isdecimal() and int(priority[1]) >= 250
+            if (key != '0' and name and (player or name[1] == DIAGNOSTICS_TOOL
+                    or (key in excluded and name[1] != 'native'))
+                    and not (key in excluded and name[1] in (TOOL, DIAGNOSTICS_TOOL))
+                    and not (selection and key == selection[0])):
                 mapping.append((key, value))
                 continue
             # Preserve unknown per-tool metadata, replacing policy fields only.
@@ -157,6 +173,8 @@ def installed_ids_by_kind(root):
             if not match:
                 continue
             appid = match[1]
+            if appid in LIBRARY_PACKAGES:
+                continue
             native_tool = appid in NATIVE_TOOLS
             try:
                 data = parse(manifest.read_text()) if manifest.stat().st_size else []
@@ -186,8 +204,15 @@ def installed_ids(root, tools=False):
     return native_tools if tools else games
 
 
-def enforce(root):
+def enforce(root, selection=None):
+    if selection:
+        appid, version = selection
+        if (not re.fullmatch(r'[1-9][0-9]{0,9}', appid) or int(appid) > 0xffffffff
+                or appid in NATIVE_TOOLS | LIBRARY_PACKAGES or version not in ('windows', 'linux')):
+            raise ValueError('select-version requires a game AppID and windows or linux')
     if subprocess.run(['pidof', 'steam'], stdout=subprocess.DEVNULL).returncode == 0:
+        if selection:
+            raise ValueError('quit Steam before selecting a title version')
         print('LIMEN_STEAM_POLICY:running-client-config-unchanged', file=sys.stderr, flush=True)
         return
     config = root / 'config/config.vdf'
@@ -197,8 +222,12 @@ def enforce(root):
         raise ValueError("Steam config is not a regular file")
     original = config.read_bytes() if before else b''
     games, native_tools = installed_ids_by_kind(root)
+    if selection:
+        if selection[0] in native_tools:
+            raise ValueError('cannot select a game version for a Steam runtime package')
+        games.add(selection[0])
     updated = enforce_text(original.decode('utf-8'), games,
-                           NATIVE_TOOLS | native_tools).encode('utf-8')
+                           NATIVE_TOOLS | native_tools, selection).encode('utf-8')
     if updated != original:
         if before:
             backup = config.with_name('config.vdf.limen-' + hashlib.sha256(original).hexdigest() + '.bak')
@@ -232,6 +261,81 @@ def enforce(root):
             if os.path.exists(temporary):
                 os.unlink(temporary)
     print(f'LIMEN_STEAM_POLICY:tool={TOOL}:installed={len(games)}', file=sys.stderr, flush=True)
+
+
+def atomic_json(path, value):
+    """Publish a small non-secret receipt without following a destination link."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError('Steam version receipt is not a regular file')
+    fd, temporary = tempfile.mkstemp(prefix='.limen-version-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(value, stream, sort_keys=True)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def configure(root):
+    """Consume one host request once, then apply the normal startup policy.
+
+    The host publishes a single atomic request while Steam is stopped. A
+    durable guest receipt prevents replay from undoing a later Steam choice.
+    Result export can be retried without reapplying the selection. The host
+    must match request_id and state, never treat a stale result as success.
+    """
+    if not VERSION_REQUEST.exists() and not VERSION_REQUEST.is_symlink():
+        return enforce(root)
+    if subprocess.run(['pidof', 'steam'], stdout=subprocess.DEVNULL).returncode == 0:
+        return enforce(root)  # Keep the request pending while Steam owns config.
+    request_id = None
+    try:
+        if (VERSION_REQUEST.is_symlink() or not VERSION_REQUEST.is_file()
+                or VERSION_REQUEST.stat().st_size > 4096):
+            raise ValueError('invalid version request file')
+        request = json.loads(VERSION_REQUEST.read_text())
+        if (not isinstance(request, dict)
+                or set(request) != {'schema_version', 'request_id', 'app_id', 'version'}
+                or type(request['schema_version']) is not int or request['schema_version'] != 1
+                or not isinstance(request['request_id'], str)
+                or not re.fullmatch(r'[0-9a-f]{32}', request['request_id'])
+                or not isinstance(request['app_id'], str) or not isinstance(request['version'], str)):
+            raise ValueError('invalid version request')
+        request_id = request['request_id']
+        receipt_path = root / 'config/limen-steam-version-receipt.json'
+        previous = None
+        if receipt_path.exists() or receipt_path.is_symlink():
+            if (receipt_path.is_symlink() or not receipt_path.is_file()
+                    or receipt_path.stat().st_size > 4096):
+                raise ValueError('invalid version receipt')
+            previous = json.loads(receipt_path.read_text())
+        result = dict(request, state='applied')
+        if isinstance(previous, dict) and previous.get('request_id') == request_id:
+            if previous != result:
+                raise ValueError('version request ID reused with different content')
+            enforce(root)  # Preserve any subsequent player override.
+        else:
+            enforce(root, (request['app_id'], request['version']))
+            atomic_json(receipt_path, result)
+    except (ValueError, OSError):
+        # Never echo untrusted request contents, account config or JSON errors.
+        result = dict(schema_version=1, request_id=request_id, state='rejected')
+        enforce(root)
+    try:
+        atomic_json(VERSION_RESULT, result)
+    except (ValueError, OSError):
+        # The guest receipt still prevents replay if the log share is absent.
+        print('LIMEN_STEAM_VERSION_RESULT_UNAVAILABLE', file=sys.stderr, flush=True)
 
 
 def sanitize(environment):
@@ -346,7 +450,9 @@ def title_config(environment, replay_appid=None):
 
 def main():
     if sys.argv[1] == 'configure':
-        enforce(Path(sys.argv[2]))
+        configure(Path(sys.argv[2]))
+    elif sys.argv[1] == 'select-version' and len(sys.argv) == 5:
+        enforce(Path(sys.argv[2]), (sys.argv[3], sys.argv[4]))
     elif sys.argv[1] == 'title-config':
         replay_appid = None
         if len(sys.argv) != 2:

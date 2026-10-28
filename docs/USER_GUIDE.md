@@ -131,8 +131,12 @@ Windows programs opened outside Steam use the icon built into their program
 file. Programs without an icon use the default icon. Two standalone programs
 open at once may share one dock group and icon.
 
-Limen sets up Steam so that every installed game runs with **Limen Proton 11**,
-Limen's ARM64 build of Proton. Windows game code is x86 or
+The next guest runtime defaults Steam games to their Windows build through
+**Limen Proton 11**, including games with Linux versions. Steam may download
+the Windows files when switching an existing Linux installation. Your explicit
+per-game Compatibility choice survives a Steam restart. Native Linux game
+support is still being built. Limen Proton is an ARM64 build of Proton.
+Windows game code is x86 or
 x64; FEX translates it inside Linux. Steam also lists Valve's own x86-64
 Proton versions; those don't work in Limen. If you change a game's tool, use
 Limen Proton 11 or an entry marked `(ARM64)` (Steam → game → **Properties** →
