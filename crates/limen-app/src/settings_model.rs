@@ -1848,7 +1848,7 @@ impl SettingsModel {
 }
 
 /// The routes a fresh install starts with: every API on the `KosmicKrisp`
-/// host driver except native Vulkan, which stays on `MoltenVK`. The
+/// host driver, with `MoltenVK` available as the native Vulkan fallback. The
 /// pre-release library was played on these; all remain experimental.
 const FRESH_API_STACKS: [(limen_core::GraphicsApiFamily, &str); 7] = [
     (limen_core::GraphicsApiFamily::D3d8, "dxvk-kosmickrisp"),
@@ -1863,7 +1863,7 @@ const FRESH_API_STACKS: [(limen_core::GraphicsApiFamily, &str); 7] = [
         limen_core::GraphicsApiFamily::OpenGl,
         "wined3d-zink-kosmickrisp",
     ),
-    (limen_core::GraphicsApiFamily::Vulkan, "venus-moltenvk"),
+    (limen_core::GraphicsApiFamily::Vulkan, "venus-kosmickrisp"),
 ];
 
 /// Saved once on first launch, so later Limen defaults or a RAM upgrade
@@ -2405,6 +2405,10 @@ mod tests {
             assert_eq!(graphics.stack_for_api(api), Some(id));
         }
         assert_eq!(
+            graphics.stack_for_api(limen_core::GraphicsApiFamily::Vulkan),
+            Some("venus-kosmickrisp")
+        );
+        assert_eq!(
             model.preferences().vm.game_logs,
             limen_core::GameLogs::Minimal
         );
@@ -2424,6 +2428,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reopened.preferences(), model.preferences());
+    }
+
+    #[test]
+    fn saved_native_vulkan_fallback_survives_new_defaults() {
+        let (mut model, root) = model();
+        model.preferences.graphics.api_stacks.insert(
+            limen_core::GraphicsApiFamily::Vulkan,
+            "venus-moltenvk".into(),
+        );
+        model.save().unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(
+            reopened
+                .preferences()
+                .graphics
+                .stack_for_api(limen_core::GraphicsApiFamily::Vulkan),
+            Some("venus-moltenvk")
+        );
     }
 
     /// An existing machine whose saved preferences made no choices yet;

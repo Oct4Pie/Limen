@@ -586,12 +586,12 @@ dialogs and cross-route game output still await live acceptance; see
 | Direct3D 8, 9, 10, 11 | DXVK / Venus / KosmicKrisp |
 | Direct3D 12 | VKD3D-Proton / Venus / KosmicKrisp |
 | OpenGL | WineD3D / pinned Zink / KosmicKrisp |
-| Vulkan | Venus / MoltenVK |
+| Vulkan | Venus / KosmicKrisp |
 | Linux desktop (compositor) | Zink / Venus / KosmicKrisp |
 
-KosmicKrisp reaches Wolfenstein II Demo's menu and Detroit Demo's menu with
-the pending runtime repair, but other installed titles still have startup
-or content gates. Your saved choice stays as it is.
+Wolfenstein II Demo and repaired Detroit Demo reach their menus; DOOM and
+Path of Exile's Vulkan launch still have startup bugs, and Dota 2 needs
+its Vulkan content. Your saved choice stays as it is.
 
 You can change the route for each API in Settings → Graphics.
 
@@ -606,7 +606,7 @@ You can change the route for each API in Settings → Graphics.
 | WineD3D / pinned Zink / KosmicKrisp | OpenGL, D3D8–10 | Experimental | The default for OpenGL games |
 | Neptune / DXMT | D3D11 | Experimental · Not recommended | Some scenes may render incorrectly; a fix is planned. Requires the Zink desktop |
 | WineD3D / Zink | D3D11 | Experimental · Not recommended | Low performance in recent tests; a fix is planned |
-| Venus / MoltenVK, Venus / KosmicKrisp | Vulkan | Experimental | Native Vulkan games; MoltenVK is the default |
+| Venus / KosmicKrisp, Venus / MoltenVK (fallback) | Vulkan | Experimental | Native Vulkan games; KosmicKrisp is the default |
 | WineD3D / VirGL / ANGLE | OpenGL, D3D8/9/11 | Diagnostic | Older OpenGL games; needs the ANGLE desktop. Choose DXVK for newer Direct3D games |
 
 Settings shows only routes supported by your current setup and desktop

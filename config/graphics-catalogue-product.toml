@@ -13,6 +13,7 @@ skip_occlusion = false
 [default_api_stacks]
 d3d11 = "dxvk-moltenvk"
 open-gl = "wined3d-zink-kosmickrisp"
+vulkan = "venus-kosmickrisp"
 
 
 [options.drawable-count]
@@ -1280,7 +1281,7 @@ maxPushDescriptors = 32
 
 [[stacks]]
 id = "venus-moltenvk"
-label = "Venus / MoltenVK"
+label = "Venus / MoltenVK (fallback)"
 description = "Native Vulkan program -> Venus -> MoltenVK -> Metal; only Vulkan programs use it"
 status = "experimental"
 backend = "venus-molten-vk"
