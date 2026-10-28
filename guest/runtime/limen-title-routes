@@ -15,6 +15,50 @@ KEYS = {'LIMEN_API_' + api + '_PROFILE' for api in
         ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')}
 
 
+def dxvk_config_keys(config, *, global_only=False):
+    # DXVK splits on every semicolon (even inside quotes), then reads an
+    # ASCII key and '='. Don't mistake mentions inside values/comments for keys.
+    keys = set()
+    for line in (config or '').split(';'):
+        # Section overrides are evaluated by DXVK separately for each child
+        # executable. They must not suppress defaults for unrelated children.
+        if global_only and line.lstrip(' \t\r').startswith('['):
+            break
+        if match := re.match(r'[ \t\r]*([A-Za-z0-9_.]+)[ \t\r]*=', line):
+            keys.add(match[1])
+    return keys
+
+
+def merge_dxvk_config(config, defaults):
+    """Fill missing keys, preserving player text and duplicate-key ordering.
+
+    Explicit environment entries win over title/global/boot defaults, including
+    an empty value for a key. An explicitly blank variable opts out of all
+    generated entries. Prepend defaults so user sections cannot disable them
+    and DXVK's last-assignment-wins rule still applies to the original text.
+    """
+    if config is not None and not config.strip():
+        return config
+    keys = dxvk_config_keys(config, global_only=True)
+    generated = '; '.join(f'{key} = {value}' for key, value in defaults.items() if key not in keys)
+    return generated + ('; ' if generated and config else '') + (config or '')
+
+
+def reported_gpu_config(ids):
+    if ids and not re.fullmatch(r'[0-9a-f]{4}:[0-9a-f]{4}', ids):
+        raise ValueError('invalid reported GPU identity')
+    config = os.environ.get('DXVK_CONFIG')
+    defaults = dict(zip(('dxgi.customVendorId', 'dxgi.customDeviceId'), ids.split(':'))) if ids else {}
+    merged = merge_dxvk_config(config, defaults)
+    if config is not None or defaults:
+        print('export DXVK_CONFIG=' + shlex.quote(merged))
+    # Don't claim the complete policy identity when the player owns either ID
+    # or explicitly disabled generated config. Steam logs their tuning variable.
+    if not (config is not None and not config.strip()) and not (
+            dxvk_config_keys(config) & {'dxgi.customVendorId', 'dxgi.customDeviceId'}):
+        print('notice_reported_gpu=' + shlex.quote(ids or 'actual'))
+
+
 def compatibility_exports(options):
     if not isinstance(options, dict):
         raise ValueError('host title compatibility options are not an object')
@@ -124,14 +168,14 @@ def selection(path, app_id):
         # A/B caches remain separate even when only cold-scene effects changes.
         exports['LIMEN_SHADER_PRECOMPILE'] = 'recorded' if faster else 'off'
         exports['LIMEN_SHADER_PRECOMPILE_EXACT_ONLY'] = '1'
+    dxvk_defaults = {}
     compute = None if title is None else title.get('compute_at_load')
     if defaults or (title is not None and 'faster_shader_preparation' in title):
         compute = faster
     if compute is not None:
         if type(compute) is not bool:
             raise ValueError('invalid compute at load choice')
-        config = os.environ.get('DXVK_CONFIG', '').strip().rstrip(';')
-        exports['DXVK_CONFIG'] = config + ('; ' if config else '') + 'dxvk.enableComputePipelineLibrary = ' + ('True' if compute else 'False')
+        dxvk_defaults['dxvk.enableComputePipelineLibrary'] = 'True' if compute else 'False'
         exports['LIMEN_COMPUTE_AT_LOAD'] = '1' if compute else '0'
     background = False if title is None else title.get('background_shaders', False)
     if type(background) is not bool:
@@ -143,13 +187,14 @@ def selection(path, app_id):
     background_mode = mode
     if snapshot['schema_version'] == 3:
         # DXVK reads DXVK_CONFIG, not the historical diagnostic flag below.
-        # Put the selected value last, preserving unrelated user settings.
-        config = exports.get('DXVK_CONFIG', os.environ.get('DXVK_CONFIG', '')).strip().rstrip(';')
+        # Explicit player keys win; policy fills only missing keys.
         value = {'on': 'True', 'off': 'False', 'auto': 'Auto'}[mode]
-        exports['DXVK_CONFIG'] = config + ('; ' if config else '') + 'dxvk.enableGraphicsPipelineLibrary = ' + value
+        dxvk_defaults['dxvk.enableGraphicsPipelineLibrary'] = value
         exports['DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'] = '0' if mode == 'off' else '1'
         exports['LIMEN_BACKGROUND_SHADER_PREPARATION'] = '0' if mode == 'off' else '1'
         exports['LIMEN_BACKGROUND_SHADER_MODE'] = mode
+    if dxvk_defaults:
+        exports['DXVK_CONFIG'] = merge_dxvk_config(os.environ.get('DXVK_CONFIG'), dxvk_defaults)
     cold = defaults.get('cold_draws', {}) if title is None else title.get('cold_draws', defaults.get('cold_draws', {}))
     if cold is None:
         cold = defaults.get('cold_draws', {})
@@ -434,6 +479,9 @@ def unavailable_route_gate(profiles, title_id):
 
 if __name__ == '__main__':
     try:
+        if sys.argv[1] == '--reported-gpu-config':
+            reported_gpu_config(sys.argv[2])
+            raise SystemExit(0)
         profiles = selection(sys.argv[1], sys.argv[2])
         if len(sys.argv) > 3:
             title_id = identity(sys.argv[3], sys.argv[2])

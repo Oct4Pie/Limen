@@ -236,13 +236,12 @@ ids=${LIMEN_TITLE_REPORTED_GPU-$settings_reported_gpu}
 model=${LIMEN_TITLE_D3D12_SHADER_MODEL-$settings_shader_model}
 level=${LIMEN_TITLE_D3D12_FEATURE_LEVEL-$settings_feature_level}
 notice_reported_gpu= notice_shader_model= notice_feature_level=
-if test "${DXVK_CONFIG+x}" != x; then
-    if test -n "$ids"; then
-        export DXVK_CONFIG="dxgi.customVendorId = ${ids%:*}; dxgi.customDeviceId = ${ids#*:}"
-        notice_reported_gpu=$ids
-    elif test "${LIMEN_TITLE_REPORTED_GPU+x}" = x; then
-        notice_reported_gpu=actual
-    fi
+if test -n "$ids" || test "${LIMEN_TITLE_REPORTED_GPU+x}" = x; then
+    # The policy reader may already have supplied GPL/compute configuration.
+    # Merge IDs per key with that value; presence alone isn't a user override.
+    gpu_exports=$(python3 -I "$launcher_dir/limen-title-routes" --reported-gpu-config "$ids") || \
+        route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=reported-gpu:actual=none:reason=config-merge-failed'
+    eval "$gpu_exports"
 fi
 if test "${VKD3D_SHADER_MODEL+x}" != x; then
     if test -n "$model"; then

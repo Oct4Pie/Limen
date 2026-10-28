@@ -93,6 +93,9 @@ GPU** can present a common PC adapter (AMD RX 6800, NVIDIA RTX 3070 or Intel
 Arc A770). This also applies to every game in the session. Turn it back to
 the actual GPU when you're done.
 
+For manual launch options, explicit `DXVK_CONFIG` keys take priority over
+Limen's choices. An explicitly empty `DXVK_CONFIG` disables generated entries.
+
 ### The first launch is very slow, or the game stutters at first
 
 Shaders are compiled the first time a game uses them, on both the guest and

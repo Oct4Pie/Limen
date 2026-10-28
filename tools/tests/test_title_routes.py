@@ -34,6 +34,32 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_dxvk_merge_preserves_explicit_keys_text_and_empty_opt_out(self):
+        defaults = {'dxgi.customVendorId': '10de', 'dxgi.customDeviceId': '2484'}
+        cases = [
+            (None, 'dxgi.customVendorId = 10de; dxgi.customDeviceId = 2484'),
+            ('', ''), (' \t', ' \t'),
+            ('dxvk.hud = fps', 'dxgi.customVendorId = 10de; dxgi.customDeviceId = 2484; dxvk.hud = fps'),
+            (' dxgi.customVendorId\t=1002; dxvk.hud=fps;',
+             'dxgi.customDeviceId = 2484;  dxgi.customVendorId\t=1002; dxvk.hud=fps;'),
+            ('dxgi.customDeviceId = ', 'dxgi.customVendorId = 10de; dxgi.customDeviceId = '),
+            ('dxgi.customVendorId=1002; dxgi.customVendorId=8086; dxgi.customDeviceId=56a0',
+             'dxgi.customVendorId=1002; dxgi.customVendorId=8086; dxgi.customDeviceId=56a0'),
+            ('dxgi.customDeviceDesc="dxgi.customVendorId = fake"; # dxgi.customDeviceId = fake',
+             'dxgi.customVendorId = 10de; dxgi.customDeviceId = 2484; '
+             'dxgi.customDeviceDesc="dxgi.customVendorId = fake"; # dxgi.customDeviceId = fake'),
+            ('[other.exe]; dxvk.hud=fps',
+             'dxgi.customVendorId = 10de; dxgi.customDeviceId = 2484; [other.exe]; dxvk.hud=fps'),
+            ('[other.exe]; dxgi.customVendorId=1002; dxgi.customDeviceId=73bf',
+             'dxgi.customVendorId = 10de; dxgi.customDeviceId = 2484; '
+             '[other.exe]; dxgi.customVendorId=1002; dxgi.customDeviceId=73bf'),
+        ]
+        for config, expected in cases:
+            with self.subTest(config=config):
+                merged = MODULE['merge_dxvk_config'](config, defaults)
+                self.assertEqual(merged, expected)
+                self.assertEqual(MODULE['merge_dxvk_config'](merged, defaults), merged)
+
     def test_replay_reuses_the_selected_cache_arm_instead_of_nesting_it(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'routes.json'
@@ -119,7 +145,7 @@ class TitleRoutes(unittest.TestCase):
             with mock.patch.dict(os.environ, DXVK_CONFIG='dxvk.hud = fps'):
                 selected = MODULE['selection'](path, '230410')
             self.assertIn('dxvk.enableComputePipelineLibrary = True', selected['DXVK_CONFIG'])
-            self.assertTrue(selected['DXVK_CONFIG'].endswith('dxvk.enableGraphicsPipelineLibrary = False'))
+            self.assertIn('dxvk.enableGraphicsPipelineLibrary = False', selected['DXVK_CONFIG'])
             self.assertIn('dxvk.hud = fps', selected['DXVK_CONFIG'])
             self.assertEqual(selected['LIMEN_COMPUTE_AT_LOAD'], '1')
             self.assertNotIn('LIMEN_COMPUTE_AT_LOAD', MODULE['selection'](path, '7'))
@@ -144,7 +170,9 @@ class TitleRoutes(unittest.TestCase):
             path.write_text(json.dumps(snapshot))
             with mock.patch.dict(os.environ, DXVK_CONFIG='dxvk.hud = fps; dxvk.enableGraphicsPipelineLibrary = False'):
                 selected = MODULE['selection'](path, '230410')
-            self.assertTrue(selected['DXVK_CONFIG'].endswith('dxvk.enableGraphicsPipelineLibrary = True'))
+            # The player's explicit GPL choice wins over the title's On value.
+            self.assertEqual(selected['DXVK_CONFIG'],
+                             'dxvk.hud = fps; dxvk.enableGraphicsPipelineLibrary = False')
             self.assertIn('dxvk.hud = fps', selected['DXVK_CONFIG'])
             self.assertEqual(selected['DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'], '1')
             self.assertEqual(MODULE['selection'](path, '7')['DXVK_CONFIG'],

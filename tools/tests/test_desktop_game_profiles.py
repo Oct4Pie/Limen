@@ -293,7 +293,8 @@ class DesktopGameProfileTests(unittest.TestCase):
             proton = root / 'proton'
             proton.mkdir()
             capture = ('import os,json\nprint("CHILD_ENV:" + json.dumps({key: os.environ.get(key) '
-                       'for key in ("DXVK_CONFIG", "VKD3D_SHADER_MODEL", "VKD3D_FEATURE_LEVEL")}))\n')
+                       'for key in ("DXVK_CONFIG", "VKD3D_SHADER_MODEL", "VKD3D_FEATURE_LEVEL", '
+                       '"VKD3D_CONFIG", "VKD3D_VULKAN_DEVICE")}))\n')
             (proton / 'proton').write_text(
                 'import sys\nif sys.argv[1] == "runinprefix":\n' + textwrap.indent(capture, ' '))
             profile = root / 'profile'
@@ -335,7 +336,8 @@ class DesktopGameProfileTests(unittest.TestCase):
                 ('title-over-session', boot, '7', on, {}, (nvidia, '6_6', '12_1')),
                 ('disable-session', boot, '7', off, {}, (None, None, None)),
                 ('partial-title', boot, '7', {'reported-gpu': 'actual'}, {}, (None, '6_6', '12_0')),
-                ('player-over-title', boot, '7', on, explicit, tuple(explicit.values())),
+                ('player-over-title', boot, '7', on, explicit,
+                 (nvidia + '; player configuration', '6_5', '11_0')),
                 ('player-over-off', boot, '7', off, explicit, tuple(explicit.values())),
                 ('explicit-empty', boot, '7', on, dict.fromkeys(keys, ''), ('', '', '')),
                 ('direct-session', boot, None, on, {}, (amd, '6_6', '12_0')),
@@ -369,10 +371,90 @@ class DesktopGameProfileTests(unittest.TestCase):
                     child = json.loads(next(line.removeprefix('CHILD_ENV:')
                         for line in result.stdout.splitlines() if line.startswith('CHILD_ENV:')))
                     self.assertEqual(tuple(child[key] for key in keys), expected)
+                    self.assertIsNone(child['VKD3D_CONFIG'])
+                    self.assertIsNone(child['VKD3D_VULKAN_DEVICE'])
                     if label == 'disable-session':
                         self.assertIn('option=reported-gpu:value=actual', result.stderr)
                         self.assertIn('option=d3d12-shader-model:value=off', result.stderr)
                         self.assertIn('option=d3d12-claimed-feature-level:value=actual', result.stderr)
+
+            # Exercise the real shell/reader handoff, not just the merge helper:
+            # GPL Off/On/Auto, compute Off/On, every GPU choice, and conflicting
+            # or unrelated user keys. VKD3D tuning/device selection is independent
+            # of the reported DXGI identity and remains byte-for-byte unchanged.
+            from itertools import product
+            from tools.tests.test_title_routes import snapshot_v3
+            identities = {'actual': None, 'amd-rx-6800': ('1002', '73bf'),
+                          'nvidia-rtx-3070': ('10de', '2484'), 'intel-arc-a770': ('8086', '56a0')}
+            user_configs = [None, '', 'dxvk.hud = fps',
+                            'dxgi.customVendorId = 1234', 'dxgi.customDeviceId = abcd',
+                            'dxgi.customVendorId = 1002; dxgi.customDeviceId = 73bf',
+                            'dxvk.enableGraphicsPipelineLibrary = Auto; '
+                            'dxvk.enableComputePipelineLibrary = False; dxvk.hud = fps']
+            profiles['LIMEN_API_D3D12_PROFILE'] = 'vkd3d-proton-kosmickrisp'
+            for mode, fast, (gpu, pair), user in product(
+                    ('off', 'on', 'auto'), (False, True), identities.items(), user_configs):
+                with self.subTest(gpl=mode, compute=fast, gpu=gpu, user=user):
+                    title = dict(profiles=profiles, compatibility_options={
+                        'reported-gpu': gpu, 'd3d12-shader-model-66': True,
+                        'd3d12-claimed-feature-level': '12_1'},
+                        faster_shader_preparation=fast, background_shader_mode=mode)
+                    routes.write_text(json.dumps(snapshot_v3(profiles, {'7': title},
+                        options={'reported-gpu': 'amd-rx-6800'})))
+                    env = {'PATH': fixture_path, 'HOME': temporary,
+                           'LIMEN_GAME_API': 'd3d12', 'STEAM_COMPAT_APP_ID': '7',
+                           'LIMEN_API_D3D12_PROFILE': 'vkd3d-proton-kosmickrisp',
+                           'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                           'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam'),
+                           'VKD3D_CONFIG': '' if user == '' else 'no_upload_hvv,dxr',
+                           'VKD3D_VULKAN_DEVICE': '' if user == '' else '0'}
+                    if user is not None:
+                        env['DXVK_CONFIG'] = user
+                    result = subprocess.run(['sh', str(helper), '--steam', 'run', str(program)],
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    child = json.loads(next(line.removeprefix('CHILD_ENV:')
+                        for line in result.stdout.splitlines() if line.startswith('CHILD_ENV:')))
+                    expected = {'dxvk.enableGraphicsPipelineLibrary':
+                                {'off': 'False', 'on': 'True', 'auto': 'Auto'}[mode],
+                                'dxvk.enableComputePipelineLibrary': 'True' if fast else 'False'}
+                    if pair:
+                        expected.update(zip(('dxgi.customVendorId', 'dxgi.customDeviceId'), pair))
+                    if user == '':
+                        self.assertEqual(child['DXVK_CONFIG'], '')
+                    else:
+                        if user:
+                            expected.update(entry.strip().split(' = ', 1) for entry in user.split(';'))
+                            self.assertTrue(child['DXVK_CONFIG'].endswith(user))
+                        entries = [entry.strip().split(' = ', 1) for entry in child['DXVK_CONFIG'].split(';')]
+                        self.assertEqual(dict(entries), expected)
+                        self.assertEqual(len(entries), len(expected))
+                    self.assertEqual(child['VKD3D_CONFIG'], env['VKD3D_CONFIG'])
+                    self.assertEqual(child['VKD3D_VULKAN_DEVICE'], env['VKD3D_VULKAN_DEVICE'])
+                    self.assertEqual(child['VKD3D_SHADER_MODEL'], '6_6')
+                    self.assertEqual(child['VKD3D_FEATURE_LEVEL'], '12_1')
+
+            # A title without overrides must also receive a global GPU choice
+            # alongside the global compilation defaults, not the stale boot IDs.
+            env.pop('DXVK_CONFIG', None)
+            for gpu, pair in identities.items():
+                with self.subTest(global_gpu=gpu):
+                    policy = snapshot_v3(profiles, options={'reported-gpu': gpu})
+                    policy['compilation_defaults'] = {'faster_shader_preparation': True}
+                    routes.write_text(json.dumps(policy))
+                    result = subprocess.run(['sh', str(helper), '--steam', 'run', str(program)],
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    child = json.loads(next(line.removeprefix('CHILD_ENV:')
+                        for line in result.stdout.splitlines() if line.startswith('CHILD_ENV:')))
+                    expected = {'dxvk.enableGraphicsPipelineLibrary': 'False',
+                                'dxvk.enableComputePipelineLibrary': 'True'}
+                    if pair:
+                        expected.update(zip(('dxgi.customVendorId', 'dxgi.customDeviceId'), pair))
+                    self.assertEqual(dict(entry.strip().split(' = ', 1)
+                                          for entry in child['DXVK_CONFIG'].split(';')), expected)
+                    self.assertIsNone(child['VKD3D_SHADER_MODEL'])
+                    self.assertIsNone(child['VKD3D_FEATURE_LEVEL'])
 
     def test_one_policy_generation_replaces_stale_env_and_keeps_explicit_denials(self):
         from tools.tests.test_title_routes import snapshot_v3
