@@ -393,6 +393,11 @@ interrupts a program.
   default), drag the Limen window's edge and the Linux desktop changes to
   match after you let go. **Fixed Resolution** keeps the **Resolution** you
   chose and scales the picture instead.
+- **Fullscreen games**: resizing the Mac window scales the picture while
+  the game keeps its display mode. A game's mode change keeps your Mac
+  window size and preserves the picture's aspect ratio with black bars
+  where needed. The desktop follows the window again after the fullscreen
+  app closes or leaves fullscreen.
 - **Full screen**: View → **Toggle Full Screen** (Ctrl+Cmd+F) or the **Full
   Screen** toolbar button. The Mac menu bar, Dock and toolbar hide
   automatically. **Start in** can open Limen in full screen.

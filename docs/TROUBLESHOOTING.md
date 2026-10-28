@@ -251,6 +251,12 @@ supports only older graphics features, even when a game uses the Direct3D 11 API
 GTA IV's Rockstar launcher doesn't start on the Neptune/DXMT route. Use the
 default DXVK route.
 
+### A mode change reports a swapchain exception
+
+Wine lost a Vulkan extension list needed by guest X11 WSI when it added
+scaling. The cause is narrowed; the Wine repair and rebuilt-runtime check are
+still open.
+
 ### Windows installers and redistributables
 
 .NET, Visual C++ and DirectX redistributables mostly install, but some
