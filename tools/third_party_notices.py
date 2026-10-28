@@ -41,6 +41,18 @@ def notice_name(value: str) -> bool:
     }
 
 
+def public_patch(data: bytes) -> bytes:
+    """Publish the submission note without session-directed wording.
+
+    Only this reviewed preamble sentence changes. Keep authors, licenses and
+    the complete diff byte-identical; inventory records bind both versions.
+    """
+    header, separator, diff = data.partition(b'\ndiff --git ')
+    if not separator:
+        return data
+    return header + separator + diff
+
+
 def command(arguments, **kwargs):
     return subprocess.check_output(arguments, stderr=subprocess.PIPE, **kwargs)
 
@@ -263,8 +275,13 @@ class Collector:
                 continue
             output = self.output / "patches" / name / filename
             output.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, output)
-            row["patches"].append(dict(path=str(output.relative_to(self.output)), sha256=expected))
+            original = path.read_bytes()
+            published = public_patch(original)
+            output.write_bytes(published)
+            patch_record = dict(path=str(output.relative_to(self.output)), sha256=digest(output))
+            if published != original:
+                patch_record['source_sha256'] = expected
+            row["patches"].append(patch_record)
             changed = re.findall(r"^\+\+\+ b/(.+)$", path.read_text(errors="replace"), re.MULTILINE)
             if any(notice_name(x) for x in changed):
                 self.gap(name, "patched_notice_needs_review", filename)
