@@ -1421,6 +1421,7 @@ define_class!(
                 return;
             }
             if let Some(home) = self.ivars().home_views.get() {
+                home.presentation.update_display_ownership(self.ivars().controller.borrow().guest_windows());
                 home.presentation.update_guest_display(self.ivars().controller.borrow().display_report());
                 if let Err(error) = objc2::rc::autoreleasepool(|_| home.presentation.poll()) {
                     self.ivars().controller.borrow().record_session_diagnostic(&format!("Guest display failed: {error:#}"));

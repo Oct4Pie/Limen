@@ -245,6 +245,29 @@ class WindowControlTests(unittest.TestCase):
         self.compositor.close()
         self.directory.cleanup()
 
+    def test_fullscreen_ownership_survives_focus_loss_and_clears_on_minimize_or_close(self):
+        service = CONTROL.WindowService(home=Path(self.directory.name) / 'home')
+        service.bridge = self.bridge
+        handle = 0xff000001
+        for states, owned in [([2, 3], True), ([3], True), ([1, 3], False), ([], False)]:
+            data = struct.pack('=I', len(states) * 4) + b''.join(struct.pack('=I', s) for s in states)
+            self.bridge.dispatch(handle, 4, data)
+            self.assertEqual(service.request({'action': 'list'})['display_mode_owned'], owned)
+        self.bridge.dispatch(handle, 4, struct.pack('=II', 4, 3))
+        self.assertTrue(service.request({'action': 'list'})['display_mode_owned'])
+        self.bridge.dispatch(handle, 6, b'')
+        self.assertFalse(service.request({'action': 'list'})['display_mode_owned'])
+
+    def test_fullscreen_beyond_ui_list_still_owns_the_display(self):
+        service = CONTROL.WindowService(home=Path(self.directory.name) / 'home')
+        service.bridge = self.bridge
+        for handle in range(129):
+            self.bridge.windows[handle] = dict(id=str(handle), title='', app_id='',
+                active=False, fullscreen=handle == 128, minimized=False, can_terminate=False)
+        report = service.request({'action': 'list'})
+        self.assertEqual(len(report['windows']), 128)
+        self.assertTrue(report['display_mode_owned'])
+
     def test_switch_away_and_show_desktop_when_close_is_ignored(self):
         windows = self.bridge.request({'action': 'list'})['windows']
         self.assertEqual(len(windows), 2)

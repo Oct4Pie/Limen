@@ -14,6 +14,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 import subprocess
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -25,9 +26,51 @@ LOADER = SourceFileLoader(
 )
 FOLLOW = module_from_spec(spec_from_loader(LOADER.name, LOADER))
 LOADER.exec_module(FOLLOW)
+REAL_DISPLAY_MODE_OWNED = FOLLOW.display_mode_owned
 
 
 class WaylandDisplayFollowTests(unittest.TestCase):
+    def setUp(self):
+        ownership = patch.object(FOLLOW, 'display_mode_owned', return_value=False)
+        self.ownership = ownership.start()
+        self.addCleanup(ownership.stop)
+
+    def test_fullscreen_or_unknown_ownership_never_queries_or_changes_modes(self):
+        for owned in (True, None):
+            self.ownership.return_value = owned
+            with patch.object(FOLLOW, 'requested_modes') as modes, \
+                 patch.object(FOLLOW.subprocess, 'run') as run:
+                self.assertIsNone(FOLLOW.reconcile())
+            modes.assert_not_called()
+            run.assert_not_called()
+
+    def test_fullscreen_starting_during_retry_prevents_another_modeset(self):
+        self.ownership.side_effect = [False, True]
+        with patch.object(FOLLOW, 'requested_modes', return_value={'Virtual-1': '1280x720'}), \
+             patch.object(FOLLOW, 'query_current_modes', return_value={'Virtual-1': '800x500'}), \
+             patch.object(FOLLOW.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run, \
+             patch.object(FOLLOW.time, 'sleep'), patch('builtins.print'):
+            self.assertIsNone(FOLLOW.reconcile())
+        self.assertEqual(run.call_count, 1)
+
+    def test_missing_bridge_is_unknown(self):
+        with patch.dict(FOLLOW.os.environ, {'XDG_RUNTIME_DIR': '/nonexistent/limen-test'}):
+            # Call the real function while the default observation is mocked.
+            self.assertIsNone(REAL_DISPLAY_MODE_OWNED())
+
+    def test_only_successful_boolean_socket_reports_authorize_modesets(self):
+        for report, expected in [
+                ({'display_mode_owned': False}, False),
+                ({'display_mode_owned': True}, True),
+                ({'display_mode_owned': False, 'error': True}, None),
+                ({}, None), ({'display_mode_owned': 0}, None), ([], None)]:
+            with self.subTest(report=report), \
+                 patch.dict(FOLLOW.os.environ, {'XDG_RUNTIME_DIR': '/run/user/1000'}), \
+                 patch.object(FOLLOW.socket, 'socket') as socket:
+                client = socket.return_value.__enter__.return_value
+                client.makefile.return_value.readline.return_value = json.dumps(report).encode() + b'\n'
+                self.assertIs(REAL_DISPLAY_MODE_OWNED(), expected)
+
     def test_matching_size_at_wrong_or_missing_rate_does_not_pass(self):
         self.assertFalse(FOLLOW.same_mode('1280x720@60', '1280x720@120'))
         self.assertFalse(FOLLOW.same_mode('1280x720', '1280x720@30'))

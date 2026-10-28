@@ -866,6 +866,8 @@ struct DirectControl {
     /// app's 5 s freshness window; each one is a full JSON line.
     window_command_pending: bool,
     window_last_report: Option<(String, Instant)>,
+    display_mode_owned: Option<bool>,
+    display_mode_ownership_changed: bool,
     display_report_pending: bool,
     display_report_last_poll: Instant,
     display_report: Option<limen_core::GuestDisplayReport>,
@@ -972,6 +974,8 @@ impl DirectControl {
             window_last_poll: Instant::now(),
             window_command_pending: false,
             window_last_report: None,
+            display_mode_owned: None,
+            display_mode_ownership_changed: false,
             display_report_pending: false,
             display_report_last_poll: Instant::now(),
             display_report: None,
@@ -1174,6 +1178,25 @@ impl DirectControl {
         false
     }
 
+    fn observe_window_response(&mut self, response: &Response) -> Result<()> {
+        self.window_pending = false;
+        let mut report = window_response_report(&response.body);
+        self.display_mode_owned = report.display_ownership();
+        self.display_mode_ownership_changed = true;
+        report.gamepads_supported = self.supports_gamepads;
+        let report = serde_json::to_string(&report)?;
+        let repeat = self
+            .window_last_report
+            .as_ref()
+            .is_some_and(|(last, at)| *last == report && at.elapsed() < Duration::from_secs(4));
+        if self.window_command_pending || !repeat {
+            eprintln!("LIMEN_WINDOW_REPORT:{report}");
+            self.window_last_report = Some((report, Instant::now()));
+        }
+        self.window_command_pending = false;
+        Ok(())
+    }
+
     fn handle_response(
         &mut self,
         console: &mut ConsoleDevice,
@@ -1184,20 +1207,7 @@ impl DirectControl {
             return Ok(());
         }
         if self.window_pending && response.id == u64::MAX - 1 {
-            self.window_pending = false;
-            let mut report = window_response_report(&response.body);
-            report.gamepads_supported = self.supports_gamepads;
-            let report = serde_json::to_string(&report)?;
-            let repeat = self
-                .window_last_report
-                .as_ref()
-                .is_some_and(|(last, at)| *last == report && at.elapsed() < Duration::from_secs(4));
-            if self.window_command_pending || !repeat {
-                eprintln!("LIMEN_WINDOW_REPORT:{report}");
-                self.window_last_report = Some((report, Instant::now()));
-            }
-            self.window_command_pending = false;
-            return Ok(());
+            return self.observe_window_response(response);
         }
         if self.display_report_pending && response.id == u64::MAX {
             self.display_report_pending = false;
@@ -2100,6 +2110,12 @@ fn run_vcpus(
                 {
                     let probe_completed =
                         control.poll(console, memory, serial.contains(CONTROL_READY_MARKER))?;
+                    if control.display_mode_ownership_changed {
+                        control.display_mode_ownership_changed = false;
+                        if let Some(gpu) = gpu.as_mut() {
+                            gpu.update_display_ownership(control.display_mode_owned)?;
+                        }
+                    }
                     if control.display_report_changed {
                         control.display_report_changed = false;
                         if let (Some(gpu), Some(report)) =

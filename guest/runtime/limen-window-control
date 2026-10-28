@@ -267,7 +267,7 @@ class Bridge:
             handle, = struct.unpack('=I', data)
             self.objects[handle] = 'toplevel'
             self.window_serial += 1
-            self.windows[handle] = {'id': f'{self.epoch}:{self.window_serial}', 'title': '', 'app_id': '', 'active': False, 'can_terminate': False}
+            self.windows[handle] = {'id': f'{self.epoch}:{self.window_serial}', 'title': '', 'app_id': '', 'active': False, 'fullscreen': False, 'minimized': False, 'can_terminate': False}
         elif kind == 'toplevel' and obj in self.windows:
             window = self.windows[obj]
             if opcode in (0, 1):
@@ -276,6 +276,8 @@ class Bridge:
                 length, = struct.unpack_from('=I', data)
                 states = struct.unpack(f'={length // 4}I', data[4:4 + length])
                 window['active'] = 2 in states
+                window['fullscreen'] = 3 in states
+                window['minimized'] = 1 in states
             elif opcode == 6:
                 self.windows.pop(obj)
                 self.closing.pop(obj, None)
@@ -671,6 +673,11 @@ class WindowService:
             launching = request.get('action') == 'launch-steam'
             report = self.bridge.request({'action': 'list'} if launching or control_action
                                          or action in ('add-app', 'link-app', 'refresh-library') else request)
+            # Inspect every compositor handle, not the bounded UI list, and
+            # retain ownership when a fullscreen app temporarily loses focus.
+            report['display_mode_owned'] = any(
+                w.get('fullscreen', False) and not w.get('minimized', False)
+                for w in self.bridge.windows.values())
             if launching:
                 self.steam.launch(request)
             self.steam.poll()

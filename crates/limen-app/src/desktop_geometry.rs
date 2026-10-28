@@ -183,6 +183,21 @@ mod tests {
         }
     }
     #[test]
+    fn gta_mode_change_fits_the_same_mac_window_then_scales_on_host_resize() {
+        let original = GuestViewport::fit(1512.0, 948.0, 1280, 720);
+        let game_mode = GuestViewport::fit(1512.0, 948.0, 800, 500);
+        assert!((game_mode.width - 1512.0).abs() < f64::EPSILON);
+        assert!((game_mode.height - 945.0).abs() < f64::EPSILON);
+        assert!((game_mode.y - 1.5).abs() < f64::EPSILON);
+        assert!(original.y > game_mode.y);
+        let resized = GuestViewport::fit(1000.0, 900.0, 800, 500);
+        assert!((resized.width - 1000.0).abs() < f64::EPSILON);
+        assert!((resized.height - 625.0).abs() < f64::EPSILON);
+        assert!((resized.y - 137.5).abs() < f64::EPSILON);
+        assert_eq!(resized.absolute(500.0, 450.0, false), Some((16384, 16384)));
+        assert_eq!(resized.absolute(500.0, 10.0, false), None);
+    }
+    #[test]
     fn letterbox_clicks_do_not_move_the_guest_but_drags_release_at_boundary() {
         let v = GuestViewport::fit(1000.0, 1000.0, 1920, 1080);
         assert_eq!(v.absolute(500.0, 10.0, false), None);

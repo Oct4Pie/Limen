@@ -80,6 +80,10 @@ pub enum WindowRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent optional services on the versioned wire.
 pub struct WindowReport {
+    /// Compositor fullscreen ownership, independent of focus. Unknown/failed
+    /// observations must not authorize a host-driven guest modeset.
+    #[serde(default)]
+    pub display_mode_owned: Option<bool>,
     /// Set by the VMM only after negotiating the uinput bridge with the agent.
     #[serde(default)]
     pub gamepads_supported: bool,
@@ -112,6 +116,49 @@ pub struct WindowReport {
     pub app_result: Option<AppRequestResult>,
     #[serde(default)]
     pub guest_controls: Option<GuestControlsReport>,
+}
+
+impl WindowReport {
+    /// Only a successful compositor observation can release display ownership.
+    #[must_use]
+    pub fn display_ownership(&self) -> Option<bool> {
+        if self.error {
+            None
+        } else {
+            self.display_mode_owned
+        }
+    }
+}
+
+#[cfg(test)]
+mod display_ownership_tests {
+    use super::WindowReport;
+
+    #[test]
+    fn old_and_failed_reports_cannot_claim_the_desktop_is_free() {
+        let old: WindowReport = serde_json::from_str(r#"{"windows":[],"message":""}"#).unwrap();
+        assert_eq!(old.display_ownership(), None);
+        for owned in [None, Some(false), Some(true)] {
+            let report = WindowReport {
+                display_mode_owned: owned,
+                ..Default::default()
+            };
+            let wire = serde_json::to_vec(&report).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<WindowReport>(&wire).unwrap(),
+                report
+            );
+            assert_eq!(report.display_ownership(), owned);
+            assert_eq!(
+                WindowReport {
+                    error: true,
+                    ..report
+                }
+                .display_ownership(),
+                None
+            );
+        }
+    }
 }
 
 /// A Steam URI handoff, not evidence that the game started or rendered.

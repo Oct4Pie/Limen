@@ -566,6 +566,7 @@ pub(crate) struct GpuDevice {
     /// Initial mode advertised to Linux by `GET_DISPLAY_INFO`. This is a guest
     /// display contract, distinct from the `AppKit` point scale in the frame sink.
     display_width: u32,
+    pending_host_resize: Option<(u32, u32)>,
     display_height: u32,
     display_refresh_hz: u16,
     frame_sink: Box<dyn FrameSink>,
@@ -901,6 +902,7 @@ impl GpuDevice {
             #[cfg(all(target_os = "macos", feature = "venus"))]
             last_renderer_probe: None,
             display_width: DISPLAY_WIDTH,
+            pending_host_resize: None,
             display_height: DISPLAY_HEIGHT,
             display_refresh_hz: 60,
             frame_sink,
@@ -1013,7 +1015,9 @@ impl GpuDevice {
     ) -> Result<HostPresentationEvent> {
         match self.frame_sink.pump_events(input)? {
             HostPresentationEvent::Resize { width, height } => {
-                self.set_runtime_display_mode(width, height)?;
+                // Wait for the next compositor observation, even if the last
+                // one said desktop. Fullscreen may have started since then.
+                self.pending_host_resize = Some((width, height));
                 Ok(HostPresentationEvent::Continue)
             }
             HostPresentationEvent::RefreshRate { hz } => {
@@ -1041,6 +1045,15 @@ impl GpuDevice {
 
     pub(crate) fn update_guest_display(&mut self, report: &limen_core::GuestDisplayReport) {
         self.frame_sink.update_guest_display(report);
+    }
+
+    pub(crate) fn update_display_ownership(&mut self, owned: Option<bool>) -> Result<()> {
+        if owned == Some(false)
+            && let Some((width, height)) = self.pending_host_resize.take()
+        {
+            self.set_runtime_display_mode(width, height)?;
+        }
+        Ok(())
     }
 
     fn set_runtime_refresh_rate(&mut self, hz: u16) -> Result<()> {
@@ -6247,6 +6260,24 @@ mod tests {
         drop(resource);
         assert!(budget.is_empty());
         assert!(budget.resource(16).is_some());
+    }
+
+    #[test]
+    fn host_resize_waits_for_a_fresh_desktop_observation() {
+        let mut gpu = GpuDevice::new();
+        let initial = (gpu.display_width, gpu.display_height);
+        gpu.pending_host_resize = Some((1512, 948));
+        for owned in [None, Some(true)] {
+            gpu.update_display_ownership(owned).unwrap();
+            assert_eq!((gpu.display_width, gpu.display_height), initial);
+        }
+        // Coalesce resizes while fullscreen. Only the final host size wins
+        // once no compositor window owns the display.
+        gpu.pending_host_resize = Some((1920, 1080));
+        gpu.update_display_ownership(Some(false)).unwrap();
+        assert_eq!((gpu.display_width, gpu.display_height), (1920, 1080));
+        assert!(gpu.pending_host_resize.is_none());
+        assert_ne!(gpu.events_read & EVENT_DISPLAY, 0);
     }
 
     #[test]

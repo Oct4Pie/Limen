@@ -878,7 +878,32 @@ impl MetalWindowSink {
         if self.scanout_width != width || self.scanout_height != height {
             self.scanout_width = width;
             self.scanout_height = height;
+            self.layout_viewport();
             self.update_cursor_geometry();
+        }
+    }
+
+    fn layout_viewport(&self) {
+        if let Some(view) = self.window.contentView() {
+            let bounds = view.bounds();
+            let width = f64::from(self.scanout_width.max(1));
+            let height = f64::from(self.scanout_height.max(1));
+            let scale = (bounds.size.width / width).min(bounds.size.height / height);
+            let size = NSSize::new(width * scale, height * scale);
+            let frame = NSRect::new(
+                NSPoint::new(
+                    (bounds.size.width - size.width) / 2.0,
+                    (bounds.size.height - size.height) / 2.0,
+                ),
+                size,
+            );
+            if self.layer.frame() != frame {
+                CATransaction::begin();
+                CATransaction::setDisableActions(true);
+                self.layer.setFrame(frame);
+                self.update_cursor_geometry();
+                CATransaction::commit();
+            }
         }
     }
 
@@ -1245,13 +1270,7 @@ impl FrameSink for MetalWindowSink {
         if self.pointer_captured && !self.window.isKeyWindow() {
             self.release_pointer();
         }
-        if let Some(content_view) = self.window.contentView() {
-            let bounds = content_view.bounds();
-            if self.layer.frame() != bounds {
-                self.layer.setFrame(bounds);
-                self.update_cursor_geometry();
-            }
-        }
+        self.layout_viewport();
         let trace_presentation = *TRACE_PRESENTATION
             .get_or_init(|| std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some());
         if trace_presentation && self.virgl_surface_waits != self.reported_surface_waits {

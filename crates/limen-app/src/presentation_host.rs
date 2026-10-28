@@ -696,6 +696,7 @@ pub(crate) struct HomePresentationHost {
     snapshot_ready_since: Cell<Option<std::time::Instant>>,
     mode_warning: RefCell<Option<String>>,
     resize_policy: Cell<ResizePolicy>,
+    display_mode_owned: Cell<Option<bool>>,
     resize_debouncer: RefCell<ResizeDebouncer>,
     pixels_per_point: Cell<f64>,
     host_visible: Cell<bool>,
@@ -859,6 +860,7 @@ impl HomePresentationHost {
             telemetry_started: Cell::new(None),
             rate_warning: RefCell::new(None),
             resize_policy: Cell::new(display.resize_policy),
+            display_mode_owned: Cell::new(None),
             resize_debouncer: RefCell::new(ResizeDebouncer::default()),
             pixels_per_point: Cell::new(match display.retina_scale {
                 RetinaScale::Standard => 1.0,
@@ -1066,7 +1068,10 @@ impl HomePresentationHost {
     }
 
     fn sync_guest_resize(&self) -> Result<()> {
-        if self.resize_policy.get() != ResizePolicy::FollowWindow {
+        if self.resize_policy.get() != ResizePolicy::FollowWindow
+            || self.display_mode_owned.get() != Some(false)
+        {
+            self.resize_debouncer.borrow_mut().reset();
             return Ok(());
         }
         let mut session_ref = self.session.borrow_mut();
@@ -1103,7 +1108,12 @@ impl HomePresentationHost {
     fn layout_viewport(&self) {
         let bounds = self.view.bounds();
         let (width, height) = self.source_size.get();
-        let v = match self.resize_policy.get() {
+        let policy = if self.display_mode_owned.get() == Some(true) {
+            ResizePolicy::FollowWindow
+        } else {
+            self.resize_policy.get()
+        };
+        let v = match policy {
             ResizePolicy::FollowWindow => {
                 GuestViewport::fit(bounds.size.width, bounds.size.height, width, height)
             }
@@ -1337,6 +1347,7 @@ impl HomePresentationHost {
     }
 
     pub(crate) fn end_session(&self) {
+        self.display_mode_owned.set(None);
         self.resize_debouncer.borrow_mut().reset();
         self.last_drawable.borrow_mut().take();
         self.resize_snapshot.borrow_mut().take();
@@ -1428,6 +1439,29 @@ impl HomePresentationHost {
         }
     }
 
+    pub(crate) fn update_display_ownership(&self, report: Option<&limen_protocol::WindowReport>) {
+        let owned = report.and_then(limen_protocol::WindowReport::display_ownership);
+        let previous = self.display_mode_owned.replace(owned);
+        if previous != owned {
+            self.layout_viewport();
+            self.resize_debouncer.borrow_mut().reset();
+        }
+        if previous != Some(false)
+            && owned == Some(false)
+            && let Some(session) = self.session.borrow_mut().as_mut()
+        {
+            // A game may have changed the scanout without a host request.
+            // Reapply the player's current window size after ownership
+            // ends.
+            session.last_requested_size = (0, 0);
+        }
+        if owned != Some(false)
+            && let Some(session) = self.session.borrow_mut().as_mut()
+        {
+            session.awaiting_mode_since = None;
+        }
+    }
+
     #[allow(clippy::too_many_lines)] // Frame validation, submission and acknowledgement are one transaction.
     pub(crate) fn poll(&self) -> Result<()> {
         self.view.release_if_unfocused();
@@ -1515,14 +1549,10 @@ impl HomePresentationHost {
                     frame.configuration_id, frame.slot, frame.generation, surface_id, frame.frame
                 );
             }
-            if session.awaiting_mode_since.is_some() {
-                if size != session.last_requested_size {
-                    session
-                        .client
-                        .frame_consumed(&session.session_id, frame.slot, frame.generation)
-                        .map_err(anyhow::Error::msg)?;
-                    continue;
-                }
+            // A mode request is advisory. A game may choose another mode
+            // before acknowledgement; keep displaying it instead of dropping
+            // every frame while waiting for the desktop's requested size.
+            if size == session.last_requested_size {
                 session.awaiting_mode_since = None;
             }
             if self.source_size.get() != size {

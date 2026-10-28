@@ -7,11 +7,13 @@ Only the connector supplies a target; this helper never guesses a resolution.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
 import selectors
 import signal
+import socket
 import subprocess
 import time
 
@@ -120,13 +122,37 @@ def query_current_timings() -> dict[str, str]:
     return current
 
 
-def reconcile() -> bool:
+def display_mode_owned() -> bool | None:
+    """Ask the compositor bridge afresh; absent observations never permit a modeset."""
+    try:
+        endpoint = Path(os.environ['XDG_RUNTIME_DIR']) / 'limen-windows.sock'
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1)
+            client.connect(str(endpoint))
+            client.sendall(b'{"action":"list"}\n')
+            data = client.makefile('rb').readline(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            return None
+        report = json.loads(data)
+        if not isinstance(report, dict) or report.get('error'):
+            return None
+        owned = report.get('display_mode_owned')
+        return owned if type(owned) is bool else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def reconcile() -> bool | None:
+    if display_mode_owned() is not False:
+        return None
     targets = requested_modes()
     if not targets:
         print("LIMEN_WAYLAND_DISPLAY_MODE_FAILED:no connected DRM mode", flush=True)
         return False
     query = query_current_timings if any('@' in mode for mode in targets.values()) else query_current_modes
     for attempt in range(3):
+        if attempt and display_mode_owned() is not False:
+            return None
         try:
             current = query()
             pending = {name: mode for name, mode in targets.items()
@@ -188,8 +214,10 @@ def watch() -> None:
                     break
                 due = time.monotonic() + SETTLE_SECONDS
             elif due is not None:
-                reconcile()
-                due = None
+                # Ownership changes do not emit DRM events. Retry a deferred
+                # request after fullscreen exits, keeping only the latest EDID.
+                result = reconcile()
+                due = time.monotonic() + 0.5 if result is None else None
     finally:
         selector.close()
         events.stdout.close()
