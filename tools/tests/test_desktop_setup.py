@@ -12,15 +12,18 @@ protect_guest_tests()
 
 
 from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 import unittest
 import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SETUP = SourceFileLoader(
+LOADER = SourceFileLoader(
     "limen_desktop_setup", str(ROOT / "guest/runtime/limen-desktop-setup")
-).load_module()
+)
+SETUP = module_from_spec(spec_from_loader(LOADER.name, LOADER))
+LOADER.exec_module(SETUP)
 NS = {"o": SETUP.OPENBOX_NS_URI}
 
 

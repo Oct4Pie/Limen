@@ -59,6 +59,8 @@ class SteamLifecycleTests(unittest.TestCase):
             source = source.replace('/usr/local/bin/', str(self.helpers) + '/')
             source = source.replace("Path('/proc')", 'Path(' + repr(str(self.proc)) + ')')
             (self.helpers / name).write_text(source)
+        (self.helpers / 'steam-runtime-packages.json').write_text(
+            (RUNTIME.parents[1] / 'config/steam-runtime-packages.json').read_text())
         self.env = dict(HOME=str(self.home), PATH=str(self.helpers) + ':/usr/bin:/bin',
                         LIMEN_STEAM_CEF_GPU='1', FIXTURE_STARTS=str(self.record))
 

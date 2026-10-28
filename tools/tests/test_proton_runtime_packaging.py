@@ -42,7 +42,7 @@ shasum() {
         # Valid fixture for unrelated metadata; cases below independently remove
         # the targeted upstream fix, paired artifact, or stable-source identity.
         self.lock += "".join(key + "=fixture-digest\n" for key in
-                             re.findall(r"(\w+_sha256):(?:proton|fex)/", self.block))
+                             re.findall(r"(\w+_sha256):(?:proton|fex|dxvk)/", self.block))
         (self.root / "build.lock").write_text(self.lock)
         for name in ("libarm64ecfex", "libwow64fex"):
             for directory, suffix in (("files/lib/wine/aarch64-unix", ".so"),

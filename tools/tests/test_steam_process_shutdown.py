@@ -12,6 +12,7 @@ protect_guest_tests()
 
 import contextlib
 import importlib.machinery
+import importlib.util
 import io
 import os
 from pathlib import Path
@@ -23,8 +24,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
-OBSERVER = importlib.machinery.SourceFileLoader(
-    'steam_process_shutdown', str(ROOT / 'guest/runtime/limen-steam-observer')).load_module()
+LOADER = importlib.machinery.SourceFileLoader(
+    'steam_process_shutdown', str(ROOT / 'guest/runtime/limen-steam-observer'))
+OBSERVER = importlib.util.module_from_spec(importlib.util.spec_from_loader(LOADER.name, LOADER))
+LOADER.exec_module(OBSERVER)
 
 
 class ProcessShutdownTests(unittest.TestCase):

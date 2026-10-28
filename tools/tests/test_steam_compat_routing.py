@@ -62,6 +62,8 @@ class SteamCompatRoutingTests(unittest.TestCase):
                                    "environment['PATH'] = " + repr(str(root)+os.pathsep+os.environ['PATH'])))
                 (tool / name).write_text(source)
                 (tool / name).chmod(0o755)
+            shutil.copyfile(ROOT / 'config/steam-runtime-packages.json',
+                            tool / 'steam-runtime-packages.json')
             shutil.copyfile(ROOT / 'guest/runtime/steam-compat/proton', tool / 'proton')
             (tool / 'proton').chmod(0o755)
             # readlink -f/sha256sum exist in the guest; make the fixture portable
@@ -245,6 +247,8 @@ def setup_steam_dir_drive():pass
         for name in ('proton-run', 'limen-steam-policy', 'limen-proton-steam', 'limen-title-routes', 'limen-game-diagnostics'):
             shutil.copy2(ROOT / 'guest/runtime' / name, tool / name)
             (tool / name).chmod(0o755)
+        shutil.copy2(ROOT / 'config/steam-runtime-packages.json',
+                     tool / 'steam-runtime-packages.json')
         shutil.copy2(ROOT / 'guest/runtime/steam-compat/proton', tool / 'proton')
         (tool / 'proton').chmod(0o755)
         (tool / 'graphics-profile-env').write_text('export WINEDLLOVERRIDES="d3d11=n;dxgi=n"\n')

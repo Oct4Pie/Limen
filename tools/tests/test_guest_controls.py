@@ -121,7 +121,7 @@ class GuestControlsTests(unittest.TestCase):
         self.assertEqual(report['volume'], 70)
         self.assertTrue(report['results'][0]['error'])
         self.assertEqual(report['results'][0]['request_id'], 1)
-        self.assertIn('Audio sink unavailable', report['results'][0]['message'])
+        self.assertEqual(report['results'][0]['message'], 'Couldn’t make that change. Try again.')
 
     def test_timeout_is_visible_and_another_control_can_still_be_observed(self):
         def timed_out(arguments, **kwargs):
@@ -132,7 +132,7 @@ class GuestControlsTests(unittest.TestCase):
         self.controls.set(self.request())
         self.controls.update()
         report = self.controls.snapshot()
-        self.assertIn('timed out', report['results'][0]['message'])
+        self.assertEqual(report['results'][0]['message'], 'Couldn’t make that change. Try again.')
         self.assertTrue(report['results'][0]['error'])
         self.assertEqual(report['brightness'], 90)
         self.assertEqual(self.controls.busy, {})

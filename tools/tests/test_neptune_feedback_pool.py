@@ -19,30 +19,7 @@ def function(source, name):
     return source[start:end]
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--source-dir", type=Path, required=True)
-args = parser.parse_args()
-root = args.source_dir.resolve()
-neptune = root / "src/virtio/neptune"
-device = (neptune / "npt_device.c").read_text()
-query = (neptune / "npt_overrides_d3d11_query.c").read_text()
-slot_start = device.index("struct npt_feedback_free_slot {")
-slot = device[slot_start:device.index("};", slot_start) + 2]
-reuse_start = device.index("#define NPT_FEEDBACK_FREE_MAX")
-reuse_end = device.index("\nstruct npt_ring *\nnpt_device_method_ring", reuse_start)
-setup_start = device.index("   mtx_init(&dev->feedback_pool_init_mutex, mtx_plain);")
-setup = device[setup_start:device.index("   npt_event_init(dev);", setup_start)]
-cleanup_start = device.index("   list_for_each_entry_safe(struct npt_feedback_free_slot, f,")
-cleanup_end = device.index("   mtx_destroy(&dev->feedback_pool_init_mutex);", cleanup_start)
-cleanup = device[cleanup_start:cleanup_end] + "   mtx_destroy(&dev->feedback_pool_init_mutex);"
-destructors = function(query, "query_aux_destroy")
-for api in ("d3d11", "d3d12"):
-    destructors += "\n" + function(
-        (neptune / ("npt_overrides_" + api + "_fence.c")).read_text(),
-        "npt_" + api + "_fence_aux_destroy",
-    )
-
-harness = r'''
+HARNESS = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -212,23 +189,53 @@ int main(void) {
    puts("PASS 10000 reuses, consumed-sequence wait, zeroing, aligned fences, wrap, actual destructors, unregister failure, retention cap, teardown");
 }
 '''
-parts = {
-    "PRODUCTION_POOL": '#include "' + str(neptune / "npt_shmem_pool.c") + '"',
-    "PRODUCTION_SLOT": slot,
-    "PRODUCTION_REUSE": device[reuse_start:reuse_end],
-    "PRODUCTION_SETUP": setup,
-    "PRODUCTION_CLEANUP": cleanup,
-    "PRODUCTION_STATS": function(query, "query_feedback_stats"),
-    "PRODUCTION_DESTRUCTORS": destructors,
-}
-for marker, source in parts.items():
-    harness = harness.replace(marker, source)
-with tempfile.TemporaryDirectory(prefix="limen-feedback-pool-") as directory:
-    test = Path(directory)
-    (test / "test.c").write_text(harness)
-    subprocess.run(
-        ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
-         "-I" + str(root / "src"), str(test / "test.c"), "-o", str(test / "test")],
-        check=True,
-    )
-    subprocess.run([str(test / "test")], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source-dir", type=Path, required=True)
+    args = parser.parse_args()
+    root = args.source_dir.resolve()
+    neptune = root / "src/virtio/neptune"
+    device = (neptune / "npt_device.c").read_text()
+    query = (neptune / "npt_overrides_d3d11_query.c").read_text()
+    slot_start = device.index("struct npt_feedback_free_slot {")
+    slot = device[slot_start:device.index("};", slot_start) + 2]
+    reuse_start = device.index("#define NPT_FEEDBACK_FREE_MAX")
+    reuse_end = device.index("\nstruct npt_ring *\nnpt_device_method_ring", reuse_start)
+    setup_start = device.index("   mtx_init(&dev->feedback_pool_init_mutex, mtx_plain);")
+    setup = device[setup_start:device.index("   npt_event_init(dev);", setup_start)]
+    cleanup_start = device.index("   list_for_each_entry_safe(struct npt_feedback_free_slot, f,")
+    cleanup_end = device.index("   mtx_destroy(&dev->feedback_pool_init_mutex);", cleanup_start)
+    cleanup = device[cleanup_start:cleanup_end] + "   mtx_destroy(&dev->feedback_pool_init_mutex);"
+    destructors = function(query, "query_aux_destroy")
+    for api in ("d3d11", "d3d12"):
+        destructors += "\n" + function(
+            (neptune / ("npt_overrides_" + api + "_fence.c")).read_text(),
+            "npt_" + api + "_fence_aux_destroy",
+        )
+    harness = HARNESS
+    parts = {
+        "PRODUCTION_POOL": '#include "' + str(neptune / "npt_shmem_pool.c") + '"',
+        "PRODUCTION_SLOT": slot,
+        "PRODUCTION_REUSE": device[reuse_start:reuse_end],
+        "PRODUCTION_SETUP": setup,
+        "PRODUCTION_CLEANUP": cleanup,
+        "PRODUCTION_STATS": function(query, "query_feedback_stats"),
+        "PRODUCTION_DESTRUCTORS": destructors,
+    }
+    for marker, source in parts.items():
+        harness = harness.replace(marker, source)
+    with tempfile.TemporaryDirectory(prefix="limen-feedback-pool-") as directory:
+        test = Path(directory)
+        (test / "test.c").write_text(harness)
+        subprocess.run(
+            ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+             "-I" + str(root / "src"), str(test / "test.c"), "-o", str(test / "test")],
+            check=True,
+        )
+        subprocess.run([str(test / "test")], check=True)
+
+
+if __name__ == "__main__":
+    main()

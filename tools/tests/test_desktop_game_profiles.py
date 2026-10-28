@@ -64,6 +64,8 @@ class DesktopGameProfileTests(unittest.TestCase):
         for name in ('limen-pe-apis', 'limen-game-diagnostics', 'limen-steam-policy'):
             (helpers / name).write_text((ROOT / 'guest/runtime' / name).read_text()
                 .replace('/mnt/mac/Shared/LimenLogs', str(root / 'logs')))
+        (helpers / 'steam-runtime-packages.json').write_text(
+            (ROOT / 'config/steam-runtime-packages.json').read_text())
         valve = root / 'proton/proton'
         valve.write_text('class Session: pass\nif __name__ == "__main__":\n' +
                          textwrap.indent(valve.read_text(), '    '))
@@ -438,7 +440,12 @@ class DesktopGameProfileTests(unittest.TestCase):
                     self.assertEqual(child['LIMEN_GRAPHICS_POLICY_GENERATION'], '9')
                     self.assertEqual(child['LIMEN_API_D3D9_PROFILE'], '')
                     self.assertEqual(child['LIMEN_API_D3D9_STATE'], 'unsupported')
-                    self.assertEqual(child['DXVK_CONFIG'], expected_gpu)
+                    # Schema 3 always carries the selected GPL policy. GPU
+                    # identity still has to reach the same child alongside it.
+                    expected_config = {'dxvk.enableGraphicsPipelineLibrary = False'}
+                    if expected_gpu:
+                        expected_config.update(expected_gpu.split('; '))
+                    self.assertEqual(set(child['DXVK_CONFIG'].split('; ')), expected_config)
                     self.assertIsNone(child['VKD3D_SHADER_MODEL'])
 
             profiles['LIMEN_API_D3D11_PROFILE'] = ''

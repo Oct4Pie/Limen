@@ -19,15 +19,18 @@ protect_guest_tests()
 
 import contextlib
 from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 import io
 from pathlib import Path
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DOCK = SourceFileLoader(
+LOADER = SourceFileLoader(
     "limen_dock_app", str(ROOT / "guest/runtime/limen-dock-app")
-).load_module()
+)
+DOCK = module_from_spec(spec_from_loader(LOADER.name, LOADER))
+LOADER.exec_module(DOCK)
 
 
 def window(identifier: str, title: str, app_id: str = "foot", active: bool = False) -> dict:

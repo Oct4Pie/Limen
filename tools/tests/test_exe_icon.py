@@ -11,6 +11,7 @@ except ModuleNotFoundError:
 protect_guest_tests()
 
 import importlib.machinery
+import importlib.util
 import io
 import os
 from pathlib import Path
@@ -22,8 +23,10 @@ import zlib
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOL = importlib.machinery.SourceFileLoader(
-    'exe_icon', str(ROOT / 'guest/runtime/limen-exe-icon')).load_module()
+LOADER = importlib.machinery.SourceFileLoader(
+    'exe_icon', str(ROOT / 'guest/runtime/limen-exe-icon'))
+TOOL = importlib.util.module_from_spec(importlib.util.spec_from_loader(LOADER.name, LOADER))
+LOADER.exec_module(TOOL)
 
 
 def png():
