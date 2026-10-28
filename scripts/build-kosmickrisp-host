@@ -150,6 +150,8 @@ msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-conv
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 host_hot_path_patch="$project_dir/patches/kosmickrisp/0161-host-hot-path-and-lazy-workers.patch"
 host_hot_path_patch_sha256=7f035e5f727e7afebc9b1f54575987ebfb7d2a5b70061a76a5be0ad7ca90144c
+msc_capacity_patch="$project_dir/patches/kosmickrisp/0162-msc-descriptor-capacity.patch"
+msc_capacity_patch_sha256=b23f6f4197ae0baf096c5c8ff426522e2e0084dbe344eab17344261906128356
 msc_bundler="$project_dir/tools/msc_bundle.py"
 msc_bundler_sha256=a240e564ba365c0de071f3c044461498b0dcfdc92b45dbbf9763e4e2dd544ddd
 msc_bundle_notice="$project_dir/docs/third-party/metal-shader-converter/NOTICE"
@@ -872,11 +874,16 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$host_hot_path_patch" | awk '{print $1}')" = "$host_hot_path_patch_sha256"
     git -C "$build_source_dir" apply --check "$host_hot_path_patch"
     git -C "$build_source_dir" apply "$host_hot_path_patch"
+    test "$(shasum -a 256 "$msc_capacity_patch" | awk '{print $1}')" = "$msc_capacity_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_capacity_patch"
+    git -C "$build_source_dir" apply "$msc_capacity_patch"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
     msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_semantic_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_worker_reuse_patch_sha256" "$msc_gpl_push_patch_sha256" "$msc_shadow_parity_patch_sha256" "$msc_integer_blend_patch_sha256" "$msc_derivative_patch_sha256" "$msc_clip_distance_patch_sha256" "$msc_meta_msl_patch_sha256" "$msc_worker_pool_patch_sha256" "$msc_no_unroll_patch_sha256" "$msc_xfb_patch_sha256" "$msc_key_diagnostics_patch_sha256" "$msc_lean_patch_sha256" "$msc_descriptor_arena_patch_sha256" "$msc_pending_waits_patch_sha256" "$msc_slot_blocks_patch_sha256" "$msc_lean_upgrade_patch_sha256" "$msc_same_queue_patch_sha256" "$pipeline_cache_export_patch_sha256" "$msc_vertex_image_store_patch_sha256" "$msc_lean_default_patch_sha256" "$msc_prune_patch_sha256" "$observed_emulation_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    # Heap region offsets are embedded in converted shaders.
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_capacity_patch_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -1182,6 +1189,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'wait_reasons_patch_sha256=%s\n' "$wait_reasons_patch_sha256"
         printf 'occlusion_skip_patch_sha256=%s\n' "$occlusion_skip_patch_sha256"
         printf 'host_hot_path_patch_sha256=%s\n' "$host_hot_path_patch_sha256"
+        printf 'msc_capacity_patch_sha256=%s\n' "$msc_capacity_patch_sha256"
         printf 'msc_worker_start_policy=compile-demand\n'
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
