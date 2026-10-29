@@ -48,6 +48,7 @@ __attribute__((visibility("default"))) int kk_msc_worker_run(int input, int outp
       void *request = msc_worker_receive(input, &bytes, 0);
       if (!request) return 0;
       assert(bytes == sizeof(uint32_t));
+      if (*(uint32_t *)request == 99) usleep(400000);
       bool sent = msc_worker_send(output, request, bytes, 0);
       free(request);
       if (!sent) return 2;
@@ -127,6 +128,32 @@ __attribute__((visibility("default"))) int warm_probe(void)
          msc_worker_put(workers[i], false);
       }
       assert(atomic_load(&spawns) == 4);
+      if (getenv("PROBE_IDLE")) {
+         struct msc_worker *busy = msc_worker_get(msc_worker_now() + 2000000000);
+         uint32_t request = 99, bytes = 0;
+         assert(msc_worker_send(busy->input, &request, sizeof(request), 0));
+         usleep(250000); /* Longer than the CPU fixture's 100 ms idle limit. */
+         pthread_mutex_lock(&msc_pool.lock);
+         assert(msc_pool.live == 1 && msc_pool.idle_count == 0);
+         pthread_mutex_unlock(&msc_pool.lock);
+         uint32_t *reply = msc_worker_receive(busy->output, &bytes,
+                                             msc_worker_now() + 2000000000);
+         assert(reply && bytes == sizeof(*reply) && *reply == request);
+         free(reply);
+         struct msc_worker *fresh = msc_worker_get(msc_worker_now() + 2000000000);
+         assert(fresh && atomic_load(&spawns) == 5);
+         request = 42;
+         assert(msc_worker_send(fresh->input, &request, sizeof(request), 0));
+         reply = msc_worker_receive(fresh->output, &bytes, msc_worker_now() + 2000000000);
+         assert(reply && bytes == sizeof(*reply) && *reply == request);
+         free(reply);
+         msc_worker_put(busy, false);
+         msc_worker_put(fresh, false);
+         usleep(250000);
+         pthread_mutex_lock(&msc_pool.lock);
+         assert(msc_pool.live == 0 && msc_pool.idle_count == 0);
+         pthread_mutex_unlock(&msc_pool.lock);
+      }
    }
    msc_worker_pool_hold(false);
    assert(msc_pool.live == 0 && msc_pool.idle_count == 0);

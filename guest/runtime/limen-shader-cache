@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 APIS = ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')
 BUDGET = 16 * 1024**3
@@ -533,7 +534,7 @@ def begin_device_capture(env, program=''):
         regular_file(layers / library)
     exact_replayer(env)
     base = capture_root(env)
-    if base.exists() and len(list(base.glob('capture-*'))) >= CAPTURE_PENDING_LIMIT:
+    if base.exists():
         reconcile_capture_queue(env)
     with capture_lock(base):
         if len(list(base.glob('capture-*'))) >= CAPTURE_PENDING_LIMIT:
@@ -581,6 +582,14 @@ def begin_device_capture(env, program=''):
         env['LIMEN_FOSSILIZE_CAPTURE_INSTALL_ROOT'] = install
     print(f'LIMEN_SHADER_CAPTURE:configured:appid={appid}:lane={lane}:application={application}:'
           f'session={session}:max-devices=8:coverage=unverified', file=sys.stderr, flush=True)
+    if owner is not None:
+        # This helper outlives the wrapper, without inheriting the capture tag.
+        # Wine's exit_group need not run vkDestroyDevice or an atexit callback.
+        child = dict(env)
+        clear_device_capture(child)
+        subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()),
+                          'collect', str(launch)], env=child, stdin=subprocess.DEVNULL,
+                         close_fds=True, start_new_session=True)
     return dict(context, path=str(launch))
 
 
@@ -679,8 +688,8 @@ def retain_aborted_devices(launch, sources):
             remaining -= len(data)
 
 
-def retire_imported_capture(launch, context, sources, imported_sources=()):
-    """Called under capture_lock after imports, including failed/aborted devices."""
+def capture_writers_exited(launch, context):
+    """Only a dead wrapper and an inspectable, tag-free process tree can seal bytes."""
     queued = launch / 'queued.json'
     owner = launch / 'owner.json'
     if owner.exists():
@@ -691,16 +700,59 @@ def retire_imported_capture(launch, context, sources, imported_sources=()):
                 or not isinstance(identity['boot'], str) or not identity['boot']):
             raise ValueError('invalid capture wrapper identity')
         if capture_process_identity(identity['pid']) == identity:
-            return
+            return False
     else:
-        # Legacy roots need the wrapper's completion hint.
-        if not queued.exists():
-            return
-        hint = strict_recording_json(queued)
-        if (hint.get('schema_version') != 1 or hint.get('wrapper_finished') is not True
-                or hint.get('children_finished') is not False):
-            raise ValueError('invalid capture completion hint')
+        # Legacy wrappers may exit without writing their hint. Their session
+        # tag still identifies every process capable of writing these files.
+        if queued.exists():
+            hint = strict_recording_json(queued)
+            if (hint.get('schema_version') != 1 or hint.get('wrapper_finished') is not True
+                    or hint.get('children_finished') is not False):
+                raise ValueError('invalid capture completion hint')
     if capture_children_alive(context):
+        return False
+    return True
+
+
+def seal_exited_device(source, context, env):
+    """Recover a closed recorded subset, never fabricate a complete game session.
+
+    Caller holds capture_lock and has proved all launch writers exited. Require
+    exact v6 framing and the original successful-device/session/PID binding.
+    Do not truncate, repair or overwrite a producer's bytes or existing receipt.
+    """
+    private_capture_directory(source)
+    match = re.fullmatch(r'device-([1-9][0-9]{0,9})-([1-8])', source.name)
+    if not match:
+        raise ValueError('invalid exited device token')
+    pid = int(match[1])
+    profile = regular_file(source / 'profile.json')
+    database = regular_file(source / 'recording.foz')
+    if not 0 < profile.st_size <= 1024**2 or not 16 < database.st_size <= 512 * 1024**2:
+        raise ValueError('exited device exceeds recording bounds')
+    count = validate_recording(source / 'recording.foz', bound=True)
+    receipt = dict(schema=1, origin='limen-fossilize-device-capture-v1',
+                   source_revision=FOSSILIZE_CAPTURE_REVISION,
+                   association='successful-vkCreateDevice', closed=True,
+                   profile='profile.json', database='recording.foz', coverage='unverified',
+                   device_token=source.name, pid=pid, profile_bytes=profile.st_size,
+                   database_bytes=database.st_size, database_entries=count)
+    validate_capture_binding(source, env, context, receipt)
+    reservation = source.parent / ('.reserve-' + match[2])
+    info = regular_file(reservation)
+    expected = str(pid) + '\n'
+    if (info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1
+            or info.st_size != len(expected) or reservation.read_text() != expected):
+        raise ValueError('exited device has no matching reservation')
+    private_capture_write(source / 'complete.json', json.dumps(receipt, sort_keys=True) + '\n')
+    print(f'LIMEN_SHADER_CAPTURE:sealed-exited-device:session={context["session"]}:'
+          f'device={source.name}:entries={count}:coverage=recorded-objects-only',
+          file=sys.stderr, flush=True)
+
+
+def retire_imported_capture(launch, context, sources, imported_sources=()):
+    """Called under capture_lock after imports, including failed/aborted devices."""
+    if not capture_writers_exited(launch, context):
         return
     aborted = [source for source in sources if source not in imported_sources]
     try:
@@ -740,17 +792,19 @@ def reconcile_device_captures(appid, env):
         return []
     imported = []
     with capture_lock(base):
-        launches = sorted(base.glob('capture-*'))
-        if len(launches) > CAPTURE_PENDING_LIMIT:
-            raise ValueError('pending capture store exceeds its launch limit')
+        # Older full queues and explicitly held launches must be collectable.
+        # The limit applies to new reservations, not to draining old data.
+        launches = capture_launches(base)
         for launch in launches:
             private_capture_directory(launch)
             context = strict_recording_json(launch / 'launch.json')
             if (set(context) != {'schema_version', 'session', 'app_id', 'lane', 'application',
                                  'max_devices', 'max_database_bytes'}
                     or type(context.get('schema_version')) is not int or context['schema_version'] != 1
-                    or context.get('session') != launch.name
-                    or not re.fullmatch(r'capture-[0-9a-f]{32}', launch.name)
+                    or not re.fullmatch(r'capture-[0-9a-f]{32}', context.get('session', ''))
+                    or not (context['session'] == launch.name
+                            or (launch.name.startswith('held-')
+                                and launch.name.endswith('-' + context['session'])))
                     or not valid_recording_id(context.get('app_id'))
                     or context.get('lane') not in ('kosmickrisp', 'moltenvk', 'lavapipe')
                     or not isinstance(context.get('application'), str)
@@ -773,17 +827,29 @@ def reconcile_device_captures(appid, env):
             if len(candidates) > 8:
                 raise ValueError('pending capture exceeds its device limit')
             successful, errors = [], []
+            exited = capture_writers_exited(launch, context)
             for source in candidates:
                 if not (source / 'complete.json').exists():
-                    continue  # Active, failed or aborted recordings are not reusable.
+                    if not exited:
+                        continue
+                    try:
+                        seal_exited_device(source, context, env)
+                    except (OSError, ValueError) as error:
+                        print(f'LIMEN_SHADER_CAPTURE:unsealed:device={source.name}:reason={error}',
+                              file=sys.stderr, flush=True)
+                        continue
                 try:
                     imported.append(import_pending_device(source, devices, context, namespace, appid, env))
                     successful.append(source)
                 except Exception as error:
                     errors.append(error)
-            retire_imported_capture(launch, context, candidates, successful)
+            if not launch.name.startswith('held-'):
+                retire_imported_capture(launch, context, candidates, successful)
             if errors:
-                raise errors[0]  # Launch callers handle collection errors as best effort.
+                # Keep the originals of held data. One rejected device must
+                # not prevent another title from reserving a recording slot.
+                print(f'LIMEN_SHADER_CAPTURE:import-rejected:session={context["session"]}:'
+                      f'reason={errors[0]}', file=sys.stderr, flush=True)
     return imported
 
 
@@ -791,17 +857,63 @@ def reconcile_capture_queue(env):
     """Free completed slots even when the next launch is a different title."""
     base = capture_root(env)
     with capture_lock(base):
-        contexts = [strict_recording_json(path / 'launch.json')
-                    for path in sorted(base.glob('capture-*'))]
+        contexts = [strict_recording_json(path / 'launch.json') for path in capture_launches(base)]
+    seen = set()
     for context in contexts:
         appid, lane = context.get('app_id'), context.get('lane')
         if (not valid_recording_id(appid)
                 or lane not in ('kosmickrisp', 'moltenvk', 'lavapipe')):
             raise ValueError('invalid pending capture title/lane')
+        if (appid, lane) in seen:
+            continue
+        seen.add((appid, lane))
         scoped = dict(env, VN_LIMEN_HOST_LANE=lane)
         scoped.pop('LIMEN_SHADER_CACHE_ROOT', None)
         scoped.pop('VK_DRIVER_FILES', None)  # CPU profile inspection only.
         reconcile_device_captures(appid, scoped)
+
+
+def capture_launches(base):
+    """Only recognizable held launch archives are migration inputs."""
+    return sorted(base.glob('capture-*')) + [path for path in sorted(base.glob('held-*'))
+        if re.fullmatch(r'held-.+-capture-[0-9a-f]{32}', path.name)]
+
+
+def collect_after_exit(launch, env):
+    launch = Path(launch)
+    private_capture_directory(launch)
+    context = strict_recording_json(launch / 'launch.json')
+    if launch != capture_root(env) / context['session']:
+        raise ValueError('collector launch path differs from its session')
+    while launch.exists():
+        if capture_writers_exited(launch, context):
+            reconcile_device_captures(context['app_id'], env)
+            return
+        time.sleep(2)
+
+
+def recover_capture_stores(env):
+    """Between sessions, drain the default store and each product cache arm.
+
+    Held sources remain in place, including rejected recordings. Recovery only
+    inspects profiles with the CPU parser; it never loads a Vulkan driver.
+    """
+    cache = Path(env.get('XDG_CACHE_HOME', str(Path(env['HOME']) / '.cache')))
+    roots = [cache]
+    arms = cache / 'limen-compile-arms'
+    if arms.is_dir() and not arms.is_symlink():
+        roots.extend(path for path in sorted(arms.iterdir())
+                     if path.is_dir() and not path.is_symlink())
+    for path in roots:
+        scoped = dict(env, XDG_CACHE_HOME=str(path))
+        scoped.pop('LIMEN_SHADER_CACHE_ROOT', None)
+        scoped.pop('VK_DRIVER_FILES', None)
+        if capture_root(scoped).exists():
+            try:
+                reconcile_capture_queue(scoped)
+            except (ValueError, OSError, subprocess.CalledProcessError) as error:
+                print(f'LIMEN_SHADER_CAPTURE:recovery-deferred:path={path}:reason={error}',
+                      file=sys.stderr, flush=True)
 
 
 def import_device_recording(appid, lane, source, env, *, retained_name=None, capture_context=None):
@@ -1299,6 +1411,10 @@ if __name__ == '__main__':
             if precompile(sys.argv[2], dict(os.environ)) is False:
                 # Internal handshake: proton-run continues without recording.
                 raise SystemExit(75)
+        elif sys.argv[1] == 'collect' and len(sys.argv) == 3:
+            collect_after_exit(sys.argv[2], dict(os.environ))
+        elif sys.argv[1] == 'recover' and len(sys.argv) == 2:
+            recover_capture_stores(dict(os.environ))
         elif sys.argv[1] == 'import' and len(sys.argv) == 5:
             print(import_recording(sys.argv[2], sys.argv[3], sys.argv[4], dict(os.environ)))
         elif sys.argv[1] == 'import-device' and len(sys.argv) == 5:

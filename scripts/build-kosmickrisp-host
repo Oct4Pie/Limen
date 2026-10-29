@@ -156,6 +156,8 @@ msc_depth_clip_patch="$project_dir/patches/kosmickrisp/0163-msc-dynamic-depth-cl
 msc_depth_clip_patch_sha256=186d234c62639bcfafa839ae77779de2dd0bdab85d3eb330753a23505dedff25
 msc_depth_clip_scope_patch="$project_dir/patches/kosmickrisp/0164-msc-clip-control-feature-scope.patch"
 msc_depth_clip_scope_patch_sha256=ab53b9a840d5ba8cb86444dcc57ca92a0f378a0c03303872f8af0c461611c5d3
+msc_idle_workers_patch="$project_dir/patches/kosmickrisp/0165-msc-idle-worker-retirement.patch"
+msc_idle_workers_patch_sha256=384148d3e353545b678c0100666dd2ad7d416e748ab5a467c47ff62cdbc90215
 msc_bundler="$project_dir/tools/msc_bundle.py"
 msc_bundler_sha256=a240e564ba365c0de071f3c044461498b0dcfdc92b45dbbf9763e4e2dd544ddd
 msc_bundle_notice="$project_dir/docs/third-party/metal-shader-converter/NOTICE"
@@ -887,6 +889,9 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_depth_clip_scope_patch" | awk '{print $1}')" = "$msc_depth_clip_scope_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_depth_clip_scope_patch"
     git -C "$build_source_dir" apply "$msc_depth_clip_scope_patch"
+    test "$(shasum -a 256 "$msc_idle_workers_patch" | awk '{print $1}')" = "$msc_idle_workers_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_idle_workers_patch"
+    git -C "$build_source_dir" apply "$msc_idle_workers_patch"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
@@ -1205,6 +1210,8 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_capacity_patch_sha256=%s\n' "$msc_capacity_patch_sha256"
         printf 'msc_depth_clip_patch_sha256=%s\n' "$msc_depth_clip_patch_sha256"
         printf 'msc_depth_clip_scope_patch_sha256=%s\n' "$msc_depth_clip_scope_patch_sha256"
+        printf 'msc_idle_workers_patch_sha256=%s\n' "$msc_idle_workers_patch_sha256"
+        printf 'msc_idle_workers_policy=45-seconds-idle-only-demand-restart\n'
         printf 'msc_worker_start_policy=compile-demand\n'
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"

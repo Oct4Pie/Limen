@@ -29,7 +29,7 @@ def main():
               '-Wno-missing-field-initializers']
     driver = out / 'lib/libwarm_probe.dylib'
     commands = [common + ['-DPROBE_LAUNCHER', str(source), '-o', str(out / 'launcher')],
-        common + ['-fblocks', '-dynamiclib', '-framework', 'Foundation', '-I' + str(out), str(source), '-o', str(driver)],
+        common + ['-DMSC_WORKER_IDLE_NS=100000000ll', '-fblocks', '-dynamiclib', '-framework', 'Foundation', '-I' + str(out), str(source), '-o', str(driver)],
         common + [str(root / 'tools/msc_compile_worker.c'), '-o', str(out / 'bin/limen-msc-compile-worker')]]
     for command in commands:
         r = subprocess.run(command, capture_output=True, text=True, timeout=60)
@@ -45,6 +45,8 @@ def main():
             e['PROBE_BAD_READY'] = '1'
         if reserve:
             e.update(PROBE_RESERVED='1', LIMEN_KK_COMPILE_QOS='1')
+        if warm and not bad and not reserve:
+            e['PROBE_IDLE'] = '1'
         r = subprocess.run([str(out / 'launcher'), str(driver)], env=e, capture_output=True, text=True, timeout=15)
         rows.append(dict(warm=warm, bad=bad, reserved=reserve, exit=r.returncode, stdout=r.stdout, stderr=r.stderr))
         print(r.stdout.strip())

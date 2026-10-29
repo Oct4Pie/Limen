@@ -213,6 +213,7 @@ int main(int argc, char **argv) {
             VkDevice b = (mode == "two-devices" || loader_mode) ? make_device(instance, 1) : VK_NULL_HANDLE;
             if (b) record(b, 1); // Deliberately record/close in the opposite order.
             record(a, 0);
+            if (mode == "exit-group") { usleep(500000); _exit(0); }
             if (mode == "abort") _exit(0);
             if (mode == "leaked-device") return 0;
             if (b) close_device(b);

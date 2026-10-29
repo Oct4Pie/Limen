@@ -109,6 +109,12 @@ public:
             failed = true; return false;
         }
         keys[tag].insert(hash); ++entries; bytes += size + 56;
+        // Wine can terminate its Unix process without vkDestroyDevice or C++
+        // destructors. Make each accepted object a complete on-disk record;
+        // the collector can seal this recorded subset only after all writers
+        // have exited. A torn record still fails the collector's framing check.
+        flush();
+        if (failed) return false;
         return true;
     }
     bool get_hash_list_for_resource_tag(ResourceTag tag, size_t *count, Hash *out) override {

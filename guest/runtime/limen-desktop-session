@@ -31,6 +31,7 @@ fi
 
 log_dir="$XDG_CACHE_HOME/limen/log"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$HOME/Downloads" "$HOME/Shared" "$log_dir"
+/usr/local/bin/limen-shader-cache recover > "$log_dir/shader-capture-recovery.log" 2>&1 &
 . /usr/local/lib/limen/audio-session
 trap stop_audio_session EXIT
 panel_pidfile="$XDG_CACHE_HOME/limen/status-panel.pid"

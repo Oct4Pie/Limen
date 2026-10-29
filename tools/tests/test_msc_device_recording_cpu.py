@@ -69,7 +69,7 @@ def main():
         ("two-devices", 2, {}), ("wildcard", 1, {}), ("concurrent", 4, {}), ("device-limit", 8, {}),
         ("failed-create", 0, {}), ("unknown-pnext", 0, {}),
         ("wrong-pid", 0, {}), ("wrong-app", 0, {}), ("no-bridge", 0, {}),
-        ("abort", 0, {}), ("leaked-device", 0, {}),
+        ("abort", 0, {}), ("leaked-device", 0, {}), ("exit-group", 0, {}),
         ("byte-limit", 0, {"LIMEN_FOSSILIZE_CAPTURE_MAX_BYTES": "64"}),
         ("entry-limit", 0, {"LIMEN_FOSSILIZE_CAPTURE_MAX_ENTRIES": "2"}),
         ("call-limit", 0, {"LIMEN_FOSSILIZE_CAPTURE_MAX_CALLS": "1"}),
@@ -95,6 +95,11 @@ def main():
         completed = sorted(bound.glob("*/complete.json"))
         if len(completed) != expected_closed:
             raise AssertionError(f"{name}: {len(completed)} completed, expected {expected_closed}")
+        if name == 'exit-group':
+            databases = list(bound.glob('*/recording.foz'))
+            assert len(databases) == 1
+            tags = Counter(tag for tag, _, _ in entries(databases[0]))
+            assert tags[0] == tags[4] == tags[7] == 1
         associated, app_hashes = [], set()
         for marker in completed:
             receipt = json.loads(marker.read_text())
