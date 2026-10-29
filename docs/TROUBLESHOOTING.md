@@ -1,5 +1,12 @@
 # Troubleshooting and known issues
 
+Drag Racing's bundled Java can crash or stall during loading under FEX. Its
+title-only workaround keeps the C2 JIT and avoids C1 with
+`-XX:-TieredCompilation`. Explicit Java launch options take precedence. To
+test the original tiered JVM after this is packaged, use `JAVA_TOOL_OPTIONS=''
+%command%` in this game's Steam launch options. Changing FEX's SMC or ordering
+options hasn't supplied a usable fix. Menu checks don't qualify gameplay.
+
 Known publisher helpers close automatically after the presenting game exits.
 Unknown processes or another launch in the same prefix prevent cleanup. A
 launcher-only launch is never closed automatically.

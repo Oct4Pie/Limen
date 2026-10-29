@@ -1,5 +1,9 @@
 # Limen user guide
 
+Limen supplies a Java startup workaround for Drag Racing 3D: Streets 2 only.
+It keeps JIT compilation enabled and respects your explicit Java launch
+options. There is no new setting.
+
 After a game exits, Limen automatically closes known publisher helpers
 belonging to that launch. It waits ten seconds before asking them to close
 and another ten before ending survivors. Steam stays open; there is no new

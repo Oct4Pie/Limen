@@ -384,7 +384,7 @@ def sanitize(environment):
 
 
 def title_config(environment, replay_appid=None):
-    """Apply one title's explicit tuning; never discover config from game CWD."""
+    """Apply title defaults and explicit tuning, independent of game CWD."""
     appid = replay_appid if replay_appid is not None else (
         environment.get('STEAM_COMPAT_APP_ID') or environment.get('SteamAppId', ''))
     if not re.fullmatch(r'[1-9][0-9]{0,9}', appid) or int(appid) > 0xffffffff:
@@ -396,6 +396,14 @@ def title_config(environment, replay_appid=None):
     root = Path(home)
     if not root.is_absolute():
         raise ValueError('managed title config requires an absolute XDG_CONFIG_HOME or HOME')
+    # Drag Racing's bundled x64 HotSpot 19 intermittently crashes in C1 under
+    # FEX. C2-only keeps JIT compilation and avoids that tiered-code path.
+    # Explicit Java options (including an empty value) owns all JVM tuning;
+    # shader replay isn't a Java launch.
+    if (appid == '2249600' and replay_appid is None
+            and not any(key in environment for key in
+                        ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'))):
+        environment['JAVA_TOOL_OPTIONS'] = '-XX:-TieredCompilation'
     path = root / 'limen' / 'titles' / appid / 'graphics.json'
     try:
         mode = path.stat().st_mode
@@ -467,7 +475,8 @@ def main():
         environment = title_config(original.copy(), replay_appid)
         # The shared shell graphics entry point consumes only these fixed names.
         # Values are quoted as data; the JSON file is never sourced as code.
-        for key in ('DXVK_CONFIG_FILE', 'VKD3D_CONFIG', 'LIMEN_KEEP_LAUNCHER', 'LIMEN_GRAPHICS_ROUTE_NOTICES'):
+        for key in ('DXVK_CONFIG_FILE', 'VKD3D_CONFIG', 'LIMEN_KEEP_LAUNCHER',
+                    'JAVA_TOOL_OPTIONS', 'LIMEN_GRAPHICS_ROUTE_NOTICES'):
             if key in environment and environment[key] != original.get(key):
                 print('export ' + key + '=' + shlex.quote(environment[key]))
     elif sys.argv[1] in ('run', 'replay'):

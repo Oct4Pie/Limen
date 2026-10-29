@@ -15,6 +15,8 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -204,6 +206,45 @@ class SteamPolicyTests(unittest.TestCase):
                     result = policy.title_config(dict(env, DXVK_CONFIG_FILE=explicit, VKD3D_CONFIG=''))
                 self.assertEqual(result['DXVK_CONFIG_FILE'], explicit)
                 self.assertEqual(result['VKD3D_CONFIG'], '')
+
+    def test_drag_racing_c2_default_is_title_scoped_and_not_used_for_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(HOME=directory, STEAM_COMPAT_APP_ID='2249600', SteamAppId='2249600')
+            result = policy.title_config(env.copy())
+            self.assertEqual(result['JAVA_TOOL_OPTIONS'], '-XX:-TieredCompilation')
+            self.assertNotIn('JAVA_TOOL_OPTIONS', env)
+            self.assertFalse(any(key.startswith('FEX_') for key in result))
+            for appid in ('7', '480', '22496000', ''):
+                unrelated = dict(env, STEAM_COMPAT_APP_ID=appid, SteamAppId=appid)
+                self.assertNotIn('JAVA_TOOL_OPTIONS', policy.title_config(unrelated))
+            self.assertNotIn('JAVA_TOOL_OPTIONS', policy.title_config(env.copy(), '2249600'))
+            with self.assertRaisesRegex(ValueError, 'app IDs disagree'):
+                policy.title_config(dict(env, SteamAppId='7'))
+
+    def test_explicit_java_launch_options_own_drag_racing_tuning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(HOME=directory, STEAM_COMPAT_APP_ID='2249600')
+            for key in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'):
+                for value in ('', '-Xint', '-Xmx2g -XX:+TieredCompilation'):
+                    explicit = dict(env, **{key: value})
+                    self.assertEqual(policy.title_config(explicit.copy()), explicit)
+            config = Path(directory) / '.config/limen/titles/2249600'
+            config.mkdir(parents=True)
+            (config / 'graphics.json').write_text(json.dumps(dict(schema_version=1, keep_launcher=True)))
+            result = policy.title_config(env.copy())
+            self.assertEqual(result['JAVA_TOOL_OPTIONS'], '-XX:-TieredCompilation')
+            self.assertEqual(result['LIMEN_KEEP_LAUNCHER'], '1')
+
+    def test_title_config_command_exports_drag_racing_default_to_the_shell(self):
+        with tempfile.TemporaryDirectory() as directory:
+            environment = dict(os.environ, HOME=directory, STEAM_COMPAT_APP_ID='2249600', SteamAppId='2249600')
+            for key in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'XDG_CONFIG_HOME'):
+                environment.pop(key, None)
+            command = subprocess.run([sys.executable, policy.__file__, 'title-config'],
+                                     env=environment, capture_output=True, text=True, check=True)
+            child = subprocess.run(['/bin/sh', '-c', command.stdout + '\nprintf "%s" "$JAVA_TOOL_OPTIONS"'],
+                                   env=environment, capture_output=True, text=True, check=True)
+            self.assertEqual(child.stdout, '-XX:-TieredCompilation')
 
     def test_keep_launcher_is_per_title_boolean_and_explicit_env_wins(self):
         with tempfile.TemporaryDirectory() as directory:
