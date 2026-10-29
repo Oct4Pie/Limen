@@ -14,11 +14,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 int main(int argc, char **argv)
 {
     ignore_close = argc > 1 && !strcmp(argv[1], "ignore-close");
-    WNDCLASSW cls = { .lpfnWndProc = window_proc, .lpszClassName = L"LimenBrokerControl" };
-    RegisterClassW(&cls);
+    WNDCLASSW cls = { .lpfnWndProc = window_proc, .lpszClassName = L"LimenBrokerControl",
+                     .hInstance = GetModuleHandleW(NULL) };
+    if (!RegisterClassW(&cls)) { fprintf(stderr, "RegisterClass error=%lu\n", GetLastError()); return 2; }
     HWND hwnd = CreateWindowW(cls.lpszClassName, L"Limen broker test", WS_OVERLAPPEDWINDOW,
-                             0, 0, 320, 200, NULL, NULL, NULL, NULL);
-    if (!hwnd) return 2;
+                             0, 0, 320, 200, NULL, NULL, cls.hInstance, NULL);
+    if (!hwnd) { fprintf(stderr, "CreateWindow error=%lu\n", GetLastError()); return 2; }
     ShowWindow(hwnd, SW_SHOW);
     puts("ready");
     fflush(stdout);

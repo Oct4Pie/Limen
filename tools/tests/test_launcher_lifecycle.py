@@ -128,6 +128,16 @@ class PolicyTests(unittest.TestCase):
             life.read([GAME])
         self.assertEqual(life.statuses, {(42, 1): -1073741819})
 
+    def test_history_records_only_completed_closures_and_the_final_method(self):
+        life = D['LauncherLifecycle']({})
+        item = dict(program='SocialClubHelper.exe', pid=43, action='kill')
+        life.action_targets[(43, 1)] = item
+        with patch.dict(life.tick.__globals__, process_table=lambda *args: ([HELPER], False)):
+            self.assertEqual(life.tick(1, {})['launcher_helpers_closed'], [])
+        life.statuses[(43, 1)] = 1
+        with patch.dict(life.tick.__globals__, process_table=lambda *args: ([], False)):
+            self.assertEqual(life.tick(2, {})['launcher_helpers_closed'], [item])
+
     def test_finish_preserves_real_game_status_when_killed_helper_returns_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             game = G['GameSessionRecord']({}, 'game.exe', Path(directory))
