@@ -398,8 +398,8 @@ def title_config(environment, replay_appid=None):
         raise ValueError('managed title config requires an absolute XDG_CONFIG_HOME or HOME')
     # Drag Racing's bundled x64 HotSpot 19 intermittently crashes in C1 under
     # FEX. C2-only keeps JIT compilation and avoids that tiered-code path.
-    # Explicit Java options (including an empty value) owns all JVM tuning;
-    # shader replay isn't a Java launch.
+    # Explicit Java options (including
+    # an empty value) owns all JVM tuning; shader replay isn't a Java launch.
     if (appid == '2249600' and replay_appid is None
             and not any(key in environment for key in
                         ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'))):
