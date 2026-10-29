@@ -268,7 +268,7 @@ def rejection_environment(program, app_id):
     return env
 
 
-def observe(program, title_id, share=Path('/mnt/mac/Shared/LimenLogs')):
+def observe(program, title_id, share=Path('/mnt/mac/Shared/LimenControl')):
     private_helper = Path(__file__).with_name('limen-app-discovery')
     if private_helper.is_file():
         try:
@@ -343,7 +343,7 @@ def once(profiles, snapshot, title_id):
         return False
 
 
-def launch_gate(profiles, program, title_id, share=Path('/mnt/mac/Shared/LimenLogs'), settings=Path('/mnt/mac/Shared/LimenSettings'), *, wait_seconds=120, sleep=time.sleep):
+def launch_gate(profiles, program, title_id, share=Path('/mnt/mac/Shared/LimenControl'), settings=Path('/mnt/mac/Shared/LimenSettings'), *, wait_seconds=120, sleep=time.sleep):
     """Ask on the Mac before starting a directly identifiable mixed-API image.
 
     Wine repeats this gate for child images and transitive import closures.
@@ -460,7 +460,7 @@ def failed_route_gate(profiles, snapshot, title_id, approved_api=None):
         if profiles.get('LIMEN_ACK_' + api) == profiles[key]:
             continue
         chosen = request_choice(title_id, profiles[key], '', api.lower(),
-                                Path('/mnt/mac/Shared/LimenLogs'), Path(snapshot).parent)
+                                Path('/mnt/mac/Shared/LimenControl'), Path(snapshot).parent)
         if chosen:
             profiles[key] = chosen
             profiles['LIMEN_API_' + api + '_STATE'] = 'selected'
@@ -474,7 +474,7 @@ def unavailable_route_gate(profiles, title_id):
             continue
         if profiles.get('LIMEN_ACK_' + api) == requested:
             raise ValueError('The selected graphics setting is unavailable. Choose Report a Problem in Limen.')
-        chosen = request_choice(title_id, requested, '', api.lower(), Path('/mnt/mac/Shared/LimenLogs'), Path('/mnt/mac/Shared/LimenSettings'))
+        chosen = request_choice(title_id, requested, '', api.lower(), Path('/mnt/mac/Shared/LimenControl'), Path('/mnt/mac/Shared/LimenSettings'))
         if not chosen:
             raise ValueError('The selected graphics setting is unavailable. Choose Report a Problem in Limen.')
         profiles[key + '_PROFILE'] = chosen
@@ -498,7 +498,7 @@ if __name__ == '__main__':
             launch_gate(profiles, sys.argv[3], title_id)
             profiles['LIMEN_ROUTE_TITLE_ID'] = title_id
             profiles['LIMEN_ROUTE_LAUNCH_TOKEN'] = uuid.uuid4().hex[:24]
-            share = Path('/mnt/mac/Shared/LimenLogs')
+            share = Path('/mnt/mac/Shared/LimenControl')
             if share.is_dir():
                 (share / 'route-prompts').mkdir(exist_ok=True)
         for key, value in sorted(profiles.items()):

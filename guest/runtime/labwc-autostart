@@ -7,6 +7,7 @@ log_dir="${XDG_CACHE_HOME:-$HOME/.cache}/limen/log"
 mkdir -p "$log_dir"
 /usr/local/bin/limen-shader-cache serve > "$log_dir/shader-capture-recovery.log" 2>&1 &
 /usr/local/bin/limen-window-control > "$log_dir/window-control.log" 2>&1 &
+/usr/local/bin/limen-game-diagnostics serve-retries > "$log_dir/crash-retries.log" 2>&1 &
 /usr/local/bin/limen-memory-notices > "$log_dir/memory-notices.log" 2>&1 &
 # The desktop icon layer spans the whole output under the bars, so keep its
 # icons clear of the top bar and dock. pcmanfm-qt writes its stock

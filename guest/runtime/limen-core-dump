@@ -18,6 +18,7 @@ import tempfile
 import time
 import struct
 import subprocess
+import runpy
 
 MAX_CORE_BYTES = 64 * 1024 * 1024
 MAX_RECORDS = 4
@@ -160,6 +161,9 @@ def collect(root, fd, fields, proc_root=Path('/proc'), limit=MAX_CORE_BYTES, tim
         # One crash writer; never hold a crashing process waiting for another
         # core collector. core_pipe_limit=1 also makes /proc metadata stable.
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        budget = runpy.run_path(str(Path(__file__).with_name('limen-game-diagnostics')))
+        if not budget['diagnostics_room'](root.parent, incoming=limit + MAX_DIAGNOSTIC_BYTES + 1024 * 1024):
+            raise ValueError('diagnostics share full; skipping optional core copy')
         records = owned_records(root)
         for record in records[:max(0, len(records) - MAX_RECORDS + 1)]:
             shutil.rmtree(record)

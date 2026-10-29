@@ -1,4 +1,4 @@
-"""The recovery explanation must remain visible after verbose diagnostics."""
+"""A failed standalone launch never leaves an xterm over the desktop."""
 
 try:
     from tools.guest_test_env import protect_guest_tests
@@ -19,7 +19,7 @@ import unittest
 
 
 class GameFailureNoticeTests(unittest.TestCase):
-    def test_reason_follows_the_wine_dump(self):
+    def test_recovery_exit_keeps_its_status_without_a_terminal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             target = root / 'unrelated-game.exe'
@@ -54,10 +54,7 @@ class GameFailureNoticeTests(unittest.TestCase):
             result = subprocess.run(['sh', str(fixture), str(target)], env=env,
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 124)
-            text = transcript.read_text()
-            reason = 'The app didn’t close properly, so Limen stopped it.'
-            self.assertIn(reason, text)
-            self.assertGreater(text.rfind(reason), text.rfind('wine-debug-139'))
+            self.assertFalse(transcript.exists(), 'a guest terminal was opened')
             self.assertLessEqual((root / 'logs/unrelated-game.log').stat().st_size, 16 * 1024 * 1024)
 
 

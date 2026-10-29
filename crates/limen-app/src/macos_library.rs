@@ -37,6 +37,9 @@ pub(super) struct LibraryViews {
     icon: Retained<NSImageView>,
     name: Retained<NSTextField>,
     source: Retained<NSTextField>,
+    online_note: Retained<NSTextField>,
+    online_icon: Retained<NSImageView>,
+    online_shown: Cell<bool>,
     pub(super) play: Retained<NSButton>,
     pub(super) settings: Retained<NSButton>,
     more: Retained<NSPopUpButton>,
@@ -89,6 +92,40 @@ fn fill(view: &NSView) {
 }
 
 impl AppDelegate {
+    #[cfg(feature = "developer-tools")]
+    pub(super) fn check_online_note(&self) -> anyhow::Result<()> {
+        use objc2_app_kit::NSAppearanceCustomization;
+        let views = self.create_library_window(self.mtm());
+        self.show_library_detail(&LibraryDetail {
+            id: "steam-440".into(),
+            name: "Team Fortress 2".into(),
+            source: "Steam".into(),
+            facts: Vec::new(),
+            primary: LibraryPrimary::Play,
+            note: None,
+            can_open_settings: true,
+        });
+        anyhow::ensure!(
+            !views.online_note.isHidden() && views.play.isEnabled(),
+            "online note blocks Play"
+        );
+        for (name, appearance) in [
+            ("light", "NSAppearanceNameAqua"),
+            ("dark", "NSAppearanceNameDarkAqua"),
+        ] {
+            let look =
+                objc2_app_kit::NSAppearance::appearanceNamed(&NSString::from_str(appearance))
+                    .ok_or_else(|| anyhow::anyhow!("appearance absent"))?;
+            views.window.setAppearance(Some(&look));
+            let content = views
+                .window
+                .contentView()
+                .ok_or_else(|| anyhow::anyhow!("Library content absent"))?;
+            super::snapshot_native_view(&content, &format!("online-note-{name}"))?;
+        }
+        Ok(())
+    }
+
     fn library_button(
         &self,
         mtm: MainThreadMarker,
@@ -259,6 +296,30 @@ impl AppDelegate {
             secondary(&source);
             top_anchored(&source, true);
             detail.addSubview(&source);
+            let online_icon = NSImageView::initWithFrame(
+                NSImageView::alloc(mtm),
+                NSRect::new(NSPoint::new(32.0, top - 158.0), NSSize::new(16.0, 16.0)),
+            );
+            online_icon.setImage(symbol("info.circle", "Information").as_deref());
+            top_anchored(&online_icon, false);
+            detail.addSubview(&online_icon);
+            let online_note = NSTextField::wrappingLabelWithString(
+                &NSString::from_str(limen_app::online_multiplayer::NOTE),
+                mtm,
+            );
+            online_note.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+            online_note.setMaximumNumberOfLines(1);
+            online_note.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            online_note.setToolTip(Some(&NSString::from_str(
+                limen_app::online_multiplayer::NOTE,
+            )));
+            secondary(&online_note);
+            online_note.setFrame(NSRect::new(
+                NSPoint::new(56.0, top - 158.0),
+                NSSize::new(width - 88.0, 18.0),
+            ));
+            top_anchored(&online_note, true);
+            detail.addSubview(&online_note);
             let play = self.library_button(mtm, "Play", sel!(startSelectedGame:));
             play.setBezelStyle(NSBezelStyle::Push);
             play.setControlSize(NSControlSize::Large);
@@ -420,6 +481,9 @@ impl AppDelegate {
                 icon,
                 name,
                 source,
+                online_note,
+                online_icon,
+                online_shown: Cell::new(false),
                 play,
                 settings,
                 more,
@@ -643,6 +707,28 @@ impl AppDelegate {
         views.empty.setHidden(true);
         views.detail.setHidden(false);
         views.name.setStringValue(&NSString::from_str(&detail.name));
+        let online = limen_app::online_multiplayer::unavailable(&detail.id);
+        views.online_note.setHidden(!online);
+        views.online_icon.setHidden(!online);
+        if views.online_shown.replace(online) != online {
+            let shift = if online { -66.0 } else { 66.0 };
+            for view in [
+                &*views.play as &NSView,
+                &*views.settings,
+                &*views.more,
+                &*views.note,
+                &*views.rule,
+            ] {
+                let mut origin = view.frame().origin;
+                origin.y += shift;
+                view.setFrameOrigin(origin);
+            }
+            for view in views.fact_keys.iter().chain(&views.fact_values) {
+                let mut origin = view.frame().origin;
+                origin.y += shift;
+                view.setFrameOrigin(origin);
+            }
+        }
         views
             .source
             .setStringValue(&NSString::from_str(&detail.source));
@@ -705,7 +791,7 @@ impl AppDelegate {
             return Some(image.clone());
         }
         let directory =
-            limen_app::vm_service::game_logs_dir(&self.ivars().disks.default_disk_path())
+            limen_app::vm_service::guest_control_dir(&self.ivars().disks.default_disk_path())
                 .join("title-icons");
         let exported = ["png", "ico", "jpg"].iter().find_map(|extension| {
             let path = directory.join(format!("{id}.{extension}"));

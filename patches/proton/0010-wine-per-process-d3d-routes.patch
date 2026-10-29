@@ -265,7 +265,7 @@ Subject: ntdll: select a coherent Direct3D DLL directory for each process image.
 +    else wcscpy(profile, L"unavailable");
 +    for (i = 0; profile[i]; i++) if (!wcschr(L"abcdefghijklmnopqrstuvwxyz0123456789-", profile[i])) return FALSE;
 +    for (i = 0; requested[i]; i++) if (!wcschr(L"abcdefghijklmnopqrstuvwxyz0123456789-", requested[i])) return FALSE;
-+    swprintf(path, ARRAY_SIZE(path), L"Z:\\mnt\\mac\\Shared\\LimenLogs\\route-prompts\\%ls.json", token);
++    swprintf(path, ARRAY_SIZE(path), L"Z:\\mnt\\mac\\Shared\\LimenControl\\route-prompts\\%ls.json", token);
 +    if (RtlDosPathNameToNtPathName_U_WithStatus(path, &ntpath, NULL, NULL)) return FALSE;
 +    InitializeObjectAttributes(&attr, &ntpath, OBJ_CASE_INSENSITIVE, NULL, NULL);
 +    /* Serialize only validated ASCII identifiers, never an image path. */

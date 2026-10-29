@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import signal
+import errno
 
 # Reserve room for limen-open-exe's own short headers and exit notices.
 LOG_BYTES = 16 * 1024 * 1024 - 16 * 1024
@@ -58,6 +59,11 @@ def run(path, command, limit=LOG_BYTES, startup_error_argv=None):
     try:
         output, child = start(path, command, limit)
     except (OSError, ValueError) as error:
+        if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES):
+            # No child has started yet. Launch exactly once without a log sink.
+            print(f'LIMEN_LAUNCHER_LOG_SKIPPED:{error}', file=sys.stderr, flush=True)
+            status = subprocess.call(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return status if status >= 0 else 128 - status
         if startup_error_argv:
             # No child exists yet, so its normal failure-dialog trap cannot run.
             # Detach the existing dialog with no inherited output pipes: waiting

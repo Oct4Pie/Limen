@@ -386,7 +386,7 @@ fi
 # let the process exit; the launcher still reports its failure and log.
 diagnostic_env=$(python3 -I "$launcher_dir/limen-game-diagnostics" environment)
 eval "$diagnostic_env"
-test -z "${PROTON_LOG_DIR:-}" || mkdir -p "$PROTON_LOG_DIR"
+test -z "${PROTON_LOG_DIR:-}" || mkdir -p "$PROTON_LOG_DIR" || true
 # Heaven.exe does not match Mesa's lowercase, case-sensitive drirc entry.
 # Select the existing upstream application profile, rather than relaxing GLSL
 # validation for every game. Preserve an explicit diagnostic/user override.
@@ -462,7 +462,7 @@ case "$program" in
                 ;;
         esac
         export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$XDG_CACHE_HOME/limen/game-recovery-$$}"
-        mkdir -p "$PROTON_LOG_DIR"
+        mkdir -p "$PROTON_LOG_DIR" || true
         cache_exec python3 /usr/local/bin/proton-loader-watch \
             python3 -I "$launcher_dir/limen-game-diagnostics" proton "$proton/proton" runinprefix "$program" "$@"
         ;;

@@ -220,6 +220,7 @@ export FOSSILIZE_REPLAY_WRAPPER=/opt/limen/steam-compat/limen-fossilize-replay
 # Steam Runtime containers replace /usr. The routed compatibility payload is
 # self-contained under /opt; expose the pinned runtime and live Settings only.
 export PRESSURE_VESSEL_FILESYSTEMS_RO="${PRESSURE_VESSEL_FILESYSTEMS_RO:+$PRESSURE_VESSEL_FILESYSTEMS_RO:}/opt/limen:/mnt/mac/Shared/LimenSettings"
+export PRESSURE_VESSEL_FILESYSTEMS_RW="${PRESSURE_VESSEL_FILESYSTEMS_RW:+$PRESSURE_VESSEL_FILESYSTEMS_RW:}/mnt/mac/Shared/LimenControl"
 cd "$steam_root"
 
 # The ARM64 client loads several UI modules by bare soname (for example

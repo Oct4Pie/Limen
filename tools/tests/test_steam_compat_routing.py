@@ -54,6 +54,7 @@ class SteamCompatRoutingTests(unittest.TestCase):
                           .replace('/mnt/mac/Shared/LimenSettings/graphics-routes.env', str(settings))
                           .replace('/mnt/mac/Shared/LimenSettings/graphics-title-routes.json', str(routes))
                           .replace('/mnt/mac/Shared/LimenLogs', str(root / 'logs'))
+                          .replace('/mnt/mac/Shared/LimenControl', str(root / 'logs'))
                           .replace('/opt/limen/proton', str(valve))
                           .replace('/opt/limen/neptune', str(neptune))
                           .replace('os.path.ismount(share.parent)', 'True')

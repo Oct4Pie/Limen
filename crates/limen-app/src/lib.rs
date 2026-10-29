@@ -30,7 +30,9 @@ pub use storage_capacity::{
     DiskUnit, disk_gib_from, disk_size_in, disk_size_label, human_bytes, memory_label,
 };
 pub mod cold_compilation;
+pub mod game_crashes;
 pub mod game_settings;
+pub mod online_multiplayer;
 mod storage_retention;
 pub mod telemetry;
 mod telemetry_present;

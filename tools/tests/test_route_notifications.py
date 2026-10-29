@@ -242,6 +242,7 @@ def steam_fixture(root, gl='opengl-zink-moltenvk'):
                   .replace('/mnt/mac/Shared/LimenSettings/graphics-routes.env', str(root / 'no-live-routes'))
                   .replace('/mnt/mac/Shared/LimenSettings/graphics-title-routes.json', str(root / 'no-title-routes'))
                   .replace('/mnt/mac/Shared/LimenLogs', str(share))
+                  .replace('/mnt/mac/Shared/LimenControl', str(share))
                   .replace('/opt/limen/proton', str(valve))
                   .replace('/opt/limen/zink', str(root / 'zink'))
                   .replace('os.path.ismount(share.parent)', 'True')

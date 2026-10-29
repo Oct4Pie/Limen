@@ -1,4 +1,4 @@
-//! Small data-only launch requests on the existing Settings/Game Logs shares.
+//! Small data-only launch requests on the Settings and Control shares.
 //! Guest filenames never become host paths; replies are scoped to a launch nonce.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,7 @@ fn read_small<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 /// # Errors
 /// Returns malformed observation data or filesystem errors.
 pub fn observations(disk: &Path) -> Result<Vec<ObservedTitle>> {
-    let dir = crate::vm_service::game_logs_dir(disk).join("titles");
+    let dir = crate::vm_service::guest_control_dir(disk).join("titles");
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -299,7 +299,7 @@ pub fn queue_once(
 /// # Errors
 /// Rejects malformed, old, oversized or unscoped requests.
 pub fn pending(disk: &Path) -> Result<Option<PendingPrompt>> {
-    let directory = crate::vm_service::game_logs_dir(disk).join("route-prompts");
+    let directory = crate::vm_service::guest_control_dir(disk).join("route-prompts");
     if !directory.exists() {
         return Ok(None);
     }
@@ -530,7 +530,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let disk = root.path().join("disk.ext4");
         fs::create_dir_all(crate::vm_service::guest_settings_dir(&disk)).unwrap();
-        let queue = crate::vm_service::game_logs_dir(&disk).join("route-prompts");
+        let queue = crate::vm_service::guest_control_dir(&disk).join("route-prompts");
         fs::create_dir_all(&queue).unwrap();
         let token = "12345678123456781234567812345678";
         fs::write(

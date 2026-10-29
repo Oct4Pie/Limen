@@ -1,0 +1,5 @@
+# Exact Steam AppIDs only; absence means unknown. Windows TF2 does not
+# initialize VAC under Proton (the native Linux build is separate and is
+# not yet qualified under FEX). Offline practice works. Do not add
+# online-only games: the approved message promises offline modes.
+steam_app_ids = [440]

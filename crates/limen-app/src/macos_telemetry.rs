@@ -40,7 +40,7 @@ fn alert(mtm: MainThreadMarker, title: &str, message: &str, buttons: &[&str]) ->
     alert
 }
 
-fn text_view(
+pub(super) fn text_view(
     mtm: MainThreadMarker,
     frame: NSRect,
     text: &str,

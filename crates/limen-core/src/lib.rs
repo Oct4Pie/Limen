@@ -56,6 +56,7 @@ pub use manifest_signature::{
 pub use measurement::{
     CacheState, MeasurementError, MeasurementRun, MeasurementSummary, ResourceSample, RunFailure,
 };
+pub use preferences::CONTROL_SHARE;
 pub use preferences::{
     AppPreferences, BackgroundShaderMode, ClipboardSharing, ColdDrawMode, ColdDrawPolicy,
     DEFAULT_DISK_GIB, DEPENDENCIES_SHARE, DesktopProfile, DisplayPointSize, DisplayPreferences,

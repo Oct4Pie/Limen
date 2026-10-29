@@ -15,6 +15,14 @@ import runpy
 diagnostics = runpy.run_path(os.path.join(os.path.dirname(__file__), 'limen-game-diagnostics'))
 diagnostics['claim_diagnostics_retry'](os.environ, program=sys.argv[2] if len(sys.argv) > 2 else '')
 driver_probe = os.environ.get('LIMEN_STEAM_DRIVER_PROBE') == '1'
+if not driver_probe and os.environ.get('PROTON_LOG', '0') in ('', '0'):
+    # Match standalone Minimal logging: retain fatal Wine stderr, without
+    # enabling per-frame translator or loader traces. The sink is bounded and
+    # optional; its in-memory tail still reports a crash if the share is full.
+    os.environ['PROTON_LOG'] = '-fex'
+    os.environ.setdefault('WINEDEBUG', 'fixme-all')
+    os.environ.setdefault('DXVK_LOG_LEVEL', 'warn')
+    os.environ['LIMEN_MINIMAL_CRASH_LOG'] = '1'
 notice_output = sys.stderr if driver_probe else sys.stdout
 
 path = "/opt/limen/proton/proton"

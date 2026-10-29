@@ -3,9 +3,8 @@
 #
 # A file manager reports nothing when a program fails to start, so a bad
 # launch would be indistinguishable from a game that closed itself. This
-# wrapper keeps every run's log and holds a terminal open when the run fails,
-# which keeps a renderer or Proton failure visible and separate from a normal
-# game exit.
+# wrapper keeps every run's log. The launch-scoped diagnostics adapter reports
+# fatal exits to the Mac; it never leaves a terminal over the guest desktop.
 set -u
 
 target=${1:-}
@@ -93,23 +92,6 @@ if test "$status" != 0 && test -n "$proton_log" && test -f "$proton_log"; then
             status=$?
             echo "LIMEN_GAME_RELAUNCH_EXIT:status=$status" >>"$log"
         fi
-    fi
-fi
-
-if test "$status" != 0; then
-    # Keep this text free of ASCII apostrophes: it is single-quoted below.
-    failure_notice="The program quit unexpectedly (error $status)."
-    if test "$status" = 124 && grep -q 'LIMEN_GAME_RECOVERY:closed game loader-lock owner' "$log"; then
-        failure_notice='The app didn’t close properly, so Limen stopped it. You can keep using Limen.'
-        echo 'The game could not finish closing: Wine’s loader lock stayed blocked after its windows closed. Limen stopped this game prefix so the desktop can keep running. This was a recovered failure, not a normal game exit.' >>"$log"
-    fi
-    echo "launch failed (exit $status); see $log" >&2
-    if test -n "${DISPLAY:-}"; then
-        xterm -geometry 120x34 -title "$name Quit Unexpectedly" \
-            -fa "DejaVu Sans Mono" -fs 10 -bg '#14171d' -fg '#d7dce5' \
-            -cr '#38bdf8' -bd '#303744' -bw 0 \
-            -e /bin/sh -c "echo 'Launcher log (last 60 lines):'; echo; tail -n 60 '$log'; if test -n '$proton_log' && test -f '$proton_log'; then echo; echo 'Proton log (last 140 lines):'; echo; tail -n 140 '$proton_log'; fi; echo; echo '$failure_notice'; echo; echo 'Full logs, for a bug report:'; echo '  $log'; test -z '$proton_log' || echo '  $proton_log'; echo; echo 'Press Return to close.'; read _ignored" \
-            >/dev/null 2>&1 || true
     fi
 fi
 

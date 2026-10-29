@@ -1358,6 +1358,12 @@ pub fn game_logs_dir(disk: &std::path::Path) -> std::path::PathBuf {
     disk.with_file_name("game-logs")
 }
 
+/// Launch bookkeeping must never consume the diagnostics quota.
+#[must_use]
+pub fn guest_control_dir(disk: &std::path::Path) -> PathBuf {
+    disk.with_file_name("guest-control")
+}
+
 /// The share list a VM serves: the player's folders, Limen's read-only
 /// settings share, and a log share for bounded native crash records. Minimal
 /// logging disables verbose Wine logs, while crash records remain available.
@@ -1395,6 +1401,14 @@ pub fn served_shared_folders(
         read_only: false,
     });
     let logs = game_logs_dir(disk);
+    crate::game_crashes::prune_diagnostics(&logs);
+    let control = guest_control_dir(disk);
+    std::fs::create_dir_all(&control)?;
+    folders.push(limen_core::SharedFolder {
+        name: limen_core::CONTROL_SHARE.to_owned(),
+        path: control,
+        read_only: false,
+    });
     std::fs::create_dir_all(&logs)
         .with_context(|| format!("could not create game log folder {}", logs.display()))?;
     folders.push(limen_core::SharedFolder {
@@ -2024,7 +2038,7 @@ mod tests {
                 .to_string_lossy()
                 .starts_with("LimenDependencies=")
         );
-        assert_eq!(arguments.iter().filter(|a| *a == "--share").count(), 2);
+        assert_eq!(arguments.iter().filter(|a| *a == "--share").count(), 3);
         assert!(
             arguments
                 .iter()

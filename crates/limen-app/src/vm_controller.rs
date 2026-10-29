@@ -893,7 +893,7 @@ impl VmController {
         };
         self.session_telemetry = match crate::telemetry_runtime::SessionTelemetry::new(
             telemetry_store,
-            &crate::vm_service::game_logs_dir(&disks.default_disk_path()),
+            &crate::vm_service::guest_control_dir(&disks.default_disk_path()),
             runtime.version(),
             route,
         ) {

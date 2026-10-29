@@ -6,6 +6,8 @@
 use crate::presentation_host::HomePresentationHost;
 use crate::settings_form::{ChoiceRow, SettingsForm, SettingsSwitch, SizeRow};
 use crate::setup_view::SetupView;
+#[path = "macos_crashes.rs"]
+mod crashes_ui;
 #[path = "macos_library.rs"]
 mod library_ui;
 #[path = "macos_telemetry.rs"]
@@ -230,6 +232,10 @@ struct AppDelegateIvars {
     library_views: OnceCell<LibraryViews>,
     title_settings_views: OnceCell<TitleSettingsViews>,
     route_prompt_open: Cell<bool>,
+    crash_sheet: RefCell<Option<crashes_ui::CrashSheet>>,
+    crash_seen: RefCell<std::collections::BTreeSet<String>>,
+    crash_since_ns: u64,
+    diagnostics_pruned: Cell<Option<Instant>>,
     route_history_revision: Cell<Option<std::time::SystemTime>>,
     route_capability_revision: Cell<u64>,
     guest_control_views: OnceCell<GuestControlViews>,
@@ -269,6 +275,22 @@ define_class!(
 
     // SAFETY: All selectors below have AppKit's `IBAction` signature.
     unsafe impl NSApplicationDelegate for AppDelegate {
+        #[unsafe(method(showCrashDetails:))]
+        fn show_crash_details(&self, _sender: &AnyObject) {
+            if let Some(sheet) = self.ivars().crash_sheet.borrow().as_ref() {
+                sheet.alert.setAccessoryView(Some(&sheet.details));
+                sheet.alert.layout();
+            }
+        }
+
+        #[unsafe(method(copyCrashDetails:))]
+        fn copy_crash_details(&self, _sender: &AnyObject) {
+            if let Some(sheet) = self.ivars().crash_sheet.borrow().as_ref() {
+                let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+                board.clearContents();
+                unsafe { board.setString_forType(&NSString::from_str(&sheet.crash.log), objc2_app_kit::NSPasteboardTypeString); }
+            }
+        }
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn application_should_handle_reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
             self.show_main_window();
@@ -1321,6 +1343,7 @@ define_class!(
 
         #[unsafe(method(pollRecoveryTimer:))]
         fn poll_recovery_timer(&self, _sender: &AnyObject) {
+            self.poll_game_crashes();
             self.poll_app_update();
             let storage_result = poll_storage_result(&mut self.ivars().storage_worker.borrow_mut());
             if let Some(result) = storage_result {
@@ -2054,6 +2077,16 @@ impl AppDelegate {
             library_views: OnceCell::new(),
             title_settings_views: OnceCell::new(),
             route_prompt_open: Cell::new(false),
+            crash_sheet: RefCell::new(None),
+            crash_seen: RefCell::new(std::collections::BTreeSet::new()),
+            crash_since_ns: u64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos(),
+            )
+            .unwrap_or(u64::MAX),
+            diagnostics_pruned: Cell::new(None),
             route_history_revision: Cell::new(None),
             route_capability_revision: Cell::new(u64::MAX),
             guest_control_views: OnceCell::new(),
@@ -6413,8 +6446,9 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
             ..Default::default()
         },
     })?;
-    let share = limen_app::vm_service::game_logs_dir(&delegate.ivars().disks.default_disk_path())
-        .join("titles");
+    let share =
+        limen_app::vm_service::guest_control_dir(&delegate.ivars().disks.default_disk_path())
+            .join("titles");
     std::fs::create_dir_all(&share)?;
     std::fs::write(
         share.join("steam-230410.json"),
@@ -6923,6 +6957,8 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     }
     check_settings_panes(settings)?;
     check_title_settings(&delegate)?;
+    delegate.check_crash_views()?;
+    delegate.check_online_note()?;
     anyhow::ensure!(
         pickers
             .cpu_cores

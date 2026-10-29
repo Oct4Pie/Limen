@@ -195,6 +195,9 @@ pub const SHARED_FOLDERS_GUEST_ROOT: &str = "/mnt/mac/Shared";
 /// written. Users cannot name a folder this.
 pub const GAME_LOGS_SHARE: &str = "LimenLogs";
 
+/// Launch control records have a separate quota from optional diagnostics.
+pub const CONTROL_SHARE: &str = "LimenControl";
+
 /// The read-only share Limen adds itself to hand Settings that apply without
 /// a restart (per-API graphics routes) to a running guest. Users cannot name
 /// a folder this.
@@ -207,6 +210,7 @@ pub const DEPENDENCIES_SHARE: &str = "LimenDependencies";
 #[must_use]
 pub fn is_reserved_share_name(name: &str) -> bool {
     name.eq_ignore_ascii_case(GAME_LOGS_SHARE)
+        || name.eq_ignore_ascii_case(CONTROL_SHARE)
         || name.eq_ignore_ascii_case(SETTINGS_SHARE)
         || name.eq_ignore_ascii_case(DEPENDENCIES_SHARE)
 }
@@ -242,6 +246,8 @@ impl SharedFolder {
     pub fn storage_limits(name: &str) -> Option<SharedFolderStorageLimits> {
         let (bytes, entries) = if name.eq_ignore_ascii_case(GAME_LOGS_SHARE) {
             (256 * 1024 * 1024, 4_096)
+        } else if name.eq_ignore_ascii_case(CONTROL_SHARE) {
+            (32 * 1024 * 1024, 16_384)
         } else if name.eq_ignore_ascii_case(DEPENDENCIES_SHARE) {
             (16 << 30, 32_768)
         } else {
@@ -1455,6 +1461,16 @@ mod tests {
             path: PathBuf::from(path),
             read_only: false,
         }
+    }
+
+    #[test]
+    fn launch_control_has_its_own_reserved_quota() {
+        assert!(is_reserved_share_name("limencontrol"));
+        let control = SharedFolder::storage_limits(CONTROL_SHARE).unwrap();
+        let logs = SharedFolder::storage_limits(GAME_LOGS_SHARE).unwrap();
+        assert_eq!(control.bytes, 32 * 1024 * 1024);
+        assert_eq!(logs.bytes, 256 * 1024 * 1024);
+        assert_eq!(SharedFolder::file_size_limit(CONTROL_SHARE), None);
     }
 
     #[test]
