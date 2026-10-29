@@ -47,6 +47,8 @@ ASSETS = {
     "limen-pe-apis": "/usr/local/bin/limen-pe-apis",
     "proton-run": "/usr/local/bin/proton-run",
     "limen-proton-steam": "/usr/local/bin/limen-proton-steam",
+    "limen-game-diagnostics": "/usr/local/bin/limen-game-diagnostics",
+    "limen-launcher-lifecycle": "/usr/local/bin/limen-launcher-lifecycle",
     "tint2rc": "/etc/xdg/tint2/limen.tint2rc",
     "asound.conf": "/etc/asound.conf",
     "pipewire-limen.conf": "/etc/pipewire/pipewire.conf.d/90-limen.conf",
@@ -69,6 +71,11 @@ ASSETS = {
 # desktop/Steam closure that has previously caused a packaged app to look
 # healthy while failing only after the native Steam updater completed.
 REQUIRED_PATHS = (
+    "/usr/local/bin/launcher-process-watch.exe",
+    "/opt/limen/steam-compat/limen-launcher-lifecycle",
+    "/opt/limen/steam-compat/launcher-process-watch.exe",
+    "/opt/limen/steam-compat-diagnostics/limen-launcher-lifecycle",
+    "/opt/limen/steam-compat-diagnostics/launcher-process-watch.exe",
     "/usr/local/share/limen/steam-runtime-packages.json",
     "/opt/limen/steam-compat/steam-runtime-packages.json",
     "/opt/limen/steam-compat-diagnostics/steam-runtime-packages.json",

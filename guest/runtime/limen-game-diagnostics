@@ -635,6 +635,8 @@ class GameSessionRecord:
         self.game_pids = {}
         self.game_gone_at = None
         self.observed_route_lines = set()
+        self.launcher_lifecycle = None
+        self.game_exit_status = None
         name = str(program).replace('\\', '/').rsplit('/', 1)[-1][:256]
         if (env.get('LIMEN_STEAM_DRIVER_PROBE') == '1' or not name.lower().endswith('.exe')
                 or name.lower().startswith(('steam.', 'wineboot', 'iscriptevaluator', 'msiexec'))
@@ -742,6 +744,8 @@ class GameSessionRecord:
             self.refresh(env)
         except Exception as error:
             print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
+        if self.launcher_lifecycle is not None:
+            self.launcher_lifecycle.stop()
         if self.previous_route_log is None:
             env.pop('LIMEN_D3D_ROUTE_LOG', None)
         else:
@@ -750,7 +754,10 @@ class GameSessionRecord:
         if self.record.get('game_exited'):
             return
         self.record['duration_ms'] = max(0, int((self.clock() - self.started) * 1000))
-        self.record['status'] = status if isinstance(status, int) else -1
+        self.record['status'] = (self.game_exit_status if self.game_exit_status is not None else
+                                 status if isinstance(status, int) else -1)
+        if self.game_exit_status is not None:
+            self.record['game_exited'] = True
         self.record['process_routes'] = self.process_routes(env)
         # Exception evidence is optional. Never search arbitrary guest files.
         appid = self.record['steam_app_id']
@@ -799,10 +806,18 @@ class GameSessionRecord:
                 except Exception as error:
                     print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
         try:
+            lifecycle = runpy.run_path(str(Path(__file__).with_name('limen-launcher-lifecycle')))
+            self.launcher_lifecycle = lifecycle['LauncherLifecycle'](env)
+            self.launcher_lifecycle.start()
+        except Exception as error:
+            print(f'LIMEN_LAUNCHER_WATCH_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
+        try:
             self.monitor = threading.Thread(target=observe, name='limen-game-history', daemon=True)
             self.monitor.start()
         except (OSError, RuntimeError) as error:
             self.monitor = None
+            if self.launcher_lifecycle is not None:
+                self.launcher_lifecycle.stop()
             print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
 
     def stop_monitor(self):
@@ -818,7 +833,9 @@ class GameSessionRecord:
             'explorer.exe', 'services.exe', 'winedevice.exe', 'wineboot.exe',
             'steam.exe', 'steamwebhelper.exe', 'gameoverlayui.exe',
             'socialclubhelper.exe', 'rockstarservice.exe', 'rockstarerrorhandler.exe',
-            'crashreporter.exe', 'crashpad_handler.exe'))
+            'crashreporter.exe', 'crashpad_handler.exe', 'eadesktop.exe',
+            'eabackgroundservice.exe', 'eacefsubprocess.exe', 'ubisoftconnect.exe',
+            'upc.exe', 'uplaywebcore.exe', 'epicwebhelper.exe'))
 
     @staticmethod
     def process_alive(pid, sampled_ns, proc=Path('/proc')):
@@ -837,7 +854,8 @@ class GameSessionRecord:
 
         Device destruction isn't process exit. Conversely, Wine termination
         can skip vkDestroyDevice entirely. Only /proc death closes a stream.
-        No helper is killed and no command exit status is invented.
+        The launch-owned lifecycle broker retains the actual game exit code
+        and closes known publisher helpers after the game's exit.
         """
         if self.path is None or self.record.get('game_exited'):
             return
@@ -887,13 +905,21 @@ class GameSessionRecord:
             if running is not False:
                 alive.add(pid)
                 unknown |= running is None
+        lifecycle = (self.launcher_lifecycle.tick(self.clock(), self.game_pids, proc)
+                     if self.launcher_lifecycle is not None else {})
+        if lifecycle.get('launcher_helpers_closed'):
+            self.record['launcher_helpers_closed'] = lifecycle['launcher_helpers_closed']
+            changed = True
         if self.game_pids and not alive and not unknown:
+            self.game_exit_status = lifecycle.get('status')
             now = self.clock()
             if self.game_gone_at is None:
                 self.game_gone_at = now
             # Allow a short renderer-process handoff, never a heartbeat timeout.
-            if now - self.game_gone_at >= 3:
+            if now - self.game_gone_at >= 3 and not lifecycle.get('helpers_pending'):
                 self.record['game_exited'] = True
+                if lifecycle.get('status') is not None:
+                    self.record['status'] = lifecycle['status']
                 self.record['duration_ms'] = max(0, int((self.game_gone_at - self.started) * 1000))
                 changed = True
         else:

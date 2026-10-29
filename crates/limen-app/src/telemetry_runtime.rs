@@ -49,6 +49,16 @@ struct GuestSession {
     launch_failure: bool,
     #[serde(default)]
     process_routes: Vec<ProcessRoute>,
+    #[serde(default)]
+    launcher_helpers_closed: Vec<ClosedLauncherHelper>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClosedLauncherHelper {
+    program: String,
+    pid: u32,
+    action: String,
 }
 
 impl GuestSession {
@@ -68,6 +78,18 @@ impl GuestSession {
         ensure!(
             self.requested_route.len() <= 96 && self.process_role.len() <= 32,
             "oversized guest route"
+        );
+        ensure!(
+            self.launcher_helpers_closed.len() <= 128
+                && self.launcher_helpers_closed.iter().all(|helper| {
+                    helper.pid > 1
+                        && matches!(helper.action.as_str(), "close" | "kill")
+                        && !helper.program.is_empty()
+                        && helper.program.len() <= 120
+                        && !helper.program.contains(['/', '\\'])
+                        && !helper.program.chars().any(char::is_control)
+                }),
+            "invalid launcher helper cleanup"
         );
         Ok(())
     }
@@ -508,6 +530,13 @@ impl SessionTelemetry {
             }
         });
         active.record.duration_ms = event.duration_ms;
+        for helper in &event.launcher_helpers_closed {
+            // Diagnostic metadata only; the existing History layout is unchanged.
+            active.record.route.actual.insert(
+                format!("launcher-helper:{}:{}", helper.pid, helper.action),
+                helper.program.clone(),
+            );
+        }
         record_process_routes(&mut active.record, event.process_routes)?;
         active.record.windows_exception = event
             .windows_exception
@@ -527,7 +556,10 @@ impl SessionTelemetry {
                 event.duration_ms,
                 &event.status.map_or_else(
                     || "game process exited; exit status unavailable; launcher may still be running".into(),
-                    |status| format!("Wine command exit status={status}; exception evidence is separate"),
+                    |status| {
+                        let source = if event.game_exited { "game process" } else { "Wine command" };
+                        format!("{source} exit status={status}; exception evidence is separate")
+                    },
                 ),
             );
             self.store
@@ -989,8 +1021,52 @@ mod tests {
             windows_exception: exception.map(str::to_owned),
             launch_failure: false,
             process_routes: Vec::new(),
+            launcher_helpers_closed: Vec::new(),
         }
     }
+    #[test]
+    fn launcher_cleanup_keeps_game_exit_and_helper_names_in_final_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let mut runtime = SessionTelemetry::new(
+            store.clone(),
+            &dir.path().join("share"),
+            "test",
+            RouteSummary::default(),
+        )
+        .unwrap();
+        let id = "a".repeat(32);
+        let now = Instant::now();
+        let mut final_event = event(&id, Some(37), None);
+        final_event.game_exited = true;
+        final_event.launcher_helpers_closed = vec![ClosedLauncherHelper {
+            program: "SocialClubHelper.exe".into(),
+            pid: 43,
+            action: "kill".into(),
+        }];
+        runtime
+            .observe_guest(&id, final_event.clone(), now)
+            .unwrap();
+        let saved = store.sessions().unwrap().remove(0);
+        assert!(saved.finalized);
+        assert_eq!(
+            saved.route.actual["launcher-helper:43:kill"],
+            "SocialClubHelper.exe"
+        );
+        assert!(
+            saved.outcomes[0]
+                .evidence
+                .contains("game process exit status=37")
+        );
+        final_event.status = Some(1); // late helper status cannot replace the game
+        runtime
+            .observe_guest(&id, final_event.clone(), now)
+            .unwrap();
+        assert_eq!(store.sessions().unwrap().remove(0), saved);
+        final_event.launcher_helpers_closed[0].program = "../steam.exe".into();
+        assert!(final_event.validate(&id).is_err());
+    }
+
     #[test]
     fn compiler_policy_and_launcher_child_counts_reach_history() {
         let dir = tempfile::tempdir().unwrap();

@@ -410,8 +410,12 @@ def title_config(environment, replay_appid=None):
     config = json.loads(raw)
     if (not isinstance(config, dict) or type(config.get('schema_version')) is not int
             or config['schema_version'] != 1
-            or set(config) - {'schema_version', 'dxvk_config_file', 'vkd3d_config'}):
+            or set(config) - {'schema_version', 'dxvk_config_file', 'vkd3d_config', 'keep_launcher'}):
         raise ValueError(f'unsupported managed title config: {path}')
+    if 'keep_launcher' in config:
+        if type(config['keep_launcher']) is not bool:
+            raise ValueError(f'invalid keep_launcher in managed title config: {path}')
+        environment.setdefault('LIMEN_KEEP_LAUNCHER', '1' if config['keep_launcher'] else '0')
     diagnostics = runpy.run_path(str(Path(__file__).with_name('limen-game-diagnostics')))
     for key, variable in (('dxvk_config_file', 'DXVK_CONFIG_FILE'), ('vkd3d_config', 'VKD3D_CONFIG')):
         if key not in config:
@@ -463,7 +467,7 @@ def main():
         environment = title_config(original.copy(), replay_appid)
         # The shared shell graphics entry point consumes only these fixed names.
         # Values are quoted as data; the JSON file is never sourced as code.
-        for key in ('DXVK_CONFIG_FILE', 'VKD3D_CONFIG', 'LIMEN_GRAPHICS_ROUTE_NOTICES'):
+        for key in ('DXVK_CONFIG_FILE', 'VKD3D_CONFIG', 'LIMEN_KEEP_LAUNCHER', 'LIMEN_GRAPHICS_ROUTE_NOTICES'):
             if key in environment and environment[key] != original.get(key):
                 print('export ' + key + '=' + shlex.quote(environment[key]))
     elif sys.argv[1] in ('run', 'replay'):

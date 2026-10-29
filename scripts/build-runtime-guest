@@ -263,6 +263,7 @@ python3 "$project_dir/tools/steam_arm64_stage.py" \
     --lock "$project_dir/config/steam-client-linuxarm64.lock.toml" verify-manifest \
     --manifest "$project_dir/config/steam-client-linuxarm64.manifest.vdf"
 build_component "$project_dir/scripts/build-guest-control"
+build_component "$project_dir/scripts/build-launcher-process-watch"
 build_component "$project_dir/scripts/build-earlyoom"
 # The exact-device recorder/replayer is an explicit, private tool. Building it
 # does not enable capture or install a global Vulkan layer.
@@ -896,6 +897,8 @@ write_runtime_manifest() {
         /usr/local/bin/limen-proton-steam \
         /usr/local/bin/limen-exe-icon \
         /usr/local/bin/limen-game-diagnostics \
+        /usr/local/bin/limen-launcher-lifecycle \
+        /usr/local/bin/launcher-process-watch.exe \
         /usr/local/bin/limen-run-logged \
         /usr/local/bin/limen-steam-observer \
         /usr/local/bin/limen-steam-record \
@@ -923,6 +926,8 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/limen-pe-apis \
         /opt/limen/steam-compat/limen-proton-steam \
         /opt/limen/steam-compat/limen-game-diagnostics \
+        /opt/limen/steam-compat/limen-launcher-lifecycle \
+        /opt/limen/steam-compat/launcher-process-watch.exe \
         /opt/limen/steam-compat/libvulkan_virtio.so \
         /opt/limen/steam-compat/virtio_icd.json \
         /usr/local/bin/limen-desktop-session \
@@ -1075,6 +1080,9 @@ install -m 0755 "$project_dir/guest/runtime/proton-run" \
 install -m 0755 "$project_dir/guest/runtime/limen-proton-steam" "$stage/usr/local/bin/limen-proton-steam"
 install -m 0755 "$project_dir/guest/runtime/limen-exe-icon" "$stage/usr/local/bin/limen-exe-icon"
 install -m 0755 "$project_dir/guest/runtime/limen-game-diagnostics" "$stage/usr/local/bin/limen-game-diagnostics"
+install -m 0755 "$project_dir/guest/runtime/limen-launcher-lifecycle" "$stage/usr/local/bin/limen-launcher-lifecycle"
+install -m 0644 "$project_dir/build/runtime/launcher-watch/launcher-process-watch.exe" "$stage/usr/local/bin/launcher-process-watch.exe"
+install -m 0644 "$project_dir/build/runtime/launcher-watch/build.lock" "$stage/usr/local/bin/launcher-process-watch.build.lock"
 install -m 0755 "$project_dir/guest/runtime/limen-run-logged" "$stage/usr/local/bin/limen-run-logged"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-policy" "$stage/usr/local/bin/limen-steam-policy"
 install -d "$stage/usr/local/share/limen"
@@ -1103,6 +1111,9 @@ ln -s limen-deps-wine "$stage/usr/local/bin/limen-deps-wineserver"
 ln -s limen-deps-wine "$stage/opt/limen/steam-compat/limen-deps-wineserver"
 for helper in limen-steam-policy limen-title-routes limen-app-discovery proton-run graphics-profile-env limen-pe-apis limen-proton-steam limen-game-diagnostics limen-shader-cache limen-fossilize-replay; do
     install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/opt/limen/steam-compat/$helper"
+done
+for helper in limen-launcher-lifecycle launcher-process-watch.exe launcher-process-watch.build.lock; do
+    install -m 0644 "$stage/usr/local/bin/$helper" "$stage/opt/limen/steam-compat/$helper"
 done
 # Copy only the admitted private component, never its build tree or test DLLs.
 # Both helper entry points require a regular adjacent executable; the importer
@@ -1500,6 +1511,11 @@ fi
         "$project_dir/guest/runtime/limen-proton-steam" \
         "$project_dir/guest/runtime/limen-exe-icon" \
         "$project_dir/guest/runtime/limen-game-diagnostics" \
+        "$project_dir/guest/runtime/limen-launcher-lifecycle" \
+        "$project_dir/guest/runtime/launcher-process-watch.c" \
+        "$project_dir/scripts/build-launcher-process-watch" \
+        "$project_dir/build/runtime/launcher-watch/build.lock" \
+        "$project_dir/build/runtime/launcher-watch/launcher-process-watch.exe" \
         "$project_dir/guest/runtime/limen-run-logged" \
         "$project_dir/guest/runtime/limen-steam-policy" \
         "$project_dir/config/steam-runtime-packages.json" \

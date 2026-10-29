@@ -205,6 +205,26 @@ class SteamPolicyTests(unittest.TestCase):
                 self.assertEqual(result['DXVK_CONFIG_FILE'], explicit)
                 self.assertEqual(result['VKD3D_CONFIG'], '')
 
+    def test_keep_launcher_is_per_title_boolean_and_explicit_env_wins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / '.config/limen/titles/12210'
+            config.mkdir(parents=True)
+            path = config / 'graphics.json'
+            env = dict(HOME=str(root), STEAM_COMPAT_APP_ID='12210')
+            for value in (True, False):
+                path.write_text(json.dumps(dict(schema_version=1, keep_launcher=value)))
+                result = policy.title_config(env.copy())
+                self.assertEqual(result['LIMEN_KEEP_LAUNCHER'], '1' if value else '0')
+                self.assertNotIn('LIMEN_KEEP_LAUNCHER', policy.title_config(
+                    dict(env, STEAM_COMPAT_APP_ID='7')))
+                explicit = policy.title_config(dict(env, LIMEN_KEEP_LAUNCHER='0'))
+                self.assertEqual(explicit['LIMEN_KEEP_LAUNCHER'], '0')
+            for invalid in ('true', 1, None):
+                path.write_text(json.dumps(dict(schema_version=1, keep_launcher=invalid)))
+                with self.assertRaisesRegex(ValueError, 'keep_launcher'):
+                    policy.title_config(env.copy())
+
     def test_managed_title_configs_fail_clearly_and_never_treat_options_as_a_filename(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
