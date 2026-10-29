@@ -273,24 +273,8 @@ define_class!(
     // SAFETY: NSObjectProtocol has no additional safety requirements.
     unsafe impl NSObjectProtocol for AppDelegate {}
 
-    // SAFETY: All selectors below have AppKit's `IBAction` signature.
+    // SAFETY: These methods use NSApplicationDelegate's declared signatures.
     unsafe impl NSApplicationDelegate for AppDelegate {
-        #[unsafe(method(showCrashDetails:))]
-        fn show_crash_details(&self, _sender: &AnyObject) {
-            if let Some(sheet) = self.ivars().crash_sheet.borrow().as_ref() {
-                sheet.alert.setAccessoryView(Some(&sheet.details));
-                sheet.alert.layout();
-            }
-        }
-
-        #[unsafe(method(copyCrashDetails:))]
-        fn copy_crash_details(&self, _sender: &AnyObject) {
-            if let Some(sheet) = self.ivars().crash_sheet.borrow().as_ref() {
-                let board = objc2_app_kit::NSPasteboard::generalPasteboard();
-                board.clearContents();
-                unsafe { board.setString_forType(&NSString::from_str(&sheet.crash.log), objc2_app_kit::NSPasteboardTypeString); }
-            }
-        }
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn application_should_handle_reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
             self.show_main_window();
@@ -351,6 +335,23 @@ define_class!(
     }
 
     impl AppDelegate {
+        #[unsafe(method(showCrashDetails:))]
+        fn show_crash_details(&self, _sender: &AnyObject) {
+            if let Some(sheet) = self.ivars().crash_sheet.borrow().as_ref() {
+                sheet.alert.setAccessoryView(Some(&sheet.details));
+                sheet.alert.layout();
+            }
+        }
+
+        #[unsafe(method(copyCrashDetails:))]
+        fn copy_crash_details(&self, _sender: &AnyObject) {
+            if let Some(sheet) = self.ivars().crash_sheet.borrow().as_ref() {
+                let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+                board.clearContents();
+                unsafe { board.setString_forType(&NSString::from_str(&sheet.crash.log), objc2_app_kit::NSPasteboardTypeString); }
+            }
+        }
+
         #[unsafe(method(setupDetails:))]
         fn setup_details(&self, _sender: &AnyObject) {
             if let Some(home) = self.ivars().home_views.get() {
