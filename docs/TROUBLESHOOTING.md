@@ -1,5 +1,9 @@
 # Troubleshooting and known issues
 
+Known publisher helpers close automatically after the presenting game exits.
+Unknown processes or another launch in the same prefix prevent cleanup. A
+launcher-only launch is never closed automatically.
+
 Quit now waits up to 45 seconds for normal guest shutdown, then ends the VMM
 and leaves the disk marked for recovery. It also handles an app crash through
 an independent VMM watchdog. If the next start requires a disk check, use

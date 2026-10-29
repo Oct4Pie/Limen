@@ -1,5 +1,10 @@
 # Limen user guide
 
+After a game exits, Limen automatically closes known publisher helpers
+belonging to that launch. It waits ten seconds before asking them to close
+and another ten before ending survivors. Steam stays open; there is no new
+button or setting.
+
 Quit asks the desktop and Steam to close, then force-stops the VM if it still
 hasn't exited after 45 seconds. A forced stop leaves the disk requiring
 recovery before its next start. The Power/Stop action still lets you choose
