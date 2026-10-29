@@ -11,7 +11,7 @@ coefficient on every draw so dynamic changes do not specialize a pipeline.
 Word 27 is below vertex metadata at word 28 and descriptor counts at word 32.
 The builder includes this patch in converted-shader/cache identity.
 
-Run after dxil_spirv_nir_passes has moved outputs through temporaries. An
+Move outputs through temporaries before converting clip depth. An
 individual store may write Z without W (including across control flow), so
 its unused W source is not the final position W. Converting that store can
 propagate undefined values even with the default coefficient zero. Only the
@@ -21,7 +21,7 @@ Local MSC backend repair; upstream MSL already performs this conversion.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m
-@@ -1418,6 +1418,63 @@
+@@ -1418,6 +1418,71 @@
  }
  
  
@@ -65,8 +65,16 @@ Local MSC backend repair; upstream MSL already performs this conversion.
 +static void
 +msc_lower_depth_clip_control(nir_shader *nir)
 +{
-+   if (nir->info.stage != MESA_SHADER_VERTEX ||
-+       !nir_shader_intrinsics_pass(nir, msc_lower_depth_clip,
++   if (nir->info.stage != MESA_SHADER_VERTEX)
++      return;
++   /* Assemble partial/conditional position writes before reading Z and W.
++    * Keep runtime UBO insertion before DXIL's resource-layout passes. */
++   NIR_PASS(_, nir, nir_lower_io_vars_to_temporaries,
++            nir_shader_get_entrypoint(nir), nir_var_shader_out);
++   NIR_PASS(_, nir, nir_lower_global_vars_to_local);
++   NIR_PASS(_, nir, nir_split_var_copies);
++   NIR_PASS(_, nir, nir_lower_var_copies);
++   if (!nir_shader_intrinsics_pass(nir, msc_lower_depth_clip,
 +                                   nir_metadata_control_flow, NULL))
 +      return;
 +   nir_foreach_variable_with_modes(var, nir, nir_var_mem_ubo) {
@@ -85,12 +93,13 @@ Local MSC backend repair; upstream MSL already performs this conversion.
  static bool
  msc_lower_num_workgroups(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  {
-@@ -1984,2 +2041,5 @@
-    dxil_spirv_nir_passes(nir, &conf, &metadata);
-+   /* Output temporaries now assemble partial/conditional position writes.
-+    * Before this pass a Z store's unused W source need not be defined. */
+@@ -1940,5 +2005,6 @@
+    if (!msc_lower_buffer_pointer_shapes(nir, reason)) goto done;
+    msc_lower_vertex_inputs(nir);
 +   msc_lower_depth_clip_control(nir);
-    if (info->stage == MESA_SHADER_FRAGMENT &&
+    msc_lower_buffer_addresses(nir);
+    if (info->stage == MESA_SHADER_COMPUTE)
+       NIR_PASS(_, nir, nir_lower_system_values);
 @@ -2765,6 +2823,9 @@
     };
     uint32_t runtime[64] = {0};
