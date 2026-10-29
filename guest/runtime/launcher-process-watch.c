@@ -81,7 +81,9 @@ int main(void)
             for (i = 0; i < count; ++i)
                 if (watched[i].wine_pid == p.th32ProcessID && !watched[i].exited) break;
             if (i != count || count == 512) continue;
-            HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION |
+            /* ProcessWineUnixPid walks threads via NtGetNextThread, which
+             * requires PROCESS_QUERY_INFORMATION in Wine's server. */
+            HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION |
                                    PROCESS_TERMINATE, FALSE, p.th32ProcessID);
             int unix_pid = 0;
             if (!h) continue;
