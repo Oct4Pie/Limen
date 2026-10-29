@@ -1780,7 +1780,10 @@ impl VmController {
                 })?;
                 visible_change = true;
             }
-            if line.line == "LIMEN_LINUX_SHELL_READY"
+            // The serial console can leave its SGR reset immediately before
+            // the marker. Keep the retained log raw and still require the
+            // complete marker, rather than inferring readiness from windows.
+            if line.line.trim_start_matches("\u{1b}[0m") == "LIMEN_LINUX_SHELL_READY"
                 && matches!(self.lifecycle.state(), VmLifecycleState::Booting)
             {
                 self.lifecycle.apply(VmLifecycleEvent::DesktopReady)?;
@@ -3270,6 +3273,37 @@ while True:
         let observation = poll_until_exit(&mut controller);
         assert!(matches!(observation, VmProcessObservation::Exited(status) if status.success()));
         assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+    }
+
+    #[test]
+    fn desktop_ready_accepts_serial_reset_but_not_embedded_marker() {
+        for marker in [
+            "LIMEN_LINUX_SHELL_READY",
+            "\u{1b}[0mLIMEN_LINUX_SHELL_READY",
+        ] {
+            let mut controller = booting_controller();
+            controller
+                .apply_log_lines(vec![VmLogLine {
+                    stream: VmLogStream::StandardOutput,
+                    line: marker.into(),
+                }])
+                .unwrap();
+            assert_eq!(controller.lifecycle(), &VmLifecycleState::DesktopReady);
+            assert_eq!(controller.logs().back().unwrap().line, marker);
+        }
+        for line in [
+            "noise LIMEN_LINUX_SHELL_READY",
+            "\u{1b}[0mLIMEN_LINUX_SHELL_READY:failed",
+        ] {
+            let mut controller = booting_controller();
+            controller
+                .apply_log_lines(vec![VmLogLine {
+                    stream: VmLogStream::StandardOutput,
+                    line: line.into(),
+                }])
+                .unwrap();
+            assert_ne!(controller.lifecycle(), &VmLifecycleState::DesktopReady);
+        }
     }
 
     #[test]

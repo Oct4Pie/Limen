@@ -102,6 +102,10 @@ window; if it doesn't close, Limen offers **Force Quit**), **Mouse Capture**,
 **Controls** (opens **Sound & Brightness**, which changes Limen's volume and
 brightness, not your Mac's), **Full Screen** and **Power**.
 
+The desktop-ready status also recognizes the guest's readiness message when
+the serial console prefixes a colour reset. You don't need to restart a
+working session to clear the connection error.
+
 ## Playing games with Steam
 
 1. Click **Steam** in the dock and sign in. Updated runtime builds download
