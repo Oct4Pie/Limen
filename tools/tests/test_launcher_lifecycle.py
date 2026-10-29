@@ -64,6 +64,16 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(policy.step(11, set(), [HELPER, steam]), [('close', HELPER)])
         self.assertEqual(policy.step(21, set(), [HELPER, steam]), [('kill', HELPER)])
 
+    def test_gta_bootstrap_can_close_only_after_presenting_game_exits(self):
+        policy = D['CleanupPolicy']()
+        bootstrap = row(51, r'S:\steamapps\common\Grand Theft Auto IV\GTAIV\PlayGTAIV.exe')
+        keyboard = row(52, r'C:\windows\system32\tabtip.exe')
+        self.assertEqual(policy.step(0, set(), [bootstrap, HELPER, keyboard]), [])
+        policy.step(1, {(42, 1)}, [GAME, bootstrap, HELPER, keyboard])
+        policy.step(2, set(), [bootstrap, HELPER, keyboard])
+        self.assertEqual(policy.step(12, set(), [bootstrap, HELPER, keyboard]),
+                         [('close', bootstrap), ('close', HELPER)])
+
     def test_unknown_identity_opt_out_and_restarted_game_prevent_cleanup(self):
         for enabled, uncertain, survivors in ((False, False, [HELPER]),
                 (True, True, [HELPER]), (True, False, [HELPER, dict(GAME, start=2)])):
@@ -86,6 +96,8 @@ class PolicyTests(unittest.TestCase):
         helper = D['publisher_helper']
         self.assertTrue(helper(HELPER['image']))
         self.assertTrue(helper(LAUNCHER['image']))
+        self.assertTrue(helper(r'S:\steamapps\common\Grand Theft Auto IV\GTAIV\PlayGTAIV.exe'))
+        self.assertFalse(helper(r'C:\OtherGame\PlayGTAIV.exe'))
         self.assertTrue(helper(r'C:\Program Files\Ubisoft\Ubisoft Game Launcher\upc.exe'))
         self.assertTrue(helper(r'C:\Games\BioShock Infinite\2KLauncher\LauncherPatcher.exe'))
         self.assertTrue(helper(r'C:\Program Files\Electronic Arts\EA Desktop\EA Desktop\EADesktop.exe'))

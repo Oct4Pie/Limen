@@ -858,7 +858,12 @@ class GameSessionRecord:
         The launch-owned lifecycle broker retains the actual game exit code
         and closes known publisher helpers after the game's exit.
         """
-        if self.path is None or self.record.get('game_exited'):
+        if self.path is None:
+            return
+        if self.record.get('game_exited'):
+            # A full diagnostic share can reject the first final handoff.
+            # Retry it before retiring the observer and its retained handles.
+            self.write()
             return
         routes = self.process_routes(env)
         changed = routes != self.record.get('process_routes', [])

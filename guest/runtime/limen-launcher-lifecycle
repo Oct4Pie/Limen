@@ -21,6 +21,7 @@ def publisher_helper(image):
     # Other publishers require the installation directory as well as the name;
     # a game's generic Launcher.exe must never be enough on its own.
     return (
+        (image.endswith('/grand theft auto iv/gtaiv/playgtaiv.exe')) or
         ('/rockstar games/' in image and name in {
             'launcher.exe', 'launcherpatcher.exe', 'rockstarservice.exe',
             'rockstarerrorhandler.exe', 'socialclubhelper.exe'}) or
@@ -35,7 +36,7 @@ def publisher_helper(image):
 
 INFRASTRUCTURE = frozenset({
     'services.exe', 'winedevice.exe', 'wineboot.exe', 'explorer.exe', 'rpcss.exe',
-    'plugplay.exe', 'svchost.exe', 'conhost.exe', 'launcher-process-watch.exe',
+    'plugplay.exe', 'svchost.exe', 'conhost.exe', 'tabtip.exe', 'launcher-process-watch.exe',
     # Proton's system-marked steam.exe waits for the publisher's children.
     # Never target it or wait for it before closing those children.
     'steam.exe', 'steamwebhelper.exe', 'gameoverlayui.exe',
