@@ -1,5 +1,8 @@
 # Troubleshooting and known issues
 
+If Preparing graphics remains over a rendered menu, use **Hide**. This was observed
+in Detroit; hiding the overlay doesn't stop the game.
+
 When a game quits unexpectedly, try **Play Again** or use **Show Details →
 Copy** to keep the crash text. Normal quits don't show the sheet. If failures
 repeat, choose a different graphics option in that game's **Settings…** in
@@ -9,9 +12,9 @@ make room; a full log share must not prevent your next launch.
 Drag Racing's bundled Java can crash or stall during loading under FEX. Its
 title-only workaround keeps the C2 JIT and avoids C1 with
 `-XX:-TieredCompilation`. Explicit Java launch options take precedence. To
-test the original tiered JVM after this is packaged, use `JAVA_TOOL_OPTIONS=''
-%command%` in this game's Steam launch options. Changing FEX's SMC or ordering
-options hasn't supplied a usable fix. Menu checks don't qualify gameplay.
+test the original tiered JVM, use `JAVA_TOOL_OPTIONS='' %command%` in this
+game's Steam launch options. Changing FEX's SMC or ordering options hasn't
+supplied a usable fix. Menu checks don't qualify gameplay.
 
 Known publisher helpers close automatically after the presenting game exits.
 Unknown processes or another launch in the same prefix prevent cleanup. A

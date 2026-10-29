@@ -1,5 +1,6 @@
 # Limen user guide
 
+
 A game crash opens a sheet in Limen with **Play Again**, **Show Details** and
 **OK**. Details shows its log and a **Copy** button. A normal quit doesn't
 open it. TF2's Library detail explains its online-play limitation while
