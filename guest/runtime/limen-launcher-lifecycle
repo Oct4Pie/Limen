@@ -223,7 +223,12 @@ class LauncherLifecycle:
         status = next((value for value in statuses if value), statuses[-1] if statuses else None)
         # History records completed closures, not requests sent to a live helper.
         # Keep only the final method for a helper that needed forced termination.
-        completed = [item for identity, item in self.action_targets.items() if identity in self.statuses]
+        live = {(r['pid'], r['start']) for r in rows}
+        # Wine can retire system-marked observers when its last client exits,
+        # before the broker flushes every helper receipt. A complete /proc
+        # table also proves the exact targeted incarnation has disappeared.
+        completed = [item for identity, item in self.action_targets.items()
+                     if identity in self.statuses or not uncertain and identity not in live]
         waiting_receipt = bool(self.action_targets) and len(completed) < len(self.action_targets) and not helpers
         if waiting_receipt and self.receipt_deadline is None:
             self.receipt_deadline = now + 2

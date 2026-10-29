@@ -146,9 +146,15 @@ class PolicyTests(unittest.TestCase):
         life.action_targets[(43, 1)] = item
         with patch.dict(life.tick.__globals__, process_table=lambda *args: ([HELPER], False)):
             self.assertEqual(life.tick(1, {})['launcher_helpers_closed'], [])
-        life.statuses[(43, 1)] = 1
+        with patch.dict(life.tick.__globals__, process_table=lambda *args: ([], True)):
+            self.assertEqual(life.tick(2, {})['launcher_helpers_closed'], [])
+        # Wine may retire the broker before it flushes its last helper event.
+        # A complete table still confirms this exact incarnation is gone.
         with patch.dict(life.tick.__globals__, process_table=lambda *args: ([], False)):
             self.assertEqual(life.tick(2, {})['launcher_helpers_closed'], [item])
+        # PID reuse cannot turn the replacement process into a closure target.
+        with patch.dict(life.tick.__globals__, process_table=lambda *args: ([dict(HELPER, start=2)], False)):
+            self.assertEqual(life.tick(3, {})['launcher_helpers_closed'], [item])
 
     def test_finish_preserves_real_game_status_when_killed_helper_returns_failure(self):
         with tempfile.TemporaryDirectory() as directory:
