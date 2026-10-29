@@ -796,60 +796,73 @@ def reconcile_device_captures(appid, env):
         # The limit applies to new reservations, not to draining old data.
         launches = capture_launches(base)
         for launch in launches:
-            private_capture_directory(launch)
-            context = strict_recording_json(launch / 'launch.json')
-            if (set(context) != {'schema_version', 'session', 'app_id', 'lane', 'application',
-                                 'max_devices', 'max_database_bytes'}
-                    or type(context.get('schema_version')) is not int or context['schema_version'] != 1
-                    or not re.fullmatch(r'capture-[0-9a-f]{32}', context.get('session', ''))
-                    or not (context['session'] == launch.name
-                            or (launch.name.startswith('held-')
-                                and launch.name.endswith('-' + context['session'])))
-                    or not valid_recording_id(context.get('app_id'))
-                    or context.get('lane') not in ('kosmickrisp', 'moltenvk', 'lavapipe')
-                    or not isinstance(context.get('application'), str)
-                    or not re.fullmatch(r'[ -~]{1,255}', context['application'])
-                    or not context['application'].strip()
-                    or type(context.get('max_devices')) is not int or context['max_devices'] != 8
-                    or type(context.get('max_database_bytes')) is not int
-                    or context['max_database_bytes'] != 512 * 1024**2):
-                raise ValueError('invalid pending capture launch context')
-            if context['app_id'] != appid or context['lane'] != namespace.name:
+            try:
+                imported.extend(reconcile_capture_launch(launch, appid, namespace, env))
+            except (OSError, ValueError, TypeError, subprocess.CalledProcessError) as error:
+                if not launch.name.startswith('held-'):
+                    raise
+                print(f'LIMEN_SHADER_CAPTURE:held-deferred:path={launch}:reason={error}',
+                      file=sys.stderr, flush=True)
+    return imported
+
+
+def reconcile_capture_launch(launch, appid, namespace, env):
+    """Collect one launch under capture_lock; held failures keep their originals."""
+    imported = []
+    private_capture_directory(launch)
+    context = strict_recording_json(launch / 'launch.json')
+    if (set(context) != {'schema_version', 'session', 'app_id', 'lane', 'application',
+                         'max_devices', 'max_database_bytes'}
+            or type(context.get('schema_version')) is not int or context['schema_version'] != 1
+            or not re.fullmatch(r'capture-[0-9a-f]{32}', context.get('session', ''))
+            or not (context['session'] == launch.name
+                    or (launch.name.startswith('held-')
+                        and launch.name.endswith('-' + context['session'])))
+            or not valid_recording_id(context.get('app_id'))
+            or context.get('lane') not in ('kosmickrisp', 'moltenvk', 'lavapipe')
+            or not isinstance(context.get('application'), str)
+            or not re.fullmatch(r'[ -~]{1,255}', context['application'])
+            or not context['application'].strip()
+            or type(context.get('max_devices')) is not int or context['max_devices'] != 8
+            or type(context.get('max_database_bytes')) is not int
+            or context['max_database_bytes'] != 512 * 1024**2):
+        raise ValueError('invalid pending capture launch context')
+    if context['app_id'] != appid or context['lane'] != namespace.name:
+        return []
+    devices = private_capture_directory(launch / 'devices')
+    control = devices / 'launch.control'
+    info = regular_file(control)
+    if (info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1
+            or info.st_size != len(capture_control(context))
+            or control.read_text() != capture_control(context)):
+        raise ValueError('pending capture launch control differs from context')
+    candidates = sorted(devices.glob('device-*'))
+    if len(candidates) > 8:
+        raise ValueError('pending capture exceeds its device limit')
+    successful, errors = [], []
+    exited = capture_writers_exited(launch, context)
+    for source in candidates:
+        if not (source / 'complete.json').exists():
+            if not exited:
                 continue
-            devices = private_capture_directory(launch / 'devices')
-            control = devices / 'launch.control'
-            info = regular_file(control)
-            if (info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1
-                    or info.st_size != len(capture_control(context))
-                    or control.read_text() != capture_control(context)):
-                raise ValueError('pending capture launch control differs from context')
-            candidates = sorted(devices.glob('device-*'))
-            if len(candidates) > 8:
-                raise ValueError('pending capture exceeds its device limit')
-            successful, errors = [], []
-            exited = capture_writers_exited(launch, context)
-            for source in candidates:
-                if not (source / 'complete.json').exists():
-                    if not exited:
-                        continue
-                    try:
-                        seal_exited_device(source, context, env)
-                    except (OSError, ValueError) as error:
-                        print(f'LIMEN_SHADER_CAPTURE:unsealed:device={source.name}:reason={error}',
-                              file=sys.stderr, flush=True)
-                        continue
-                try:
-                    imported.append(import_pending_device(source, devices, context, namespace, appid, env))
-                    successful.append(source)
-                except Exception as error:
-                    errors.append(error)
-            if not launch.name.startswith('held-'):
-                retire_imported_capture(launch, context, candidates, successful)
-            if errors:
-                # Keep the originals of held data. One rejected device must
-                # not prevent another title from reserving a recording slot.
-                print(f'LIMEN_SHADER_CAPTURE:import-rejected:session={context["session"]}:'
-                      f'reason={errors[0]}', file=sys.stderr, flush=True)
+            try:
+                seal_exited_device(source, context, env)
+            except (OSError, ValueError) as error:
+                print(f'LIMEN_SHADER_CAPTURE:unsealed:device={source.name}:reason={error}',
+                      file=sys.stderr, flush=True)
+                continue
+        try:
+            imported.append(import_pending_device(source, devices, context, namespace, appid, env))
+            successful.append(source)
+        except Exception as error:
+            errors.append(error)
+    if not launch.name.startswith('held-'):
+        retire_imported_capture(launch, context, candidates, successful)
+    if errors:
+        # Keep the originals of held data. One rejected device must
+        # not prevent another title from reserving a recording slot.
+        print(f'LIMEN_SHADER_CAPTURE:import-rejected:session={context["session"]}:'
+              f'reason={errors[0]}', file=sys.stderr, flush=True)
     return imported
 
 
@@ -857,7 +870,20 @@ def reconcile_capture_queue(env):
     """Free completed slots even when the next launch is a different title."""
     base = capture_root(env)
     with capture_lock(base):
-        contexts = [strict_recording_json(path / 'launch.json') for path in capture_launches(base)]
+        contexts = []
+        for path in capture_launches(base):
+            try:
+                context = strict_recording_json(path / 'launch.json')
+                if path.name.startswith('held-') and (
+                        not valid_recording_id(context.get('app_id'))
+                        or context.get('lane') not in ('kosmickrisp', 'moltenvk', 'lavapipe')):
+                    raise ValueError('invalid held capture title/lane')
+                contexts.append(context)
+            except (OSError, ValueError) as error:
+                if not path.name.startswith('held-'):
+                    raise
+                print(f'LIMEN_SHADER_CAPTURE:held-deferred:path={path}:reason={error}',
+                      file=sys.stderr, flush=True)
     seen = set()
     for context in contexts:
         appid, lane = context.get('app_id'), context.get('lane')
