@@ -438,8 +438,12 @@ fn log_line_byte_limit(pending: &[u8]) -> usize {
     }
 }
 
+pub(crate) fn is_desktop_ready_line(line: &str) -> bool {
+    line.trim_start_matches("\u{1b}[0m") == "LIMEN_LINUX_SHELL_READY"
+}
+
 fn is_control_log_line(line: &str) -> bool {
-    line == "LIMEN_LINUX_SHELL_READY"
+    is_desktop_ready_line(line)
         || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
         || line.starts_with(limen_core::DISK_SPACE_PREFIX)
         || line.starts_with("LIMEN_LINUX_SHELL_FAILED:")
@@ -606,14 +610,14 @@ mod tests {
         for index in 0..2_000 {
             writeln!(source, "noise-{index}").unwrap();
         }
-        source.push_str("LIMEN_LINUX_SHELL_READY\n");
+        source.push_str("\u{1b}[0mLIMEN_LINUX_SHELL_READY\n");
         let ingress = VmOutputIngress::new(Cursor::new(source), Cursor::new(Vec::<u8>::new()));
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut seen_control = false;
         let mut seen_drop = false;
         while Instant::now() < deadline && !seen_control {
             for line in ingress.drain_bounded() {
-                seen_control |= line.line == "LIMEN_LINUX_SHELL_READY";
+                seen_control |= line.line == "\u{1b}[0mLIMEN_LINUX_SHELL_READY";
                 seen_drop |= line.line.starts_with("[dropped ");
             }
             thread::sleep(Duration::from_millis(2));

@@ -1783,7 +1783,7 @@ impl VmController {
             // The serial console can leave its SGR reset immediately before
             // the marker. Keep the retained log raw and still require the
             // complete marker, rather than inferring readiness from windows.
-            if line.line.trim_start_matches("\u{1b}[0m") == "LIMEN_LINUX_SHELL_READY"
+            if crate::vm_output::is_desktop_ready_line(&line.line)
                 && matches!(self.lifecycle.state(), VmLifecycleState::Booting)
             {
                 self.lifecycle.apply(VmLifecycleEvent::DesktopReady)?;
