@@ -582,14 +582,9 @@ def begin_device_capture(env, program=''):
         env['LIMEN_FOSSILIZE_CAPTURE_INSTALL_ROOT'] = install
     print(f'LIMEN_SHADER_CAPTURE:configured:appid={appid}:lane={lane}:application={application}:'
           f'session={session}:max-devices=8:coverage=unverified', file=sys.stderr, flush=True)
-    if owner is not None:
-        # This helper outlives the wrapper, without inheriting the capture tag.
-        # Wine's exit_group need not run vkDestroyDevice or an atexit callback.
-        child = dict(env)
-        clear_device_capture(child)
-        subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()),
-                          'collect', str(launch)], env=child, stdin=subprocess.DEVNULL,
-                         close_fds=True, start_new_session=True)
+    # The desktop collector runs outside Steam's user namespace. A child here
+    # cannot inspect desktop peers and would keep pressure-vessel alive while
+    # waiting for those unreadable peers to disappear.
     return dict(context, path=str(launch))
 
 
@@ -784,7 +779,7 @@ def import_pending_device(source, devices, context, namespace, appid, env):
         retained_name=context['session'] + '-' + source.name, capture_context=context)
 
 
-def reconcile_device_captures(appid, env):
+def reconcile_device_captures(appid, env, *, include_held=True):
     """Import only closed, launch-bound devices; never wait for game children."""
     namespace = recording_namespace(env, appid)
     base = capture_root(env)
@@ -794,7 +789,7 @@ def reconcile_device_captures(appid, env):
     with capture_lock(base):
         # Older full queues and explicitly held launches must be collectable.
         # The limit applies to new reservations, not to draining old data.
-        launches = capture_launches(base)
+        launches = capture_launches(base, include_held=include_held)
         for launch in launches:
             try:
                 imported.extend(reconcile_capture_launch(launch, appid, namespace, env))
@@ -866,19 +861,20 @@ def reconcile_capture_launch(launch, appid, namespace, env):
     return imported
 
 
-def reconcile_capture_queue(env):
+def reconcile_capture_queue(env, *, include_held=True, exited_only=False):
     """Free completed slots even when the next launch is a different title."""
     base = capture_root(env)
     with capture_lock(base):
         contexts = []
-        for path in capture_launches(base):
+        for path in capture_launches(base, include_held=include_held):
             try:
                 context = strict_recording_json(path / 'launch.json')
                 if path.name.startswith('held-') and (
                         not valid_recording_id(context.get('app_id'))
                         or context.get('lane') not in ('kosmickrisp', 'moltenvk', 'lavapipe')):
                     raise ValueError('invalid held capture title/lane')
-                contexts.append(context)
+                if not exited_only or capture_writers_exited(path, context):
+                    contexts.append(context)
             except (OSError, ValueError) as error:
                 if not path.name.startswith('held-'):
                     raise
@@ -896,13 +892,17 @@ def reconcile_capture_queue(env):
         scoped = dict(env, VN_LIMEN_HOST_LANE=lane)
         scoped.pop('LIMEN_SHADER_CACHE_ROOT', None)
         scoped.pop('VK_DRIVER_FILES', None)  # CPU profile inspection only.
-        reconcile_device_captures(appid, scoped)
+        if include_held:
+            reconcile_device_captures(appid, scoped)
+        else:
+            reconcile_device_captures(appid, scoped, include_held=False)
 
 
-def capture_launches(base):
+def capture_launches(base, *, include_held=True):
     """Only recognizable held launch archives are migration inputs."""
-    return sorted(base.glob('capture-*')) + [path for path in sorted(base.glob('held-*'))
-        if re.fullmatch(r'held-.+-capture-[0-9a-f]{32}', path.name)]
+    held = [path for path in sorted(base.glob('held-*'))
+            if re.fullmatch(r'held-.+-capture-[0-9a-f]{32}', path.name)] if include_held else []
+    return sorted(base.glob('capture-*')) + held
 
 
 def collect_after_exit(launch, env):
@@ -918,7 +918,7 @@ def collect_after_exit(launch, env):
         time.sleep(2)
 
 
-def recover_capture_stores(env):
+def recover_capture_stores(env, *, include_held=True, exited_only=False):
     """Between sessions, drain the default store and each product cache arm.
 
     Held sources remain in place, including rejected recordings. Recovery only
@@ -936,10 +936,22 @@ def recover_capture_stores(env):
         scoped.pop('VK_DRIVER_FILES', None)
         if capture_root(scoped).exists():
             try:
-                reconcile_capture_queue(scoped)
+                reconcile_capture_queue(scoped, include_held=include_held, exited_only=exited_only)
             except (ValueError, OSError, subprocess.CalledProcessError) as error:
                 print(f'LIMEN_SHADER_CAPTURE:recovery-deferred:path={path}:reason={error}',
                       file=sys.stderr, flush=True)
+
+
+def serve_capture_stores(env):
+    """Desktop-owned collection, outside pressure-vessel and its subreaper.
+
+    Migrate held archives once. Poll only exited ordinary launches afterward;
+    an active game does not repeatedly hash/import its already closed devices.
+    """
+    recover_capture_stores(env)
+    while True:
+        time.sleep(2)
+        recover_capture_stores(env, include_held=False, exited_only=True)
 
 
 def import_device_recording(appid, lane, source, env, *, retained_name=None, capture_context=None):
@@ -1441,6 +1453,8 @@ if __name__ == '__main__':
             collect_after_exit(sys.argv[2], dict(os.environ))
         elif sys.argv[1] == 'recover' and len(sys.argv) == 2:
             recover_capture_stores(dict(os.environ))
+        elif sys.argv[1] == 'serve' and len(sys.argv) == 2:
+            serve_capture_stores(dict(os.environ))
         elif sys.argv[1] == 'import' and len(sys.argv) == 5:
             print(import_recording(sys.argv[2], sys.argv[3], sys.argv[4], dict(os.environ)))
         elif sys.argv[1] == 'import-device' and len(sys.argv) == 5:
