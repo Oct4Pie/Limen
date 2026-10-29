@@ -134,8 +134,12 @@ class LauncherLifecycle:
         self.handles = {}  # Linux (pid, start) -> retained Wine process ID
         self.statuses = {}
         self.actions = []
+        self.attempted = False
 
     def start(self):
+        if self.attempted:
+            return
+        self.attempted = True
         binary = Path(__file__).with_name('launcher-process-watch.exe')
         if not binary.is_file():
             return

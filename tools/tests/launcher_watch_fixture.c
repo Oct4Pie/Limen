@@ -1,6 +1,7 @@
 /* Native Wine broker control: window close, ignored close, exact exit status. */
 #include <windows.h>
 #include <string.h>
+#include <stdio.h>
 static int ignore_close;
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -19,6 +20,8 @@ int main(int argc, char **argv)
                              0, 0, 320, 200, NULL, NULL, NULL, NULL);
     if (!hwnd) return 2;
     ShowWindow(hwnd, SW_SHOW);
+    puts("ready");
+    fflush(stdout);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);

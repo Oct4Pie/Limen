@@ -130,6 +130,37 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(saved['status'], 37)
             self.assertEqual(saved['launcher_helpers_closed'][0]['action'], 'kill')
 
+    def test_broker_cannot_bootstrap_wine_before_real_game_presents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = G['GameSessionRecord']({}, 'PlayGTAIV.exe', root)
+            class Broker:
+                attempted = False
+                starts = 0
+                def start(self):
+                    self.attempted = True
+                    self.starts += 1
+                def tick(self, *args): return {}
+            broker = game.launcher_lifecycle = Broker()
+            proc = root/'proc'
+            proc.mkdir()
+            game.refresh({}, proc)
+            self.assertEqual(broker.starts, 0)
+            def snapshot(pid, image):
+                p = proc/str(pid)
+                p.mkdir()
+                (p/'stat').write_text(f'{pid} (name) S ' + '0 '*18 + '1')
+                game.path.with_name(f'{game.path.stem}.{pid}.0.present.json').write_text(json.dumps(dict(
+                    session_id=game.path.stem, pid=pid, device=0, app_name=image,
+                    present_calls=1, completed=False, sequence=1, sample_monotonic_ns=100_000_000_000)))
+            snapshot(43, 'SocialClubHelper.exe')
+            game.refresh({}, proc)
+            self.assertEqual(broker.starts, 0)
+            snapshot(42, 'GTAIV.exe')
+            game.refresh({}, proc)
+            game.refresh({}, proc)
+            self.assertEqual(broker.starts, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -808,7 +808,6 @@ class GameSessionRecord:
         try:
             lifecycle = runpy.run_path(str(Path(__file__).with_name('limen-launcher-lifecycle')))
             self.launcher_lifecycle = lifecycle['LauncherLifecycle'](env)
-            self.launcher_lifecycle.start()
         except Exception as error:
             print(f'LIMEN_LAUNCHER_WATCH_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
         try:
@@ -905,6 +904,12 @@ class GameSessionRecord:
             if running is not False:
                 alive.add(pid)
                 unknown |= running is None
+        if (alive and self.launcher_lifecycle is not None
+                and not self.launcher_lifecycle.attempted):
+            # Never let the observer become Wine's first client: that would
+            # bootstrap services with its deliberately stripped graphics env.
+            # Open the broker only after the real game has presented alive.
+            self.launcher_lifecycle.start()
         lifecycle = (self.launcher_lifecycle.tick(self.clock(), self.game_pids, proc)
                      if self.launcher_lifecycle is not None else {})
         if lifecycle.get('launcher_helpers_closed'):
