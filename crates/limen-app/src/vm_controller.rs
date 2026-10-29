@@ -57,6 +57,7 @@ pub struct VmController {
     window_report_at: Option<Instant>,
     window_close: Option<(String, Instant)>,
     window_notice: Option<String>,
+    window_service_error: Option<String>,
     revision: u64,
     library_revision: u64,
     steam_launch_sequence: u64,
@@ -105,7 +106,9 @@ impl VmController {
 
     #[must_use]
     pub fn window_notice(&self) -> Option<&str> {
-        self.window_notice.as_deref()
+        self.window_service_error
+            .as_deref()
+            .or(self.window_notice.as_deref())
     }
 
     #[must_use]
@@ -1220,6 +1223,7 @@ impl VmController {
         self.window_report_at = None;
         self.window_close = None;
         self.window_notice = None;
+        self.window_service_error = None;
         self.capabilities = None;
         self.steam_library = None;
         self.last_steam_launch = None;
@@ -1715,9 +1719,7 @@ impl VmController {
         }) {
             self.library_revision = self.library_revision.wrapping_add(1);
         }
-        if report.error {
-            self.window_notice = Some(report.message.clone());
-        }
+        self.window_service_error = report.error.then(|| report.message.clone());
         if let Some(result) = &report.steam_launch_result
             && result.error
         {
@@ -2151,6 +2153,48 @@ mod tests {
         controller.window_report_at = Some(std::time::Instant::now());
         controller.stop_requested_at = Some(std::time::Instant::now());
         assert!(controller.validate_app_request(&request).is_err());
+    }
+
+    #[test]
+    fn window_service_error_clears_on_recovery_without_losing_action_notice() {
+        use limen_protocol::WindowReport;
+        let mut controller = super::VmController::new();
+        let line = |report: WindowReport| crate::vm_output::VmLogLine {
+            stream: crate::vm_output::VmLogStream::StandardError,
+            line: format!(
+                "LIMEN_WINDOW_REPORT:{}",
+                serde_json::to_string(&report).unwrap()
+            ),
+        };
+        let unavailable =
+            "Guest window control unavailable: No such file or directory (os error 2)";
+        controller
+            .apply_log_lines(vec![line(WindowReport {
+                error: true,
+                message: unavailable.into(),
+                ..Default::default()
+            })])
+            .unwrap();
+        assert_eq!(controller.window_notice(), Some(unavailable));
+        controller
+            .apply_log_lines(vec![line(WindowReport::default())])
+            .unwrap();
+        assert_eq!(controller.window_notice(), None);
+        assert!(controller.guest_windows().is_some());
+
+        controller.window_notice = Some("Window closed.".into());
+        controller
+            .apply_log_lines(vec![line(WindowReport {
+                error: true,
+                message: unavailable.into(),
+                ..Default::default()
+            })])
+            .unwrap();
+        assert_eq!(controller.window_notice(), Some(unavailable));
+        controller
+            .apply_log_lines(vec![line(WindowReport::default())])
+            .unwrap();
+        assert_eq!(controller.window_notice(), Some("Window closed."));
     }
 
     #[test]
