@@ -928,6 +928,8 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/limen-game-diagnostics \
         /opt/limen/steam-compat/limen-launcher-lifecycle \
         /opt/limen/steam-compat/launcher-process-watch.exe \
+        /opt/limen/steam-compat-diagnostics/limen-launcher-lifecycle \
+        /opt/limen/steam-compat-diagnostics/launcher-process-watch.exe \
         /opt/limen/steam-compat/libvulkan_virtio.so \
         /opt/limen/steam-compat/virtio_icd.json \
         /usr/local/bin/limen-desktop-session \
@@ -1112,9 +1114,6 @@ ln -s limen-deps-wine "$stage/opt/limen/steam-compat/limen-deps-wineserver"
 for helper in limen-steam-policy limen-title-routes limen-app-discovery proton-run graphics-profile-env limen-pe-apis limen-proton-steam limen-game-diagnostics limen-shader-cache limen-fossilize-replay; do
     install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/opt/limen/steam-compat/$helper"
 done
-for helper in limen-launcher-lifecycle launcher-process-watch.exe launcher-process-watch.build.lock; do
-    install -m 0644 "$stage/usr/local/bin/$helper" "$stage/opt/limen/steam-compat/$helper"
-done
 # Copy only the admitted private component, never its build tree or test DLLs.
 # Both helper entry points require a regular adjacent executable; the importer
 # deliberately rejects symlink tooling. Keep Steam and direct launches equivalent.
@@ -1146,6 +1145,9 @@ install -m 0644 "$project_dir/guest/runtime/steam-compat-diagnostics/toolmanifes
 for tool in steam-compat steam-compat-diagnostics; do
     install -m 0644 "$project_dir/config/steam-runtime-packages.json" \
         "$stage/opt/limen/$tool/steam-runtime-packages.json"
+    for helper in limen-launcher-lifecycle launcher-process-watch.exe launcher-process-watch.build.lock; do
+        install -m 0644 "$stage/usr/local/bin/$helper" "$stage/opt/limen/$tool/$helper"
+    done
 done
 install -m 0755 "$project_dir/guest/runtime/proton-loader-watch" \
     "$stage/usr/local/bin/proton-loader-watch"
