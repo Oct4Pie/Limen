@@ -23,6 +23,8 @@ def main():
     p.add_argument("--skip-zero-stride", action="store_true",
                    help="Only for the intermediate pre-stride-repair generation")
     p.add_argument("--signed16", action="store_true", help="Also test negative16-bit vertex format sign extension")
+    p.add_argument("--partial-position", action="store_true",
+                   help="Also test conditional Z stores with a separately written W")
     p.add_argument("--gpl-separated", action="store_true",
                    help="Use four separate GPL libraries for the GPL output controls")
     p.add_argument("--legacy-admission", action="store_true",
@@ -62,20 +64,22 @@ def main():
     rows = []
 
     def run(mode, profile, *, normal=False, no_input=False, gpl=False,
-            zero_stride=False, warm=False, signed16=False):
+            zero_stride=False, warm=False, signed16=False, partial_position=False):
         strict = mode == "msc" and not normal
         reject_creation = a.legacy_admission and strict and profile in ("range", "null") and not no_input
         reject_override = a.legacy_admission and strict and profile == "override" and not no_input
         tag = "-".join([mode, profile] + (["normal"] if normal else []) +
                        (["no-input"] if no_input else []) + (["gpl-separated" if a.gpl_separated else "gpl"] if gpl else []) +
                        (["zero-stride"] if zero_stride else []) + (["warm"] if warm else []) +
-                       (["signed16"] if signed16 else []))
+                       (["signed16"] if signed16 else []) +
+                       (["partial-position"] if partial_position else []))
         env = dict(base, LIMEN_KK_SHADER_COMPILER=mode,
                    LIMEN_KK_MSC_COMPARE="0" if normal else "1",
                    MESA_SHADER_CACHE_DIR=str(output / mode / "mesa"),
                    LIMEN_KK_METAL_CACHE_DIR=str(output / mode / "metal"))
         args = [str(executable),
-                str(fixture / ("signed16.vert.spv" if signed16 else
+                str(fixture / ("partial-position.vert.spv" if partial_position else
+                               "signed16.vert.spv" if signed16 else
                                "no-input.vert.spv" if no_input else "active.vert.spv")),
                 str(fixture / "color.frag.spv"), profile]
         args += ["--no-input"] if no_input else []
@@ -152,6 +156,7 @@ def main():
                "expected_override_rejection": reject_override,
                "gpl": gpl, "gpl_separated": gpl and a.gpl_separated,
                "zero_stride": zero_stride, "warm": warm, "signed16": signed16,
+               "partial_position": partial_position,
                "cross_layout_cache_reuse": zero_stride and mode == "msc" and
                    not warm and not a.legacy_admission,
                "success": bool(success)}
@@ -161,6 +166,10 @@ def main():
                           ("tag", "exit", "pixels", "compiler_paths", "success")}), flush=True)
         assert success, (tag, proc.returncode, proc.stderr[-2400:])
 
+    if a.partial_position:
+        for mode in ("msl", "msc"):
+            run(mode, "valid", partial_position=True)
+            run(mode, "valid", partial_position=True, gpl=True)
     for profile in ("valid", "range", "null", "override", "disabled"):
         run("msl", profile)
         if profile in ("range", "null", "override"):

@@ -19,9 +19,11 @@ def main():
     shader = root / "tools/tests/msc_vertex_robustness.vert"
     signed = root / "tools/tests/msc_vertex_signed16.vert"
     fragment = root / "tools/tests/msc_vertex_robustness.frag"
+    partial = root / "tools/tests/msc_vertex_partial_position.vert"
     commands = []
     for name, path, flags in (("active.vert", shader, []), ("no-input.vert", shader, ["-DNO_INPUT=1"]),
-                              ("signed16.vert", signed, []), ("color.frag", fragment, [])):
+                              ("signed16.vert", signed, []), ("color.frag", fragment, []),
+                              ("partial-position.vert", partial, [])):
         spv = output / (name + ".spv")
         commands.append(["/opt/homebrew/bin/glslangValidator", "-V", "--target-env", "vulkan1.2",
                          *flags, str(path), "-o", str(spv)])
@@ -36,7 +38,7 @@ def main():
                         "stdout": proc.stdout, "stderr": proc.stderr})
         if proc.returncode:
             break
-    files = [Path(__file__).resolve(), source, shader, signed, fragment,
+    files = [Path(__file__).resolve(), source, shader, signed, fragment, partial,
              root / "tools/tests/kosmickrisp_geometry_shader.c", loader / "libvulkan.1.dylib",
              *sorted(output.glob("*.spv"))]
     binary = output / "msc-vertex-robustness"
