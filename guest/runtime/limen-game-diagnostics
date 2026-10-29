@@ -802,6 +802,8 @@ class GameSessionRecord:
                 try:
                     self.refresh(env)
                     if self.record.get('game_exited'):
+                        if self.launcher_lifecycle is not None:
+                            self.launcher_lifecycle.stop()
                         return
                 except Exception as error:
                     print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
