@@ -154,6 +154,8 @@ msc_capacity_patch="$project_dir/patches/kosmickrisp/0162-msc-descriptor-capacit
 msc_capacity_patch_sha256=b23f6f4197ae0baf096c5c8ff426522e2e0084dbe344eab17344261906128356
 msc_depth_clip_patch="$project_dir/patches/kosmickrisp/0163-msc-dynamic-depth-clip-control.patch"
 msc_depth_clip_patch_sha256=186d234c62639bcfafa839ae77779de2dd0bdab85d3eb330753a23505dedff25
+msc_depth_clip_scope_patch="$project_dir/patches/kosmickrisp/0164-msc-clip-control-feature-scope.patch"
+msc_depth_clip_scope_patch_sha256=ab53b9a840d5ba8cb86444dcc57ca92a0f378a0c03303872f8af0c461611c5d3
 msc_bundler="$project_dir/tools/msc_bundle.py"
 msc_bundler_sha256=a240e564ba365c0de071f3c044461498b0dcfdc92b45dbbf9763e4e2dd544ddd
 msc_bundle_notice="$project_dir/docs/third-party/metal-shader-converter/NOTICE"
@@ -882,6 +884,9 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_depth_clip_patch" | awk '{print $1}')" = "$msc_depth_clip_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_depth_clip_patch"
     git -C "$build_source_dir" apply "$msc_depth_clip_patch"
+    test "$(shasum -a 256 "$msc_depth_clip_scope_patch" | awk '{print $1}')" = "$msc_depth_clip_scope_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_depth_clip_scope_patch"
+    git -C "$build_source_dir" apply "$msc_depth_clip_scope_patch"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
@@ -891,6 +896,7 @@ if test -n "$msc_sdk"; then
     msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_capacity_patch_sha256" | shasum -a 256 | awk '{print $1}')
     # Dynamic clip conversion changes vertex DXIL/AIR semantics and runtime ABI.
     msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_depth_clip_patch_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_depth_clip_scope_patch_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -1198,6 +1204,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'host_hot_path_patch_sha256=%s\n' "$host_hot_path_patch_sha256"
         printf 'msc_capacity_patch_sha256=%s\n' "$msc_capacity_patch_sha256"
         printf 'msc_depth_clip_patch_sha256=%s\n' "$msc_depth_clip_patch_sha256"
+        printf 'msc_depth_clip_scope_patch_sha256=%s\n' "$msc_depth_clip_scope_patch_sha256"
         printf 'msc_worker_start_policy=compile-demand\n'
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"

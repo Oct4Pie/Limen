@@ -23,7 +23,8 @@ def main():
     commands = []
     for name, path, flags in (("active.vert", shader, []), ("no-input.vert", shader, ["-DNO_INPUT=1"]),
                               ("signed16.vert", signed, []), ("color.frag", fragment, []),
-                              ("partial-position.vert", partial, [])):
+                              ("partial-position.vert", partial, []),
+                              ("negative-depth.vert", partial, ["-DNEGATIVE_DEPTH=1"])):
         spv = output / (name + ".spv")
         commands.append(["/opt/homebrew/bin/glslangValidator", "-V", "--target-env", "vulkan1.2",
                          *flags, str(path), "-o", str(spv)])
@@ -31,6 +32,17 @@ def main():
     commands.append(["/usr/bin/clang", "-O2", "-Wall", "-Wextra", "-I/opt/homebrew/include",
                      str(source), "-L" + str(loader), "-lvulkan.1", "-Wl,-rpath," + str(loader),
                      "-o", str(output / "msc-vertex-robustness")])
+    clip_source = root / "tools/tests/msc_depth_clip_control.c"
+    oracle = output / "msc_vertex_oracle.inc"
+    oracle_text = source.read_text()
+    anchor = "int main(int argc,char **argv) {"
+    if oracle_text.count(anchor) != 1:
+        raise ValueError("vertex oracle entry point changed")
+    oracle.write_text(oracle_text.replace(anchor, "static int vertex_oracle_main(int argc,char **argv) {"))
+    commands.append(["/usr/bin/clang", "-O2", "-Wall", "-Wextra", "-I/opt/homebrew/include",
+                     "-I" + str(output), "-I" + str(root / "tools/tests"),
+                     str(clip_source), "-L" + str(loader), "-lvulkan.1", "-Wl,-rpath," + str(loader),
+                     "-o", str(output / "msc-depth-clip-control")])
     records = []
     for command in commands:
         proc = subprocess.run(command, text=True, capture_output=True)
@@ -38,12 +50,14 @@ def main():
                         "stdout": proc.stdout, "stderr": proc.stderr})
         if proc.returncode:
             break
-    files = [Path(__file__).resolve(), source, shader, signed, fragment, partial,
+    files = [Path(__file__).resolve(), source, shader, signed, fragment, partial, clip_source, oracle,
              root / "tools/tests/kosmickrisp_geometry_shader.c", loader / "libvulkan.1.dylib",
              *sorted(output.glob("*.spv"))]
     binary = output / "msc-vertex-robustness"
     if binary.exists():
         files.append(binary)
+    if (output / "msc-depth-clip-control").exists():
+        files.append(output / "msc-depth-clip-control")
     result = {"success": all(row["exit"] == 0 for row in records) and len(records) == len(commands),
               "commands": records,
               "sha256": {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files},

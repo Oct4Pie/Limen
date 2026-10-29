@@ -64,7 +64,8 @@ def main():
     rows = []
 
     def run(mode, profile, *, normal=False, no_input=False, gpl=False,
-            zero_stride=False, warm=False, signed16=False, partial_position=False):
+            zero_stride=False, warm=False, signed16=False, partial_position=False,
+            depth_clip=False, negative_depth=False):
         strict = mode == "msc" and not normal
         reject_creation = a.legacy_admission and strict and profile in ("range", "null") and not no_input
         reject_override = a.legacy_admission and strict and profile == "override" and not no_input
@@ -72,13 +73,18 @@ def main():
                        (["no-input"] if no_input else []) + (["gpl-separated" if a.gpl_separated else "gpl"] if gpl else []) +
                        (["zero-stride"] if zero_stride else []) + (["warm"] if warm else []) +
                        (["signed16"] if signed16 else []) +
-                       (["partial-position"] if partial_position else []))
+                       (["partial-position"] if partial_position else []) +
+                       (["clip-feature"] if depth_clip else []) +
+                       (["negative-depth"] if negative_depth else []))
         env = dict(base, LIMEN_KK_SHADER_COMPILER=mode,
                    LIMEN_KK_MSC_COMPARE="0" if normal else "1",
                    MESA_SHADER_CACHE_DIR=str(output / mode / "mesa"),
                    LIMEN_KK_METAL_CACHE_DIR=str(output / mode / "metal"))
-        args = [str(executable),
-                str(fixture / ("partial-position.vert.spv" if partial_position else
+        args = [str(fixture / "msc-depth-clip-control" if depth_clip else executable)]
+        if negative_depth:
+            args += ["--negative-one-to-one"]
+        args += [str(fixture / ("negative-depth.vert.spv" if negative_depth else
+                               "partial-position.vert.spv" if partial_position else
                                "signed16.vert.spv" if signed16 else
                                "no-input.vert.spv" if no_input else "active.vert.spv")),
                 str(fixture / "color.frag.spv"), profile]
@@ -156,7 +162,8 @@ def main():
                "expected_override_rejection": reject_override,
                "gpl": gpl, "gpl_separated": gpl and a.gpl_separated,
                "zero_stride": zero_stride, "warm": warm, "signed16": signed16,
-               "partial_position": partial_position,
+               "partial_position": partial_position, "depth_clip": depth_clip,
+               "negative_depth": negative_depth,
                "cross_layout_cache_reuse": zero_stride and mode == "msc" and
                    not warm and not a.legacy_admission,
                "success": bool(success)}
@@ -170,6 +177,11 @@ def main():
         for mode in ("msl", "msc"):
             run(mode, "valid", partial_position=True)
             run(mode, "valid", partial_position=True, gpl=True)
+        for negative_depth in (False, True):
+            run("msc", "valid", partial_position=True, depth_clip=True,
+                negative_depth=negative_depth)
+            run("msc", "valid", partial_position=True, depth_clip=True,
+                negative_depth=negative_depth, gpl=True)
     for profile in ("valid", "range", "null", "override", "disabled"):
         run("msl", profile)
         if profile in ("range", "null", "override"):
