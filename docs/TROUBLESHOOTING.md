@@ -2,9 +2,9 @@
 
 When a game quits unexpectedly, try **Play Again** or use **Show Details →
 Copy** to keep the crash text. Normal quits don't show the sheet. If failures
-repeat, try a different graphics option in that game's settings. The app
-prunes old copied diagnostics and skips copying when it can't make room; a
-full log share must not prevent your next launch.
+repeat, choose a different graphics option in that game's **Settings…** in
+Limen. The app prunes old copied diagnostics and skips copying when it can't
+make room; a full log share must not prevent your next launch.
 
 Drag Racing's bundled Java can crash or stall during loading under FEX. Its
 title-only workaround keeps the C2 JIT and avoids C1 with

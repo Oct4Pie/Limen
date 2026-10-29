@@ -2,7 +2,7 @@
 use serde::Deserialize;
 use std::{fs, io::Read, path::Path, time::SystemTime};
 
-pub const BODY: &str = "You can try playing it again. If this keeps happening, try a different graphics option in the game's settings.";
+pub const BODY: &str = "Try playing it again. If this keeps happening, choose a different graphics option in the game's Settings.";
 
 /// Request only a guest-held launch recipe; no host-provided command or path.
 /// # Errors
