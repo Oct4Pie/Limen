@@ -160,12 +160,13 @@ previous blanket advice to skip processing isn't appropriate for a game
 whose first-use compilation makes it unplayable.
 
 The updated runtime also supports a per-game launch barrier. Add
-`LIMEN_SHADER_PRECOMPILE=available %command%` in Steam's Launch Options to
-wait for both recorded and downloaded databases before Wine starts, or use
-`recorded` to limit this explicit warm-up to your own captures. Steam still
-decides what to download; this option doesn't request an unavailable depot or
-promise every game variant is covered. Compilation errors stop launch.
-Installed Runtime 9 still needs this repair packaged.
+`LIMEN_SHADER_PRECOMPILE=available %command%` in Steam's Launch Options to wait
+for both recorded and downloaded databases before Wine starts, or use `recorded`
+to limit this explicit warm-up to your own captures. Steam still decides what to
+download; this option doesn't request an unavailable depot or promise every game
+variant is covered. Compilation errors stop launch. Held archives keep their
+originals; don't delete them to make room. Teeworlds and Warframe pass automatic
+collection and next-launch reuse on a test clone.
 
 Large community caches containing millions of pipelines can still take
 hours. Per-pipeline source compilation is expensive on the MSL path, and

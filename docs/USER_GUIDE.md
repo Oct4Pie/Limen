@@ -218,30 +218,33 @@ match the game's actual Vulkan application name. Limen applies capture only at
 the game launch boundary; Steam, driver discovery and prefix setup stay outside
 it. A diagnostic capture session and this option cannot be combined.
 
-Keep that option for later launches. Before starting the game, Limen imports
-completed devices into the title's cache and prepares their recorded pipelines.
+Keep that option for later launches. After the game and all its tagged children
+exit, the desktop collects valid completed devices into the title's cache.
+Before the next launch, Limen prepares their recorded pipelines.
 The first launch has no recording to prepare. Set `LIMEN_SHADER_PRECOMPILE=off`
 alongside the recording option to disable preparation explicitly. Children that
-finish after the launcher returns can be collected on a later launch. Failed, interrupted and
-incomplete recordings are never treated as ready, and repeated imports do not
-duplicate a recording.
+finish after the launcher returns delay collection until they exit. Fully framed
+objects flushed before process exit can be collected even when Wine skipped
+Vulkan device destruction. Torn files aren't repaired. Repeated imports don't
+duplicate a recording, and recorded objects may cover only part of a session.
 
 Pending captures use the guest's `$XDG_CACHE_HOME/limen/shader-captures/v1`
-(`~/build/limen/shader-captures/v1` by default). At most two pending launches are
-admitted across all titles. Each launch reserves at most eight devices, with up
-to 512 MiB of pipeline data and 1 MiB of profile data per device. Automatic
+(`~/build/limen/shader-captures/v1` by default). At most two pending launches
+are admitted across all titles. Each launch reserves at most eight devices, with
+up to 512 MiB of pipeline data and 1 MiB of profile data per device. Automatic
 recording selects executable images under the title's install directory and
 excludes Wine services and known launcher helpers. Once the wrapper and its
 children exit, Limen imports complete devices and frees the pending slot even if
 other devices were interrupted. It keeps at most two interrupted device
 directories, capped at 1 MiB each, for diagnosis. The imported title cache is
-separate.
+separate. Desktop startup drains stale queues and imports valid held archives
+while keeping their originals. Invalid held files stay held.
 
 Preparation uses the recording's device settings and waits for compilation
-before the game starts. The experimental completion barrier currently requires
-timeline semaphores in that captured device; it stops preparation with an error
-if they're disabled. Warframe enables them. New scenes can still introduce
-unrecorded pipelines. The same-scene second-session gameplay check remains open.
+before the game starts. The updated KosmicKrisp completion barrier also works
+when the captured device doesn't enable timeline semaphores. New scenes can
+still introduce unrecorded pipelines. The same-scene second-session gameplay
+check remains open.
 
 ### Diagnostics mode for one game
 
