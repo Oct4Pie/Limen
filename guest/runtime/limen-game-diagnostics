@@ -586,14 +586,19 @@ class CappedLog:
                 if not block:
                     break
                 fcntl.flock(self.output, fcntl.LOCK_EX)
-                remaining = max(0, limit - os.fstat(self.output.fileno()).st_size)
-                marker = f'\nLIMEN_PROTON_LOG_CAPPED:limit_bytes={limit}\n'.encode()
-                if len(block) > remaining and remaining >= len(marker):
-                    self.output.write(block[:remaining - len(marker)] + marker)
-                else:
-                    self.output.write(block[:remaining])
-                self.output.flush()
-                fcntl.flock(self.output, fcntl.LOCK_UN)
+                try:
+                    remaining = max(0, limit - os.fstat(self.output.fileno()).st_size)
+                    marker = f'\nLIMEN_PROTON_LOG_CAPPED:limit_bytes={limit}\n'.encode()
+                    if len(block) > remaining and remaining >= len(marker):
+                        self.output.write(block[:remaining - len(marker)] + marker)
+                    else:
+                        self.output.write(block[:remaining])
+                    self.output.flush()
+                finally:
+                    # A failed sink still drains its pipe below. Release its
+                    # file lock first, or another launch logging to this path
+                    # fills its pipe and can strand Wine inside the loader.
+                    fcntl.flock(self.output, fcntl.LOCK_UN)
         except OSError as error:
             print(f'LIMEN_GAME_LOG_FAILED:{error}', file=sys.stderr, flush=True)
             # Keep draining if the host share fails, so Wine cannot deadlock.
@@ -604,7 +609,10 @@ class CappedLog:
                 pass
         finally:
             os.close(fd)
-            self.output.close()
+            try:
+                self.output.close()
+            except OSError:
+                pass  # Closing may retry a buffered write to the failed share.
 
     def close(self):
         self.stream.close()

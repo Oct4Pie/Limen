@@ -22,6 +22,7 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 import threading
+import errno
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'guest/runtime/limen-game-diagnostics'
@@ -97,6 +98,53 @@ class GameDiagnosticsTests(unittest.TestCase):
             self.assertEqual(child.returncode, 0)
             self.assertEqual(log.path.stat().st_size, 4096)
             self.assertIn(b'LIMEN_PROTON_LOG_CAPPED', log.path.read_bytes())
+
+    def test_failed_log_releases_lock_while_discarding_more_child_output(self):
+        # Separate opens of one file have independent flock ownership. A failed
+        # writer must not keep that lock while it drains a still-running game.
+        for operation in ('write', 'flush'):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
+                failed = threading.Event()
+                first = D['CappedLog'](Path(directory) / 'log')
+                output = first.output
+
+                class FullOutput:
+                    def fileno(self):
+                        return output.fileno()
+
+                    def write(self, block):
+                        if operation == 'write':
+                            failed.set()
+                            raise OSError(errno.ENOSPC, 'diagnostic quota full')
+                        return output.write(block)
+
+                    def flush(self):
+                        failed.set()
+                        raise OSError(errno.ENOSPC, 'diagnostic quota full')
+
+                    def close(self):
+                        output.close()
+
+                first.output = FullOutput()
+                second = None
+                try:
+                    first.stream.write('first output\n')
+                    first.stream.flush()
+                    self.assertTrue(failed.wait(2))
+                    second = D['CappedLog'](first.path)
+                    child = subprocess.run([sys.executable, '-c',
+                        'import os; os.write(1, b"x" * 1000000)'],
+                        stdout=second.stream, timeout=3)
+                    self.assertEqual(child.returncode, 0)
+                    # The original game can continue emitting after the error.
+                    child = subprocess.run([sys.executable, '-c',
+                        'import os; os.write(1, b"x" * 1000000)'],
+                        stdout=first.stream, timeout=3)
+                    self.assertEqual(child.returncode, 0)
+                finally:
+                    first.close()
+                    if second:
+                        second.close()
 
     def test_only_this_prefix_debugger_gets_a_limit_and_timeout(self):
         with tempfile.TemporaryDirectory() as directory:
