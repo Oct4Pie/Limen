@@ -1,5 +1,11 @@
 # Limen user guide
 
+A game crash opens a sheet in Limen with **Play Again**, **Show Details** and
+**OK**. Details shows its log and a **Copy** button. A normal quit doesn't
+open it. TF2's Library detail explains its online-play limitation while
+keeping Play available for offline use. Full diagnostics no longer prevent
+launch.
+
 Limen supplies a Java startup workaround for Drag Racing 3D: Streets 2 only.
 It keeps JIT compilation enabled and respects your explicit Java launch
 options. There is no new setting.
