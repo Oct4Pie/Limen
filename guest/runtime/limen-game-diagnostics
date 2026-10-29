@@ -1341,6 +1341,12 @@ def configure_prefix(wine, env, output=None, scratch=SCRATCH):
     if not os.path.ismount(scratch) or capacity.f_blocks * capacity.f_frsize > DUMP_BYTES:
         raise ValueError('bounded Windows crash tmpfs is unavailable')
     prefix = Path(env['STEAM_COMPAT_DATA_PATH'])
+    # Steam's Proton Session supplies these, but the standalone prefix setup
+    # runs before that Session exists. Use this title's prefix and the bundled
+    # native server rather than Wine's default ~/.wine or a PATH lookup.
+    env = dict(env)
+    env.setdefault('WINEPREFIX', str(prefix / 'pfx'))
+    env.setdefault('WINESERVER', str(Path(wine).with_name('wineserver')))
     previous = prefix / 'limen-crash-workdir'
     if previous.is_file():
         old = Path(previous.read_text())

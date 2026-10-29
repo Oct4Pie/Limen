@@ -169,23 +169,33 @@ class GameDiagnosticsTests(unittest.TestCase):
 
     def test_prefix_configuration_has_both_views_and_no_dialog(self):
         calls = []
+        environments = []
+        def record(args, **kwargs):
+            calls.append(args)
+            environments.append(kwargs['env'])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             scratch = root / 'scratch'
             scratch.mkdir()
-            with patch('subprocess.run', side_effect=lambda args, **kwargs: calls.append(args)), \
+            with patch('subprocess.run', side_effect=record), \
                  patch('os.path.ismount', return_value=True), \
                  patch('os.statvfs', return_value=SimpleNamespace(f_blocks=D['DUMP_BYTES'], f_frsize=1)):
                 D['configure_prefix']('/wine', {'LIMEN_CRASH_DIAGNOSTICS': '0'})
                 self.assertFalse(calls)
                 D['configure_prefix']('/wine', {'LIMEN_CRASH_DIAGNOSTICS': '1', 'STEAM_COMPAT_DATA_PATH': str(root)}, scratch=scratch)
+                self.assertTrue(all(env['WINEPREFIX'] == str(root / 'pfx') for env in environments))
+                self.assertTrue(all(env['WINESERVER'] == '/wineserver' for env in environments))
+                supplied = {'LIMEN_CRASH_DIAGNOSTICS': '1', 'STEAM_COMPAT_DATA_PATH': str(root),
+                            'WINEPREFIX': '/session/pfx', 'WINESERVER': '/session/wineserver'}
+                D['configure_prefix']('/wine', supplied, scratch=scratch)
+                self.assertEqual(environments[-1], supplied)
             work = Path((root / 'limen-crash-workdir').read_text())
             commands = (work / 'commands.txt').read_text()
             self.assertIn('info reg\nbt\ndisas', commands)
             self.assertIn('minidump "Z:', commands)
             self.assertTrue(commands.endswith('kill\nquit\n'))
-        self.assertEqual(len(calls), 6)
-        self.assertEqual(sum('/reg:32' in call for call in calls), 3)
+        self.assertEqual(len(calls), 12)
+        self.assertEqual(sum('/reg:32' in call for call in calls), 6)
         self.assertTrue(any('ShowCrashDialog' in call and '0' in call for call in calls))
         self.assertTrue(any(any(value.startswith('winedbg --file "Z:') and value.endswith(' %ld %ld') for value in call) for call in calls))
 
