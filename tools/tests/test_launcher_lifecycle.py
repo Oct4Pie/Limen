@@ -44,7 +44,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(policy.step(121, set(), [HELPER]), [])
 
     def test_steam_other_game_other_launch_and_unknown_survivor_restart_grace(self):
-        for blocker in (row(50, 'steam.exe'), row(50, 'OtherGame.exe'),
+        for blocker in (row(50, 'OtherGame.exe'),
                         dict(HELPER, own=False), row(50, 'Launcher.exe'),
                         row(50, 'UnknownHelper.exe')):
             with self.subTest(blocker=blocker):
@@ -55,6 +55,14 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(policy.step(101, set(), [HELPER]), [])
                 self.assertEqual(policy.step(110.99, set(), [HELPER]), [])
                 self.assertEqual(policy.step(111, set(), [HELPER]), [('close', HELPER)])
+
+    def test_proton_steam_wrapper_is_untouched_and_does_not_deadlock_cleanup(self):
+        policy = D['CleanupPolicy']()
+        steam = row(50, r'C:\windows\system32\steam.exe')
+        policy.step(0, {(42, 1)}, [GAME, HELPER, steam])
+        policy.step(1, set(), [HELPER, steam])
+        self.assertEqual(policy.step(11, set(), [HELPER, steam]), [('close', HELPER)])
+        self.assertEqual(policy.step(21, set(), [HELPER, steam]), [('kill', HELPER)])
 
     def test_unknown_identity_opt_out_and_restarted_game_prevent_cleanup(self):
         for enabled, uncertain, survivors in ((False, False, [HELPER]),

@@ -36,6 +36,9 @@ def publisher_helper(image):
 INFRASTRUCTURE = frozenset({
     'services.exe', 'winedevice.exe', 'wineboot.exe', 'explorer.exe', 'rpcss.exe',
     'plugplay.exe', 'svchost.exe', 'conhost.exe', 'launcher-process-watch.exe',
+    # Proton's system-marked steam.exe waits for the publisher's children.
+    # Never target it or wait for it before closing those children.
+    'steam.exe', 'steamwebhelper.exe', 'gameoverlayui.exe',
 })
 
 
