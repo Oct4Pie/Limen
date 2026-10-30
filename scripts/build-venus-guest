@@ -373,6 +373,13 @@ GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" diff --cached --quiet
 rm -f "$patch_index"
 patch_index=
 
+# Optional Linux game builds share precisely this checked source/patch stack,
+# but cross-compile it with ARM64 tools. No native runtime output is replaced.
+if test "${LIMEN_VENUS_PREPARE_ONLY:-0}" = 1; then
+    cp "$expected_inputs" "$output_dir/source.inputs"
+    printf '%s\n' "$patched_source_dir"
+    exit 0
+fi
 mkdir -p "$output_dir/lib" "$output_dir/icd.d"
 docker run --rm --platform linux/arm64 \
     --volume "$patched_source_dir:/src:ro" \
