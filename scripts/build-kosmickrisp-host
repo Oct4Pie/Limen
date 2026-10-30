@@ -946,7 +946,7 @@ fi
 timeline_patch="$project_dir/patches/kosmickrisp/0166-frame-timeline.patch"
 timeline_header="$project_dir/tools/limen_frame_timeline.h"
 test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = ed9d79a0d23274424804e9497ea47dbb0b8eb70191836a97f0c0a8122981c071 || exit 1
-test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 20a0439b2886f63e879da3af7a74d9bf1ae14bbf5401f6a45d6f44d8f32deba5 || exit 1
+test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 492e8ce38e15e98f645cbf7e65f83aed820e8f5c6aef3b8c6860e57f2e56861c || exit 1
 git -C "$build_source_dir" apply "$timeline_patch"
 cp "$timeline_header" "$build_source_dir/src/kosmickrisp/bridge/limen_frame_timeline.h"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/mtl_command_queue.m src/kosmickrisp/bridge/limen_frame_timeline.h | LC_ALL=C sort -u)

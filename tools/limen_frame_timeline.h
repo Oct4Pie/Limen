@@ -41,6 +41,8 @@ static struct {
    struct lft_row *rows;
    uint64_t next, flushed;
    int fd;
+   pthread_t thread;
+   bool started, stop;
 } lft = { .lock=PTHREAD_MUTEX_INITIALIZER, .fd=-1 };
 static pthread_once_t lft_once = PTHREAD_ONCE_INIT;
 static inline uint64_t lft_now(void) {
@@ -91,7 +93,9 @@ static void lft_flush(void) {
 }
 static void *lft_flush_thread(void *unused) {
    (void)unused;
-   for(;;) { struct timespec ts={1,0}; nanosleep(&ts,NULL); lft_flush(); }
+   while(!__atomic_load_n(&lft.stop,__ATOMIC_ACQUIRE)) {
+      struct timespec ts={1,0}; nanosleep(&ts,NULL); lft_flush();
+   }
    return NULL;
 }
 static void lft_init(void) {
@@ -114,13 +118,22 @@ static void lft_init(void) {
    snprintf(header,sizeof(header),"{\"schema\":1,\"pid\":%u,\"stream\":\"%s\",\"clock\":\"%s\",\"rows\":%u}\n",
       (unsigned)getpid(), LFT_STREAM, LFT_CLOCK, LFT_ROWS);
    if(pwrite(lft.fd,header,sizeof(header),0)!=(ssize_t)sizeof(header)) goto fail;
-   pthread_t thread;
-   if(pthread_create(&thread,NULL,lft_flush_thread,NULL)) goto fail;
-   pthread_detach(thread);
-   atexit(lft_flush);
+   if(pthread_create(&lft.thread,NULL,lft_flush_thread,NULL)) goto fail;
+   lft.started=true;
    return;
 fail:
    close(lft.fd); lft.fd=-1; free(lft.rows); lft.rows=NULL;
+}
+/* The ICD can be dlclosed while the game keeps running (device recreation).
+ * Never leave a detached thread executing code from an unloaded library. */
+__attribute__((destructor)) static void lft_fini(void) {
+   if(lft.fd<0) return;
+   if(lft.started) {
+      __atomic_store_n(&lft.stop,true,__ATOMIC_RELEASE);
+      pthread_join(lft.thread,NULL);
+   }
+   lft_flush(); close(lft.fd); lft.fd=-1;
+   free(lft.rows); lft.rows=NULL;
 }
 static inline bool lft_enabled(void) {
    pthread_once(&lft_once,lft_init); return lft.fd>=0;

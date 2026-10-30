@@ -39,6 +39,9 @@ struct GuestSession {
     compute_at_load: Option<bool>,
     #[serde(default)]
     faster_shader_preparation: Option<bool>,
+    // Local diagnostic state; never copied into the shared telemetry schema.
+    #[serde(default, rename = "frame_timeline")]
+    _frame_timeline: Option<bool>,
     #[serde(default)]
     cold_draws: Option<limen_core::ColdDrawPolicy>,
     status: Option<i32>,
@@ -883,6 +886,7 @@ mod tests {
             "schema_version":1,"session_id":gta,"started_unix_seconds":100,
             "duration_ms":1000,"steam_app_id":12210,"executable_name":"PlayGTAIV.exe",
             "process_role":"game","requested_route":"composed","status":null,
+            "frame_timeline":true,
             "process_routes":[{"program":"GTAIV.exe","family":"dxvk",
                 "device":"kosmickrisp","reason":"standalone-d3d9"}]
         });
@@ -1017,6 +1021,7 @@ mod tests {
             faster_shader_preparation: None,
             cold_draws: None,
             status,
+            _frame_timeline: None,
             game_exited: false,
             windows_exception: exception.map(str::to_owned),
             launch_failure: false,
