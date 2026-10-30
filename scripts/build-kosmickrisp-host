@@ -945,11 +945,11 @@ if test -z "$msc_sdk"; then
 fi
 timeline_patch="$project_dir/patches/kosmickrisp/0166-frame-timeline.patch"
 timeline_header="$project_dir/tools/limen_frame_timeline.h"
-test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = ed9d79a0d23274424804e9497ea47dbb0b8eb70191836a97f0c0a8122981c071 || exit 1
+test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = 83097c59790f89a67059f8542154a09a66e63f3147cb6d9f46424852883c18af || exit 1
 test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 492e8ce38e15e98f645cbf7e65f83aed820e8f5c6aef3b8c6860e57f2e56861c || exit 1
 git -C "$build_source_dir" apply "$timeline_patch"
 cp "$timeline_header" "$build_source_dir/src/kosmickrisp/bridge/limen_frame_timeline.h"
-expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/mtl_command_queue.m src/kosmickrisp/bridge/limen_frame_timeline.h | LC_ALL=C sort -u)
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/mtl_command_queue.m src/kosmickrisp/bridge/limen_frame_timeline.h src/vulkan/runtime/vk_queue.c | LC_ALL=C sort -u)
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
     {

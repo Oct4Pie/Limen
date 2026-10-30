@@ -31,3 +31,53 @@ policy changes. One isolated synchronous clock probe per second when enabled.
        [q commit:cmds count:count options:opt];
     }
  }
+@@ -128,3 +140,11 @@
+       [q signalDrawable:d];
+    }
+ }
++
++/* Common Vulkan runtime hooks share this producer; enqueue and driver work
++ * can run on different threads. The submit allocation stays alive between
++ * enqueue and the end event, so its pointer is an exact lifetime identity. */
++void limen_frame_timeline_queue(uint64_t event,void *queue,void *submit);
++void limen_frame_timeline_queue(uint64_t event,void *queue,void *submit) {
++   lft_emit(event,0,0,(uintptr_t)submit,(uintptr_t)queue,0,0,0);
++}
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -21,6 +21,11 @@
+  * IN THE SOFTWARE.
+  */
+ 
++#include <stdint.h>
++extern void limen_frame_timeline_queue(uint64_t,void *,void *) __attribute__((weak_import));
++static inline void limen_lft_queue(uint64_t event,void *queue,void *submit) {
++   if(limen_frame_timeline_queue) limen_frame_timeline_queue(event,queue,submit);
++}
+ #include "vk_queue.h"
+ 
+ #include "util/perf/cpu_trace.h"
+@@ -644,11 +649,15 @@
+       struct vk_queue *real_queue = queue->real_queue;
+ 
+       simple_mtx_lock(&real_queue->lock);
++      limen_lft_queue(23,queue,submit);
+       result = real_queue->driver_submit(real_queue, submit);
++      limen_lft_queue(24,queue,submit);
+       simple_mtx_unlock(&real_queue->lock);
+    } else {
+       vk_queue_lock(queue);
++      limen_lft_queue(23,queue,submit);
+       result = queue->driver_submit(queue, submit);
++      limen_lft_queue(24,queue,submit);
+       vk_queue_unlock(queue);
+    }
+ 
+@@ -1053,6 +1062,7 @@
+ vk_queue_submit(struct vk_queue *queue,
+                 struct vk_queue_submit *submit)
+ {
++   limen_lft_queue(22,queue,submit);
+    struct vk_device *device = queue->base.device;
+    VkResult result;
+ 

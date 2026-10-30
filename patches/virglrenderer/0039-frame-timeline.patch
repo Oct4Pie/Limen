@@ -1,9 +1,8 @@
 Subject: [PATCH] local opt-in frame timeline instrumentation
 
-Ring offsets join transport without changing the guest wire ABI. The bundled
-host client/server preserve the full session tag in their private protocol.
-No synchronization policy changes. One isolated synchronous clock probe per
-second when enabled.
+Ring offsets join transport without changing the guest wire ABI. The bundled host
+private protocol preserves session tags and original fence IDs. No synchronization
+policy changes. One isolated synchronous clock probe per second when enabled.
 
 --- a/server/render_protocol.h
 +++ b/server/render_protocol.h
@@ -18,6 +17,14 @@ second when enabled.
  };
  
  struct render_client_op_create_context_reply {
+@@ -218,6 +220,7 @@
+    /* TODO fix virgl_renderer_context_create_fence to use ring_index */
+    uint32_t ring_index;
+    uint32_t seqno;
++   uint64_t original_fence_id;
+ };
+ 
+ /* Attach a side channel dedicated to fence submission.
 --- a/server/render_context.h
 +++ b/server/render_context.h
 @@ -52,7 +52,7 @@
@@ -29,6 +36,89 @@ second when enabled.
  
     /* render_context_main always takes ownership even on errors */
     int ctx_fd;
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -256,7 +256,7 @@
+ proxy_context_fence_oob_submit(struct proxy_context *ctx,
+                                uint32_t flags,
+                                uint32_t ring_idx,
+-                               uint32_t seqno)
++                               uint32_t seqno, uint64_t original_fence_id)
+ {
+    if (ctx->fence_socket_fd == -1 && !proxy_context_fence_socket_attach(ctx))
+       ctx->fence_socket_fd = -2;
+@@ -268,6 +268,7 @@
+       .flags = flags,
+       .ring_index = ring_idx,
+       .seqno = seqno,
++      .original_fence_id = original_fence_id,
+    };
+    const uint8_t *cur = (const uint8_t *)&req;
+    size_t left = sizeof(req);
+@@ -324,7 +325,7 @@
+     * pays no reply round trip.  Any channel failure falls through to
+     * the ordered synchronous path below. */
+    if (proxy_context_fence_ring_is_oob(ctx, ring_idx) &&
+-       proxy_context_fence_oob_submit(ctx, flags, ring_idx, fence->seqno))
++       proxy_context_fence_oob_submit(ctx, flags, ring_idx, fence->seqno, fence_id))
+       return 0;
+ 
+    const struct render_context_op_submit_fence_request req = {
+@@ -332,6 +333,7 @@
+       .flags = flags,
+       .ring_index = ring_idx,
+       .seqno = fence->seqno,
++      .original_fence_id = fence_id,
+    };
+    if (proxy_socket_send_request(&ctx->socket, &req, sizeof(req)))
+       return 0;
+--- a/server/render_context.c
++++ b/server/render_context.c
+@@ -39,6 +39,8 @@
+    assert(!(req->flags & ~VIRGL_RENDERER_FENCE_FLAG_MERGEABLE));
+    assert(req->ring_index < (uint32_t)ctx->timeline_count);
+ 
++   virgl_renderer_limen_frame_timeline_fence_map(ctx->ctx_id, req->ring_index,
++                                                req->seqno, req->original_fence_id);
+    if (!render_state_submit_fence(ctx->ctx_id, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE,
+                                   req->ring_index, req->seqno))
+       render_log("submit_fence(ring %u) failed", req->ring_index);
+@@ -90,6 +92,8 @@
+          break;
+       }
+ 
++      virgl_renderer_limen_frame_timeline_fence_map(ctx->ctx_id, req.ring_index,
++                                                   req.seqno, req.original_fence_id);
+       if (!render_state_submit_fence(ctx->ctx_id,
+                                      VIRGL_RENDERER_FENCE_FLAG_MERGEABLE,
+                                      req.ring_index, req.seqno))
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -575,6 +575,8 @@
+ virgl_renderer_release_handle_for_scanout(enum virgl_renderer_native_handle_type type,
+                                           virgl_renderer_native_handle handle);
+ 
++VIRGL_EXPORT void virgl_renderer_limen_frame_timeline_fence_map(uint32_t context, uint32_t ring, uint32_t seqno, uint64_t fence);
++
+ /* vtest semi-private APIs: */
+ VIRGL_EXPORT int virgl_renderer_attach_fence(int ctx_id, int fence_fd);
+ VIRGL_EXPORT int virgl_renderer_get_fence_fd(uint64_t fence_id);
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1762,3 +1762,13 @@
+ 
+    return ctx->get_device_fd(ctx);
+ }
++
++/* Private bundled-server diagnostics, independent of fence delivery. */
++void virgl_renderer_limen_frame_timeline_fence_map(uint32_t context, uint32_t ring,
++                                                 uint32_t seqno, uint64_t fence)
++{
++#ifdef ENABLE_VENUS
++   extern void vkr_lft_fence_map(uint32_t, uint32_t, uint32_t, uint64_t);
++   vkr_lft_fence_map(context,ring,seqno,fence);
++#endif
++}
 --- a/src/venus/vkr_cs.h
 +++ b/src/venus/vkr_cs.h
 @@ -62,6 +62,7 @@
@@ -39,6 +129,15 @@ second when enabled.
     uint32_t command_type;
     uint32_t command_flags;
     const struct hash_table *object_table;
+--- a/src/venus/vkr_queue.h
++++ b/src/venus/vkr_queue.h
+@@ -95,4 +95,6 @@
+                       uint32_t ring_idx,
+                       uint64_t fence_id);
+ 
++void vkr_lft_fence_map(uint32_t context,uint32_t ring,uint32_t seqno,uint64_t fence);
++
+ #endif /* VKR_QUEUE_H */
 --- a/src/venus/vkr_ring.c
 +++ b/src/venus/vkr_ring.c
 @@ -229,6 +229,7 @@
@@ -143,3 +242,11 @@ second when enabled.
     vn_replace_vkSignalSemaphore_args_handle(args);
     args->ret = vk->SignalSemaphore(args->device, args->pSignalInfo);
  }
+@@ -780,3 +796,7 @@
+    dispatch->dispatch_vkSetEvent = vkr_dispatch_vkSetEvent;
+    dispatch->dispatch_vkResetEvent = vkr_dispatch_vkResetEvent;
+ }
++
++void vkr_lft_fence_map(uint32_t context,uint32_t ring,uint32_t seqno,uint64_t fence) {
++   lft_emit(25,0,0,context,ring,seqno,fence,0);
++}

@@ -6,7 +6,7 @@ project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 source_dir=${LIMEN_VENUS_HOST_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer"}
 timeline_patch="$project_dir/patches/virglrenderer/0039-frame-timeline.patch"
 timeline_header="$project_dir/tools/limen_frame_timeline.h"
-test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = 09aa8a51d7c22629ada670064baed46b44429d0e4772de8c557050a603da58f5 || exit 1
+test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = a8b9d1268dad4d672d57e9e700a16e25046eeefcf64fd5763a6a414ae3a53fae || exit 1
 test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 492e8ce38e15e98f645cbf7e65f83aed820e8f5c6aef3b8c6860e57f2e56861c || exit 1
 build_dir="$source_dir/build-limen"
 tool_dir="$project_dir/build/tools/meson"
