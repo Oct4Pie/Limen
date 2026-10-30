@@ -45,6 +45,10 @@ listed here, please report it (see [Reporting a problem](#reporting-a-problem)).
 
 ## Games
 
+### Dota stays around 90 FPS in a match
+
+The cause is still unknown. Enabled FPS isn't a qualified baseline.
+
 ### Path of Exile doesn't open in Vulkan mode
 
 Use Direct3D 11 for now. Launching with `--vulkan` can hang before a game

@@ -613,6 +613,12 @@ dialogs and cross-route game output still await live acceptance; see
 
 ### Pre-release defaults
 
+In its Steam launch options use `LIMEN_FRAME_TIMELINE=1 %command%`, keeping
+existing arguments such as `-vulkan` after `%command%`. Remove the flag for
+the next launch to stop tracing. There is no new Settings control. Its
+performance cost still needs a quiet matched menu check; don't use enabled FPS
+as a baseline yet.
+
 
 | API | Default route |
 | --- | --- |
