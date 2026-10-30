@@ -223,14 +223,18 @@ the D3D11 renderer for now.
 
 ### Games with anti-cheat
 
-The source policy adds `-insecure` for reviewed Windows titles (currently
-TF2) so its practice/listen-server startup isn't left blocked after a refused
-secure-server attempt. It leaves your Launch Options intact and doesn't add
-the argument for Linux builds. The provider and native-container selection
-fixes pass Teeworlds and TF2 Linux menus on a diagnostic clone. Public
-delivery and guest networking still need work. TF2's menu console reports no
-VAC secure/insecure status, so switching to Linux isn't a verified repair for
+The source policy adds `-insecure` for reviewed Windows titles (currently TF2)
+so its practice/listen-server startup isn't left blocked after a refused
+secure-server attempt. It leaves your Launch Options intact and doesn't add the
+argument for Linux builds. The provider and native-container selection fixes
+pass Teeworlds and TF2 Linux menus on a diagnostic clone. Public delivery and
+package HTTPS acceptance still need work. TF2's menu console reports no VAC
+secure/insecure status, so switching to Linux isn't a verified repair for
 online play.
+
+If DNS works but every HTTPS connection stalls, check your Mac's firewall for
+an unanswered `limen-vmm` alert. A host socket labelled ESTABLISHED doesn't
+prove the firewall released it to Limen.
 
 Online games protected by anti-cheat (Easy Anti-Cheat, BattlEye and others)
 are not expected to work. A game's Linux/Proton support covers x86-64 Linux,
