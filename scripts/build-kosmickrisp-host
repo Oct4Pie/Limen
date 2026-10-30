@@ -949,6 +949,18 @@ test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = 83097c59790f89a67
 test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 50bf2905a9ec210cd42b4cc27753365f396cece5a743b72652e39663629eb126 || exit 1
 git -C "$build_source_dir" apply "$timeline_patch"
 cp "$timeline_header" "$build_source_dir/src/kosmickrisp/bridge/limen_frame_timeline.h"
+float_upload_patch="$project_dir/patches/kosmickrisp/0167-buffer-backed-float-uploads.patch"
+float_upload_patch_sha256=a9edcf68126999c43e684c24961ca050ac622c61d95e00d25cbacb87bae0feab
+test "$(shasum -a 256 "$float_upload_patch" | awk '{print $1}')" = "$float_upload_patch_sha256" || exit 1
+# 0038 already keeps buffer-backed views 2D in the optional linear-input
+# profile. Its descriptor ABI stays intact; only the upload layout is shared.
+if test "$linear_attachments" = 1; then
+    git -C "$build_source_dir" apply --exclude=src/kosmickrisp/vulkan/kk_image_view.c --check "$float_upload_patch"
+    git -C "$build_source_dir" apply --exclude=src/kosmickrisp/vulkan/kk_image_view.c "$float_upload_patch"
+else
+    git -C "$build_source_dir" apply --check "$float_upload_patch"
+    git -C "$build_source_dir" apply "$float_upload_patch"
+fi
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/mtl_command_queue.m src/kosmickrisp/bridge/limen_frame_timeline.h src/vulkan/runtime/vk_queue.c | LC_ALL=C sort -u)
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
@@ -1063,6 +1075,8 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
     printf 'meson_buildtype=%s\n' "$build_type"
     printf 'frame_timeline_patch_sha256=%s\n' "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')"
     printf 'frame_timeline_header_sha256=%s\n' "$(shasum -a 256 "$timeline_header" | awk '{print $1}')"
+    printf 'buffer_backed_float_upload_patch_sha256=%s\n' "$float_upload_patch_sha256"
+    printf 'buffer_backed_float_upload_default=off\n'
     printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch15_name" "$patch30_name" "$patch31_name" "$patch32_name" "$patch34_name" "$patch35_name" "$patch36_name"
     printf 'steamac_patch_set=0050,0051,0052,0053,0054,0055,0056,0057,0058,0059,0060,0061,0062,0063,0064,0065,0066\n'
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
