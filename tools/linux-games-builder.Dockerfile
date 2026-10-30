@@ -6,7 +6,7 @@ COPY debian-trixie.sources /etc/apt/sources.list.d/debian.sources
 RUN test "$(dpkg --print-architecture)" = arm64 && \
     dpkg --add-architecture amd64 && dpkg --add-architecture i386 && \
     apt-get update && apt-get install -y --no-install-recommends \
-      gcc-x86-64-linux-gnu g++-x86-64-linux-gnu gcc-i686-linux-gnu g++-i686-linux-gnu \
+      gcc g++ gcc-x86-64-linux-gnu g++-x86-64-linux-gnu gcc-i686-linux-gnu g++-i686-linux-gnu \
       meson ninja-build pkg-config python3-mako python3-yaml bison flex \
       glslang-tools wayland-protocols libwayland-bin libvulkan-dev \
       libdrm-dev:amd64 libdrm-dev:i386 libexpat1-dev:amd64 libexpat1-dev:i386 \

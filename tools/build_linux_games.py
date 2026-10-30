@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import struct
 import tarfile
 
 
@@ -22,6 +21,14 @@ def output(*args):
     if args[0] == 'readelf':
         args = ('x86_64-linux-gnu-readelf', *args[1:])
     return subprocess.check_output(args, text=True)
+
+
+def provider_icd(data):
+    """One SONAME manifest serves both game ABIs; don't retain one build's filter."""
+    data = {**data, 'ICD': dict(data['ICD'])}
+    data['ICD']['library_path'] = 'libvulkan_virtio.so'
+    data['ICD'].pop('library_arch', None)
+    return data
 
 
 def build():
@@ -114,6 +121,12 @@ endian = 'little'
         target = root / utility.removeprefix('/')
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(utility, target)
+    # The provider owns cache generation. Keep both native and emulated ELF
+    # tags correct, including when pressure-vessel regenerates the cache.
+    (root / 'usr/sbin/ldconfig').rename(root / 'usr/sbin/ldconfig.real')
+    run('cc', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-ffile-prefix-map=/linux_games_ldconfig.c=/usr/src/limen/linux_games_ldconfig.c',
+        '/linux_games_ldconfig.c', '-o', str(root / 'usr/sbin/ldconfig'))
     checked = set()
     while True:
         pending = [p for p in root.rglob('*') if p.is_file() and not p.is_symlink() and p not in checked]
@@ -142,27 +155,10 @@ endian = 'little'
     (root / 'usr/bin/sh').symlink_to('dash')
     (root / 'etc').mkdir(exist_ok=True)
     (root / 'var/cache/ldconfig').mkdir(parents=True, exist_ok=True)
-    # glibc 2.41's ARM64 ldconfig parses both ELF classes but tags every ELF64
-    # entry with its build architecture. Generate with that native tool, then
-    # translate only its architecture flags to x86-64 (glibc ldconfig.h). The
-    # little-endian cache structures are identical; never execute x86 tools.
-    run('/sbin/ldconfig', '-X', '--format=new', '-r', str(root),
+    run(str(root / 'usr/sbin/ldconfig'), '-X', '--format=new', '-r', str(root),
         '-C', '/var/cache/ldconfig/ld.so.cache',
         '/usr/lib/x86_64-linux-gnu', '/usr/lib/i386-linux-gnu', '/usr/lib/aarch64-linux-gnu')
     cache_path = root / 'var/cache/ldconfig/ld.so.cache'
-    cache = bytearray(cache_path.read_bytes())
-    assert cache[:20] == b'glibc-ld.so.cache1.1'
-    count = struct.unpack_from('<I', cache, 20)[0]
-    assert 0 < count < 4096 and 48 + count * 24 <= len(cache)
-    for index in range(count):
-        offset = 48 + index * 24
-        flags = struct.unpack_from('<I', cache, offset)[0]
-        assert flags in (3, 0xa03), hex(flags)
-        value = struct.unpack_from('<I', cache, offset + 8)[0]
-        name = bytes(cache[value:cache.index(0, value)]).decode()
-        if flags == 0xa03 and '/x86_64-linux-gnu/' in name:
-            struct.pack_into('<I', cache, offset, 0x303)
-    cache_path.write_bytes(cache)
     (root / 'var/cache/ldconfig/aux-cache').unlink(missing_ok=True)
     (root / 'etc/ld.so.cache').symlink_to('../var/cache/ldconfig/ld.so.cache')
     (root / 'etc/ld.so.conf').write_text('/usr/lib/x86_64-linux-gnu\n/usr/lib/i386-linux-gnu\n')
@@ -193,8 +189,7 @@ endian = 'little'
     (root / 'graphics_provider.json').write_text(json.dumps(manifest, indent=2) + '\n')
     # ICDs must resolve *inside* FEX/pressure-vessel, without a host ABI path.
     icds = root / 'usr/share/vulkan/icd.d'
-    data = json.loads(next(icds.glob('*.json')).read_text())
-    data['ICD']['library_path'] = 'libvulkan_virtio.so'
+    data = provider_icd(json.loads(next(icds.glob('*.json')).read_text()))
     for path in icds.glob('*.json'):
         path.unlink()
     (icds / 'virtio_icd.json').write_text(json.dumps(data, sort_keys=True) + '\n')
@@ -212,7 +207,7 @@ endian = 'little'
         assert re.search(r'Machine:\s+(Advanced Micro Devices X86-64|Intel 80386|AArch64)', header), path
         if 'AArch64' in header:
             assert (str(path.relative_to(root)).startswith('usr/lib/aarch64-linux-gnu/')
-                    or str(path.relative_to(root)) in ('usr/sbin/ldconfig', 'usr/bin/locale', 'usr/bin/localedef')), path
+                    or str(path.relative_to(root)) in ('usr/sbin/ldconfig', 'usr/sbin/ldconfig.real', 'usr/bin/locale', 'usr/bin/localedef')), path
         dynamic = output('readelf', '-d', str(path))
         triple = ('aarch64-linux-gnu' if 'AArch64' in header else
                   'x86_64-linux-gnu' if 'X86-64' in header else 'i386-linux-gnu')

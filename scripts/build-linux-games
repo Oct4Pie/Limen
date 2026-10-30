@@ -58,9 +58,10 @@ docker build --platform linux/arm64 -t limen-linux-games-builder \
 docker run --rm --platform linux/arm64 \
     -v "$source_dir:/src:ro" -v "$output:/out" \
     -v "$project_dir/tools/build_linux_games.py:/builder.py:ro" \
+    -v "$project_dir/tools/linux_games_ldconfig.c:/linux_games_ldconfig.c:ro" \
     limen-linux-games-builder python3 /builder.py
 cp "$source_root/runtime/source.inputs" "$output/source.inputs"
-shasum -a 256 "$0" tools/linux-games-builder.Dockerfile tools/build_linux_games.py \
+shasum -a 256 "$0" tools/linux-games-builder.Dockerfile tools/build_linux_games.py tools/linux_games_ldconfig.c \
     patches/mesa/0005* patches/mesa/0014* patches/mesa/0009* > "$output/builder.inputs"
 python3 - "$output" "${LIMEN_LINUX_GAMES_URL:-}" <<'PY'
 from pathlib import Path
