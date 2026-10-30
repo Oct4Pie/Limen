@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Local opt-in diagnostics.
  * Fixed records, bounded memory/file, no I/O on the recording thread. Each
- * producer owns one of eight 6 MiB slots in a launch's existing sessions dir.
+ * producer owns one of twelve 6 MiB slots in a launch's existing sessions dir.
  * The flusher copies under the mutex, then does shared-folder I/O unlocked.
  * A crash can lose the last second. Readers reject incomplete/overwritten rows.
  */
@@ -26,6 +26,7 @@
 #endif
 
 #define LFT_ROWS 65536u
+#define LFT_SLOTS 12u
 #define LFT_HEADER 4096u
 enum lft_event {
    LFT_SUBMIT_BEGIN=1, LFT_SUBMIT_END, LFT_PRESENT_BEGIN, LFT_PRESENT_END,
@@ -104,7 +105,7 @@ static void lft_init(void) {
    if(!dir || dir[0]!='/' || !lft_id_valid(id)) return;
    int parent=open(dir,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
    if(parent<0) return;
-   for(unsigned i=0;i<8;i++) {
+   for(unsigned i=0;i<LFT_SLOTS;i++) {
       char name[96]; snprintf(name,sizeof(name),"%s.ft%u.bin",id,i);
       lft.fd=openat(parent,name,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
       if(lft.fd>=0) break;

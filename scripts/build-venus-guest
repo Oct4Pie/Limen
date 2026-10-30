@@ -225,7 +225,7 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
 timeline_patch="$project_dir/patches/mesa/0031-venus-frame-timeline.patch"
 timeline_header="$project_dir/tools/limen_frame_timeline.h"
 test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = b97ab50d329391b14ec86bb7a6826d5281608ce4c2204c6d6df714b57ad0bf86 || exit 1
-test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 492e8ce38e15e98f645cbf7e65f83aed820e8f5c6aef3b8c6860e57f2e56861c || exit 1
+test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 50bf2905a9ec210cd42b4cc27753365f396cece5a743b72652e39663629eb126 || exit 1
 patches="$patches $timeline_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_frame_timeline.c src/virtio/vulkan/vn_frame_timeline.h \

@@ -733,6 +733,12 @@ class CappedLog:
 
 
 
+def frame_timeline_paths(directory, session_id):
+    """One launch has twelve fixed producer slots, including two-digit slots."""
+    return [path for slot in range(12)
+            if (path := directory / f'{session_id}.ft{slot}.bin').exists()]
+
+
 class GameSessionRecord:
     """Launch-scoped lifecycle and child-process observations.
 
@@ -794,7 +800,7 @@ class GameSessionRecord:
                         if snapshot.is_file() and not snapshot.is_symlink():
                             snapshot.unlink()
                     old.with_suffix('.routes.log').unlink(missing_ok=True)
-                    for timeline in timeline_directory.glob(old.stem + '.ft[0-7].bin'):
+                    for timeline in frame_timeline_paths(timeline_directory, old.stem):
                         if timeline.is_file() and not timeline.is_symlink():
                             timeline.unlink()
                 old.unlink()
@@ -813,10 +819,10 @@ class GameSessionRecord:
                         raise OSError('timeline directory is a symlink')
                     traced = [old for old in complete
                               if len(old.stem) == 32 and all(c in '0123456789abcdef' for c in old.stem)
-                              and list(timeline_directory.glob(old.stem + '.ft[0-7].bin'))
+                              and frame_timeline_paths(timeline_directory, old.stem)
                               and json.loads(old.read_text()).get('status') is not None]
                     for old in sorted(traced, key=lambda p: p.stat().st_mtime)[:-2]:
-                        for trace in timeline_directory.glob(old.stem + '.ft[0-7].bin'):
+                        for trace in frame_timeline_paths(timeline_directory, old.stem):
                             if trace.is_file() and not trace.is_symlink():
                                 trace.unlink()
                     env['LIMEN_FRAME_TIMELINE_SESSION'] = session_id

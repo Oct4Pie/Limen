@@ -47,7 +47,7 @@ fn writer(directory: &Path, id: &str) -> Option<Writer> {
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(directory)
         .ok()?;
-    for slot in 0..8 {
+    for slot in 0..12 {
         let name = CString::new(format!("{id}.ft{slot}.bin")).ok()?;
         // SAFETY: parent remains open, name is NUL-terminated, and O_EXCL
         // creates a new regular file without following a guest-made symlink.
