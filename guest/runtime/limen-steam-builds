@@ -11,7 +11,11 @@ import struct
 import sys
 
 
-def read_platforms(data, wanted):
+NATIVE_RUNTIMES = frozenset(('native', 'SteamLinuxRuntime',
+                            'SteamLinuxRuntime_soldier', 'SteamLinuxRuntime_sniper'))
+
+
+def read_apps(data, wanted):
     stream = io.BytesIO(data)
 
     def number(fmt='<I'):
@@ -83,22 +87,73 @@ def read_platforms(data, wanted):
         if str(appid) in wanted:
             stream.seek(header_size, 1)
             record = object_value().get('appinfo', {})
-            oslist = record.get('common', {}).get('oslist', '')
-            if not isinstance(oslist, str):
-                raise ValueError('invalid platform list')
-            result[str(appid)] = 'linux' in oslist.split(',')
+            if not isinstance(record, dict):
+                raise ValueError('invalid app metadata object')
+            result[str(appid)] = record
         stream.seek(end)
     raise ValueError('oversized app metadata file')
 
 
-def linux_builds(root, wanted):
+def has_linux(record):
+    oslist = record.get('common', {}).get('oslist', '')
+    if not isinstance(oslist, str):
+        raise ValueError('invalid platform list')
+    return 'linux' in oslist.split(',')
+
+
+def read_platforms(data, wanted):
+    return {appid: has_linux(record) for appid, record in read_apps(data, wanted).items()}
+
+
+def local_apps(root, wanted):
     path = root / 'appcache/appinfo.vdf'
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 256 * 1024 * 1024:
             return {}
-        return read_platforms(path.read_bytes(), wanted)
+        return read_apps(path.read_bytes(), wanted)
     except (OSError, ValueError, KeyError, IndexError, struct.error, UnicodeError):
         return {}
+
+
+def linux_builds(root, wanted):
+    try:
+        return {appid: has_linux(record) for appid, record in local_apps(root, wanted).items()}
+    except (ValueError, AttributeError, TypeError):
+        return {}
+
+
+def native_runtime(root, appid):
+    """Honor the title's Linux container requirement, not Deck's Proton hint.
+
+    Forcing generic `native` overrides TF2's sniper requirement with legacy
+    scout. Only known native containers can replace it; never select Proton
+    or an arbitrary tool/path for the player's Linux choice.
+    """
+    record = local_apps(root, {appid}).get(appid, {})
+    config = record.get('config', {})
+    if not isinstance(config, dict):
+        raise ValueError('invalid native runtime configuration')
+    mappings = config.get('app_mappings', {})
+    if not isinstance(mappings, dict):
+        raise ValueError('invalid native runtime mappings')
+    choices = []
+    for mapping in mappings.values():
+        if not isinstance(mapping, dict) or mapping.get('platform') != 'linux':
+            continue
+        tool = mapping.get('tool')
+        if tool not in NATIVE_RUNTIMES:
+            continue
+        priority = mapping.get('priority', 0)
+        if isinstance(priority, bool) or not str(priority).isdigit():
+            raise ValueError('invalid native runtime priority')
+        choices.append((int(priority), tool))
+    if not choices:
+        return 'native'
+    highest = max(priority for priority, _ in choices)
+    tools = {tool for priority, tool in choices if priority == highest}
+    if len(tools) != 1:
+        raise ValueError('ambiguous native runtime requirement')
+    return tools.pop()
 
 
 if __name__ == '__main__':

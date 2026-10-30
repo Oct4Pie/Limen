@@ -27,6 +27,37 @@ loader.exec_module(policy)
 
 
 class SteamPolicyTests(unittest.TestCase):
+    def test_linux_choice_honors_required_container_and_remove_returns_to_windows(self):
+        from tools.tests.test_steam_builds import metadata
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'Steam'
+            path = root / 'appcache/appinfo.vdf'
+            path.parent.mkdir(parents=True)
+            path.write_bytes(metadata(41, mappings={
+                '1': {'platform': 'linux', 'tool': 'SteamLinuxRuntime_sniper', 'priority': 101},
+            }, appid=440))
+            with patch.object(policy.subprocess, 'run') as process:
+                process.return_value.returncode = 1
+                policy.enforce(root, ('440', 'linux'))
+                config = root / 'config/config.vdf'
+                self.assertIn('"SteamLinuxRuntime_sniper"', config.read_text())
+                before = config.read_bytes()
+                policy.enforce(root)
+                self.assertEqual(config.read_bytes(), before)
+                # This native runtime override was made inside Steam, outside
+                # the managed per-title list. Removal must still reset it.
+                config.write_text(config.read_text().replace('SteamLinuxRuntime_sniper',
+                                                             'steamlinuxruntime_sniper'))
+                state = root.parent / 'linux-games.json'
+                state.write_text(json.dumps(dict(schema_version=1, generation='a' * 32,
+                                                installed=None, versions={})))
+                with patch.object(policy, 'LINUX_GAMES', state):
+                    policy.configure_linux_games(root)
+                tree = policy.parse(config.read_text())
+                for key in policy.PATH:
+                    tree = policy.find(tree, key)[1]
+                self.assertEqual(policy.find(policy.find(tree, '440')[1], 'name')[1], policy.TOOL)
+
     def test_linux_package_generation_keeps_overrides_and_removal_resets_all_native_games(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'Steam'

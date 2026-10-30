@@ -40,6 +40,9 @@ TOKEN = re.compile(r'\s+|//[^\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"]+')
 VERSION_REQUEST = Path('/mnt/mac/Shared/LimenSettings/steam-title-version.json')
 VERSION_RESULT = Path('/mnt/mac/Shared/LimenLogs/steam-title-version.json')
 LINUX_GAMES = Path('/mnt/mac/Shared/LimenSettings/linux-games.json')
+NATIVE_RUNTIME_TOOLS = frozenset(('native', 'SteamLinuxRuntime',
+                                 'SteamLinuxRuntime_soldier', 'SteamLinuxRuntime_sniper'))
+NATIVE_RUNTIME_NAMES = frozenset(tool.lower() for tool in NATIVE_RUNTIME_TOOLS)
 
 
 def parse(text):
@@ -100,7 +103,7 @@ def render(pairs):
                                   else '\t' + quoted(v)) for k, v, *_ in pairs)
 
 
-def enforce_text(text, appids, excluded=(), selection=None):
+def enforce_text(text, appids, excluded=(), selection=None, linux_tool='native'):
     """Force the Windows default, with native dependency and player exceptions.
 
     A forced wildcard without explicit native dependency entries makes Steam
@@ -112,7 +115,7 @@ def enforce_text(text, appids, excluded=(), selection=None):
     def fields(appid):
         name = 'native' if appid in excluded else TOOL
         if selection and appid == selection[0]:
-            name = 'native' if selection[1] == 'linux' else TOOL
+            name = linux_tool if selection[1] == 'linux' else TOOL
         return [("name", name), ("config", ""), ("priority", "250")]
     tree = parse(text)
     current = tree
@@ -228,8 +231,14 @@ def enforce(root, selection=None):
         if selection[0] in native_tools:
             raise ValueError('cannot select a game version for a Steam runtime package')
         games.add(selection[0])
+    linux_tool = 'native'
+    if selection and selection[1] == 'linux':
+        helper = Path(__file__).with_name('limen-steam-builds')
+        linux_tool = runpy.run_path(str(helper))['native_runtime'](root, selection[0])
+        if linux_tool not in NATIVE_RUNTIME_TOOLS:
+            raise ValueError('unsupported native runtime tool')
     updated = enforce_text(original.decode('utf-8'), games,
-                           NATIVE_TOOLS | native_tools, selection).encode('utf-8')
+                           NATIVE_TOOLS | native_tools, selection, linux_tool).encode('utf-8')
     if updated != original:
         if before:
             backup = config.with_name('config.vdf.limen-' + hashlib.sha256(original).hexdigest() + '.bak')
@@ -394,7 +403,7 @@ def configure_linux_games(root):
         for key, value, *_ in current:
             name = find(value, 'name') if isinstance(value, list) else None
             if (key.isdecimal() and key != '0' and key not in NATIVE_TOOLS | LIBRARY_PACKAGES
-                    and name and name[1] == 'native'):
+                    and name and isinstance(name[1], str) and name[1].lower() in NATIVE_RUNTIME_NAMES):
                 choices[key] = 'windows'
     for appid, version in choices.items():
         # Do not undo later manual Steam overrides when an unrelated title changes.
