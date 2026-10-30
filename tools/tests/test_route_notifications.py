@@ -260,6 +260,7 @@ def steam_fixture(root, gl='opengl-zink-moltenvk'):
     (tool / 'limen-pe-apis').write_text('#!/usr/bin/python3\nprint("d3d11")\n')
     shutil.copyfile(ROOT / 'config/steam-runtime-packages.json',
                     tool / 'steam-runtime-packages.json')
+    shutil.copyfile(ROOT / 'config/online-multiplayer.toml', tool / 'online-multiplayer.toml')
     shutil.copyfile(RUNTIME / 'steam-compat/proton', tool / 'proton')
     (tool / 'proton').chmod(0o755)
     (valve / 'proton').write_text("""import os,json

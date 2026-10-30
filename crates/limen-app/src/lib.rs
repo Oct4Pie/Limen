@@ -13,6 +13,7 @@ pub mod guest_controls;
 pub mod home_state;
 pub mod library_model;
 pub mod library_presentation;
+pub mod linux_games;
 pub mod machine_storage;
 mod metadata_undo;
 pub mod qualification_persistence;

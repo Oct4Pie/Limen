@@ -903,6 +903,8 @@ write_runtime_manifest() {
         /usr/local/bin/limen-steam-observer \
         /usr/local/bin/limen-steam-record \
         /usr/local/bin/limen-steam-policy \
+        /usr/local/bin/limen-steam-builds \
+        /usr/local/share/limen/online-multiplayer.toml \
         /usr/local/bin/limen-title-routes \
         /usr/local/bin/limen-app-discovery \
         /usr/local/bin/limen-add-app \
@@ -916,6 +918,8 @@ write_runtime_manifest() {
         /opt/limen/steam-compat-diagnostics/compatibilitytool.vdf \
         /opt/limen/steam-compat/limen-steam-policy \
         /opt/limen/steam-compat/steam-runtime-packages.json \
+        /opt/limen/steam-compat/online-multiplayer.toml \
+        /opt/limen/steam-compat-diagnostics/online-multiplayer.toml \
         /opt/limen/steam-compat-diagnostics/steam-runtime-packages.json \
         /opt/limen/steam-compat/limen-title-routes \
         /opt/limen/steam-compat/limen-app-discovery \
@@ -1087,8 +1091,10 @@ install -m 0644 "$project_dir/build/runtime/launcher-watch/launcher-process-watc
 install -m 0644 "$project_dir/build/runtime/launcher-watch/build.lock" "$stage/usr/local/bin/launcher-process-watch.build.lock"
 install -m 0755 "$project_dir/guest/runtime/limen-run-logged" "$stage/usr/local/bin/limen-run-logged"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-policy" "$stage/usr/local/bin/limen-steam-policy"
+install -m 0755 "$project_dir/guest/runtime/limen-steam-builds" "$stage/usr/local/bin/limen-steam-builds"
 install -d "$stage/usr/local/share/limen"
 install -m 0644 "$project_dir/config/steam-runtime-packages.json" "$stage/usr/local/share/limen/steam-runtime-packages.json"
+install -m 0644 "$project_dir/config/online-multiplayer.toml" "$stage/usr/local/share/limen/online-multiplayer.toml"
 install -m 0755 "$project_dir/guest/runtime/limen-title-routes" "$stage/usr/local/bin/limen-title-routes"
 install -m 0755 "$project_dir/guest/runtime/limen-app-discovery" "$stage/usr/local/bin/limen-app-discovery"
 install -m 0755 "$project_dir/guest/runtime/limen-add-app" "$stage/usr/local/bin/limen-add-app"
@@ -1145,6 +1151,8 @@ install -m 0644 "$project_dir/guest/runtime/steam-compat-diagnostics/toolmanifes
 for tool in steam-compat steam-compat-diagnostics; do
     install -m 0644 "$project_dir/config/steam-runtime-packages.json" \
         "$stage/opt/limen/$tool/steam-runtime-packages.json"
+    install -m 0644 "$project_dir/config/online-multiplayer.toml" \
+        "$stage/opt/limen/$tool/online-multiplayer.toml"
     for helper in limen-launcher-lifecycle launcher-process-watch.exe launcher-process-watch.build.lock; do
         install -m 0644 "$stage/usr/local/bin/$helper" "$stage/opt/limen/$tool/$helper"
     done
@@ -1520,6 +1528,8 @@ fi
         "$project_dir/build/runtime/launcher-watch/launcher-process-watch.exe" \
         "$project_dir/guest/runtime/limen-run-logged" \
         "$project_dir/guest/runtime/limen-steam-policy" \
+        "$project_dir/guest/runtime/limen-steam-builds" \
+        "$project_dir/config/online-multiplayer.toml" \
         "$project_dir/config/steam-runtime-packages.json" \
         "$project_dir/guest/runtime/limen-title-routes" \
         "$project_dir/guest/runtime/limen-app-discovery" \

@@ -25,6 +25,11 @@ pub(super) struct TitleSettingsViews {
     scroll: Retained<NSScrollView>,
     name: Retained<NSTextField>,
     pub(super) hint: Retained<NSTextField>,
+    pub(super) version: Retained<NSPopUpButton>,
+    pub(super) version_row: Retained<NSView>,
+    pub(super) version_download_row: Retained<NSView>,
+    pub(super) version_download: Retained<NSButton>,
+    pub(super) version_pending: Cell<bool>,
     graphics_heading: Retained<NSTextField>,
     performance_heading: Retained<NSTextField>,
     /// Indexed like `API_FAMILIES`.
@@ -306,6 +311,37 @@ impl AppDelegate {
             ));
             done.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
             viewport.addSubview(&done);
+            let version_row = row(mtm, "Version", "", &mark(mtm));
+            let version = self.sheet_picker(mtm, &version_row, sel!(selectTitleVersion:));
+            for label in ["Windows (Recommended)", "Linux"] {
+                version.addItemWithTitle(&NSString::from_str(label));
+            }
+            content.addSubview(&version_row);
+            let version_download_row = NSView::initWithFrame(
+                NSView::alloc(mtm),
+                NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, 58.0)),
+            );
+            let note = NSTextField::wrappingLabelWithString(
+                &NSString::from_str(limen_app::linux_games::DOWNLOAD_HINT),
+                mtm,
+            );
+            note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+            note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            note.setFrame(NSRect::new(
+                NSPoint::new(24.0, 8.0),
+                NSSize::new(430.0, 42.0),
+            ));
+            version_download_row.addSubview(&note);
+            let version_download = self.sheet_button(mtm, "Download", sel!(downloadLinuxGames:));
+            version_download.setToolTip(Some(&NSString::from_str(
+                limen_app::linux_games::DOWNLOAD_HINT,
+            )));
+            version_download.setFrame(NSRect::new(
+                NSPoint::new(470.0, 14.0),
+                NSSize::new(106.0, 28.0),
+            ));
+            version_download_row.addSubview(&version_download);
+            content.addSubview(&version_download_row);
             TitleSettingsViews {
                 window,
                 #[cfg(feature = "developer-tools")]
@@ -313,6 +349,11 @@ impl AppDelegate {
                 scroll,
                 name,
                 hint,
+                version,
+                version_row,
+                version_download_row,
+                version_download,
+                version_pending: Cell::new(false),
                 graphics_heading,
                 performance_heading,
                 apis,
@@ -352,6 +393,23 @@ impl AppDelegate {
             .get()
             .context("Settings closed")?;
         let id = views.title_id.borrow().clone();
+        let linux =
+            limen_app::linux_games::LinuxGames::for_disk(&self.ivars().disks.default_disk_path());
+        let supports_linux = linux.supports_linux(&id).unwrap_or(false);
+        let installed = linux.installed()?;
+        let state = linux.state()?;
+        let selected = views.version_pending.get()
+            || state.versions.get(id.trim_start_matches("steam-"))
+                == Some(&limen_app::linux_games::Version::Linux);
+        views.version.selectItemAtIndex(isize::from(selected));
+        views.version_row.setHidden(!supports_linux);
+        views
+            .version_download_row
+            .setHidden(!supports_linux || !selected || installed);
+        views.version_download.setEnabled(
+            self.ivars().linux_games_worker.borrow().is_none()
+                && self.ivars().resources.linux_games_requirement().is_file(),
+        );
         let model = self.library_model()?;
         let capabilities = self.ivars().controller.borrow().capabilities().cloned();
         let rows = model.title_api_settings(&id, capabilities.as_ref())?;
@@ -480,6 +538,14 @@ impl AppDelegate {
         y += 24.0;
         placed.push((&views.hint, y, 16.0));
         y += 34.0;
+        if !views.version_row.isHidden() {
+            placed.push((&views.version_row, y, 34.0));
+            y += 34.0;
+        }
+        if !views.version_download_row.isHidden() {
+            placed.push((&views.version_download_row, y, 58.0));
+            y += 58.0;
+        }
         placed.push((&views.graphics_heading, y, 18.0));
         y += 24.0;
         let mut ordered: Vec<usize> = detected.to_vec();

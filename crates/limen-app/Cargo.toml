@@ -38,6 +38,9 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
   "NSApplication",
+  "NSAppearance",
+  "NSGraphicsContext",
+  "NSBezierPath",
   "NSAlert",
   "NSButton",
   "NSBox",

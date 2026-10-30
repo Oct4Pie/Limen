@@ -274,6 +274,9 @@ ln -s 'GLESv2.framework/Versions/Current/GLESv2' "$frameworks/libGLESv2.dylib"
 python3 "$project_dir/tools/public_material.py" catalogue \
     "$project_dir/config/graphics-catalogue.toml" "$project_dir/config/graphics-catalogue-product.toml" --check
 cp "$project_dir/config/graphics-catalogue-product.toml" "$resources/config/graphics-catalogue.toml"
+if test -n "${LIMEN_LINUX_GAMES_REQUIREMENT:-}"; then
+    cp "$LIMEN_LINUX_GAMES_REQUIREMENT" "$resources/config/linux-games.json"
+fi
 cp "$graphics_records/host.json" "$resources/config/host-graphics-provenance.json"
 cp "$graphics_records/guest.json" "$resources/config/guest-graphics-provenance.json"
 if test -n "${LIMEN_PRERELEASE_SETTINGS_POLICY:-}"; then

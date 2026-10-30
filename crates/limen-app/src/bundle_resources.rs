@@ -34,6 +34,10 @@ pub struct GraphicsLaunchArtifacts {
 
 impl BundleResources {
     #[must_use]
+    pub fn linux_games_requirement(&self) -> PathBuf {
+        self.contents.join("Resources/config/linux-games.json")
+    }
+    #[must_use]
     pub fn update_config(&self) -> PathBuf {
         self.contents.join("Resources/config/app-updates.json")
     }

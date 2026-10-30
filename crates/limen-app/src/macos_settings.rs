@@ -14,6 +14,8 @@ mod library_ui;
 mod telemetry_ui;
 use anyhow::{Context, Result};
 use library_ui::LibraryViews;
+#[path = "macos_linux_games.rs"]
+mod linux_games_ui;
 #[path = "macos_title_settings.rs"]
 mod title_settings_ui;
 use limen_app::settings_model::{SettingsModel, default_application_support};
@@ -189,6 +191,10 @@ struct PreferencePickers {
     update_backup: Retained<NSPopUpButton>,
     delete_backup: Retained<NSButton>,
     storage_summary: Retained<NSTextField>,
+    linux_games_button: Retained<NSButton>,
+    linux_games_size: Retained<NSTextField>,
+    #[cfg(feature = "developer-tools")]
+    linux_games_group: Retained<NSView>,
     telemetry_sharing: Retained<NSPopUpButton>,
     update_channel: Retained<NSPopUpButton>,
     update_checks: Retained<NSPopUpButton>,
@@ -217,6 +223,12 @@ struct BootPreparation {
     receiver: Receiver<std::result::Result<(PreparedDisk, StorageMaintenance), SetupFailure>>,
     control: SetupControl,
     last_progress: Option<SetupProgress>,
+}
+
+struct LinuxGamesWorker {
+    receiver: Receiver<std::result::Result<(), String>>,
+    control: SetupControl,
+    pending_titles: Vec<String>,
 }
 
 type AppUpdateResult = std::result::Result<Option<limen_core::updates::UpdateFeed>, String>;
@@ -251,6 +263,9 @@ struct AppDelegateIvars {
     recovery: RefCell<AsyncDiskRecovery>,
     recovery_service: Arc<DiskRecoveryService>,
     storage_worker: RefCell<Option<Receiver<std::result::Result<String, String>>>>,
+    linux_games_worker: RefCell<Option<LinuxGamesWorker>>,
+    linux_games_checked: Cell<bool>,
+    linux_games_pruned: Cell<bool>,
     app_update: RefCell<Option<Receiver<AppUpdateResult>>>,
     app_update_started: Cell<bool>,
     app_update_explicit: Cell<bool>,
@@ -286,7 +301,19 @@ define_class!(
             &self,
             _application: &NSApplication,
         ) -> NSApplicationTerminateReply {
-            if self.ivars().boot_preparation.borrow().is_some() {
+            if self.ivars().linux_games_worker.borrow().is_some() {
+                if let Some(worker) = self.ivars().linux_games_worker.borrow().as_ref() {
+                    worker.control.cancel();
+                }
+                if let Some(preparation) = self.ivars().boot_preparation.borrow().as_ref() {
+                    preparation.control.cancel();
+                }
+                if self.ivars().controller.borrow().owns_process() {
+                    self.ivars().controller.borrow_mut().request_quit();
+                }
+                self.ivars().termination_pending.set(true);
+                NSApplicationTerminateReply::TerminateLater
+            } else if self.ivars().boot_preparation.borrow().is_some() {
                 // Ask the worker to reap its owned downloader/extractor and
                 // clean unpublished staging before AppKit exits. Keep partial
                 // download bytes for resume on the next ordinary launch.
@@ -1344,6 +1371,7 @@ define_class!(
 
         #[unsafe(method(pollRecoveryTimer:))]
         fn poll_recovery_timer(&self, _sender: &AnyObject) {
+            self.poll_linux_games();
             self.poll_game_crashes();
             self.poll_app_update();
             let storage_result = poll_storage_result(&mut self.ivars().storage_worker.borrow_mut());
@@ -1389,6 +1417,7 @@ define_class!(
             self.poll_route_prompt();
 
             if self.ivars().termination_pending.get()
+                && self.ivars().linux_games_worker.borrow().is_none()
                 && self.vm_is_inactive()
                 && self.ivars().controller.borrow_mut().poll_telemetry_shutdown()
             {
@@ -1655,6 +1684,7 @@ define_class!(
                     "Choose this app’s executable to finish setup.");
                 let views = self.create_title_settings_window(self.mtm());
                 if *views.title_id.borrow() != id {
+                    views.version_pending.set(false);
                     views.show_all_apis.set(false);
                     views.show_advanced.set(false);
                 }
@@ -1679,6 +1709,46 @@ define_class!(
                 views.window.orderOut(None);
             }
             self.refresh_library_contents();
+        }
+
+        #[unsafe(method(selectTitleVersion:))]
+        fn select_title_version(&self, _sender: &AnyObject) {
+            let result = (|| -> Result<()> {
+                let views = self.ivars().title_settings_views.get().context("Settings closed")?;
+                let linux = limen_app::linux_games::LinuxGames::for_disk(&self.ivars().disks.default_disk_path());
+                let selected = views.version.indexOfSelectedItem() == 1;
+                views.version_pending.set(selected && !linux.installed()?);
+                if let Some(worker) = self.ivars().linux_games_worker.borrow_mut().as_mut() {
+                    let title = views.title_id.borrow();
+                    worker.pending_titles.retain(|id| id != &*title);
+                    if views.version_pending.get() { worker.pending_titles.push(title.clone()); }
+                }
+                if !views.version_pending.get() {
+                    linux.select(&views.title_id.borrow(), if selected {
+                        limen_app::linux_games::Version::Linux
+                    } else { limen_app::linux_games::Version::Windows })?;
+                }
+                self.refresh_title_settings()
+            })();
+            self.title_settings_result(result);
+        }
+
+        #[unsafe(method(downloadLinuxGames:))]
+        fn download_linux_games(&self, _sender: &AnyObject) {
+            self.start_linux_games_download();
+        }
+
+        #[unsafe(method(changeLinuxGames:))]
+        fn change_linux_games(&self, _sender: &AnyObject) {
+            let linux = limen_app::linux_games::LinuxGames::for_disk(&self.ivars().disks.default_disk_path());
+            if linux.installed().unwrap_or(false) {
+                if let Err(error) = linux.remove(self.vm_is_inactive()) {
+                    eprintln!("Linux Games removal: {error:#}");
+                }
+                if let Some(views) = self.ivars().title_settings_views.get() { views.version_pending.set(false); }
+                self.refresh_linux_games();
+                let _ = self.refresh_title_settings();
+            } else { self.start_linux_games_download(); }
         }
 
         #[unsafe(method(toggleTitleApis:))]
@@ -1747,6 +1817,14 @@ define_class!(
                 let views = self.ivars().title_settings_views.get().context("Settings closed")?;
                 let id = views.title_id.borrow().clone();
                 self.library_model()?.revert_title_graphics_stack(&id)?;
+                if let Some(worker) = self.ivars().linux_games_worker.borrow_mut().as_mut() {
+                    worker.pending_titles.retain(|title| title != &id);
+                }
+                if limen_app::vm_service::steam_app_id(&id).is_ok() {
+                    limen_app::linux_games::LinuxGames::for_disk(&self.ivars().disks.default_disk_path())
+                        .select(&id, limen_app::linux_games::Version::Windows)?;
+                }
+                views.version_pending.set(false);
                 views.show_all_apis.set(false);
                 views.show_advanced.set(false);
                 self.publish_title_routes()?;
@@ -2103,6 +2181,9 @@ impl AppDelegate {
             recovery: RefCell::new(AsyncDiskRecovery::default()),
             recovery_service,
             storage_worker: RefCell::new(None),
+            linux_games_worker: RefCell::new(None),
+            linux_games_checked: Cell::new(false),
+            linux_games_pruned: Cell::new(false),
             app_update: RefCell::new(None),
             app_update_started: Cell::new(false),
             app_update_explicit: Cell::new(false),
@@ -3838,6 +3919,35 @@ impl AppDelegate {
                 .unwrap_or_else(|error| format!("{error:#}")),
             40.0,
         );
+        let linux_group = general.group(2);
+        let linux_games_button =
+            general.buttons(&linux_group, 0, "Linux Games", "", &["Download"])[0].clone();
+        linux_games_button.setToolTip(Some(&NSString::from_str(
+            limen_app::linux_games::DOWNLOAD_HINT,
+        )));
+        unsafe {
+            linux_games_button.setTarget(Some(self));
+            linux_games_button.setAction(Some(sel!(changeLinuxGames:)));
+        }
+        let linux_games_size = NSTextField::labelWithString(&NSString::from_str(""), mtm);
+        linux_games_size.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        linux_games_size.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        linux_games_size.setFrame(NSRect::new(
+            NSPoint::new(16.0, 64.0),
+            NSSize::new(300.0, 17.0),
+        ));
+        linux_group.addSubview(&linux_games_size);
+        let linux_description = NSTextField::wrappingLabelWithString(
+            &NSString::from_str(limen_app::linux_games::DESCRIPTION),
+            mtm,
+        );
+        linux_description.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        linux_description.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        linux_description.setFrame(NSRect::new(
+            NSPoint::new(16.0, 8.0),
+            NSSize::new(544.0, 38.0),
+        ));
+        linux_group.addSubview(&linux_description);
         general.section("Updates");
         let group = general.group(3);
         let update_channel = self.bind_settings_choice(
@@ -4326,6 +4436,10 @@ impl AppDelegate {
             update_backup,
             delete_backup: storage_buttons[0].clone(),
             storage_summary,
+            linux_games_button,
+            linux_games_size,
+            #[cfg(feature = "developer-tools")]
+            linux_games_group: linux_group,
             telemetry_sharing,
             update_channel,
             update_checks,
@@ -6346,7 +6460,10 @@ fn set_settings_route_tooltips(
 #[cfg(feature = "developer-tools")]
 fn snapshot_native_view(view: &NSView, name: &str) -> Result<()> {
     use objc2::AnyThread;
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
+    use objc2_app_kit::{
+        NSAppearanceCustomization, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep,
+        NSDeviceRGBColorSpace, NSGraphicsContext,
+    };
     use objc2_foundation::NSDictionary;
     let Some(directory) = std::env::var_os("LIMEN_NATIVE_VIEW_SNAPSHOT_DIR") else {
         return Ok(());
@@ -6362,7 +6479,18 @@ fn snapshot_native_view(view: &NSView, name: &str) -> Result<()> {
                 (size.height * f64::from(scale)) as isize, 8, 4, true, false, NSDeviceRGBColorSpace, 0, 0)
         }.context("Snapshot allocation failed")?;
         bitmap.setSize(size);
-        view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
+        let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)
+            .context("Snapshot graphics context failed")?;
+        let draw = block2::StackBlock::new(|| {
+            NSGraphicsContext::saveGraphicsState_class();
+            NSGraphicsContext::setCurrentContext(Some(&context));
+            NSColor::windowBackgroundColor().setFill();
+            NSBezierPath::fillRect(view.bounds());
+            view.displayRectIgnoringOpacity_inContext(view.bounds(), &context);
+            NSGraphicsContext::restoreGraphicsState_class();
+        });
+        view.effectiveAppearance()
+            .performAsCurrentDrawingAppearance(&draw);
         let data = unsafe {
             bitmap.representationUsingType_properties(
                 NSBitmapImageFileType::PNG,
@@ -6958,6 +7086,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     }
     check_settings_panes(settings)?;
     check_title_settings(&delegate)?;
+    linux_games_ui::check_offscreen(&delegate)?;
     delegate.check_crash_views()?;
     delegate.check_online_note()?;
     anyhow::ensure!(

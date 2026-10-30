@@ -210,7 +210,16 @@ if test -e "$sdk_link" || test -L "$sdk_link"; then
 else
     ln -s "$steam_root/linuxarm64" "$sdk_link"
 fi
+# Steam reads mappings and its graphics-provider environment at startup only.
+# Request normal exit; a refused or unfinished exit keeps the change pending.
+if python3 -I /usr/local/bin/limen-steam-policy linux-games-pending "$steam_root"; then
+    if pidof steam >/dev/null 2>&1; then
+        python3 -I /usr/local/bin/limen-steam-observer --quit "$native_steam" --graceful
+    fi
+fi
 python3 -I /usr/local/bin/limen-steam-policy configure "$steam_root"
+linux_games_env=$(python3 -I /usr/local/bin/limen-steam-policy linux-games-env)
+eval "$linux_games_env"
 flock -u 9
 exec 9>&-
 export STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam_root"

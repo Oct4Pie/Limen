@@ -27,6 +27,53 @@ loader.exec_module(policy)
 
 
 class SteamPolicyTests(unittest.TestCase):
+    def test_linux_package_generation_keeps_overrides_and_removal_resets_all_native_games(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'Steam'
+            settings = Path(temporary) / 'settings/linux-games.json'
+            settings.parent.mkdir()
+            provider = settings.parent / ('linux-games/versions/' + 'a' * 64) / 'graphics_provider.json'
+            provider.parent.mkdir(parents=True)
+            provider.write_text('{}')
+            state = dict(schema_version=1, generation='b' * 32, installed='a' * 64,
+                         versions={'380840': 'linux', '440': 'windows'})
+            settings.write_text(json.dumps(state))
+            with patch.object(policy, 'LINUX_GAMES', settings), patch.object(policy.subprocess, 'run') as process:
+                process.return_value.returncode = 1
+                policy.configure_linux_games(root)
+                config = root / 'config/config.vdf'
+                self.assertIn('"native"', config.read_text())
+                # Later player changes survive the same acknowledged generation.
+                policy.enforce(root, ('440', 'linux'))
+                before = config.read_bytes()
+                policy.configure_linux_games(root)
+                self.assertEqual(config.read_bytes(), before)
+                # Remove resets both managed and manually selected native games.
+                state.update(generation='c' * 32, installed=None, versions={'380840': 'windows', '440': 'windows'})
+                settings.write_text(json.dumps(state))
+                policy.configure_linux_games(root)
+                tree = policy.parse(config.read_text())
+                for key in policy.PATH:
+                    tree = policy.find(tree, key)[1]
+                for appid in ('380840', '440'):
+                    self.assertEqual(policy.find(policy.find(tree, appid)[1], 'name')[1], policy.TOOL)
+                process.return_value.returncode = 0
+                state.update(generation='d' * 32)
+                settings.write_text(json.dumps(state))
+                with self.assertRaisesRegex(ValueError, 'Steam must exit'):
+                    policy.configure_linux_games(root)
+
+    def test_reviewed_windows_arguments_preserve_user_options_and_exclude_linux(self):
+        user = ['waitforexitandrun', '/games/tf_win64.exe', '-steam', '+foo', 'quoted option']
+        self.assertEqual(policy.windows_arguments(user, {'SteamAppId': '440'}), [*user, '-insecure'])
+        self.assertEqual(user[-1], 'quoted option')
+        explicit = [*user, '-insecure']
+        self.assertEqual(policy.windows_arguments(explicit, {'SteamAppId': '440'}), explicit)
+        for arguments, env in ((user, {'SteamAppId': '380840'}),
+                               (['run', '/games/tf_linux64', '-steam'], {'SteamAppId': '440'}),
+                               (['getcompatpath', '/games/tf_win64.exe'], {'SteamAppId': '440'})):
+            self.assertEqual(policy.windows_arguments(arguments, env), arguments)
+
     def test_relocated_steam_tool_loads_its_adjacent_package_catalogue(self):
         with tempfile.TemporaryDirectory() as temporary:
             tool = Path(temporary) / 'compat-tool'

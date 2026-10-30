@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import ast
 
 TOOL = "limen-proton-11.0-2c"
 # The same runtime with one game's diagnostics on. A player picks it in a
@@ -38,6 +39,7 @@ PATH = ("InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping")
 TOKEN = re.compile(r'\s+|//[^\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"]+')
 VERSION_REQUEST = Path('/mnt/mac/Shared/LimenSettings/steam-title-version.json')
 VERSION_RESULT = Path('/mnt/mac/Shared/LimenLogs/steam-title-version.json')
+LINUX_GAMES = Path('/mnt/mac/Shared/LimenSettings/linux-games.json')
 
 
 def parse(text):
@@ -294,6 +296,8 @@ def configure(root):
     Result export can be retried without reapplying the selection. The host
     must match request_id and state, never treat a stale result as success.
     """
+    configure_linux_games(root)
+    export_builds(root)
     if not VERSION_REQUEST.exists() and not VERSION_REQUEST.is_symlink():
         return enforce(root)
     if subprocess.run(['pidof', 'steam'], stdout=subprocess.DEVNULL).returncode == 0:
@@ -336,6 +340,79 @@ def configure(root):
     except (ValueError, OSError):
         # The guest receipt still prevents replay if the log share is absent.
         print('LIMEN_STEAM_VERSION_RESULT_UNAVAILABLE', file=sys.stderr, flush=True)
+
+
+def linux_games_state(path=None):
+    path = LINUX_GAMES if path is None else path
+    if not path.exists():
+        return None
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+        raise ValueError('invalid Linux games state')
+    state = json.loads(path.read_text())
+    if (set(state) != {'schema_version', 'generation', 'installed', 'versions'}
+            or state['schema_version'] != 1
+            or not re.fullmatch('[0-9a-f]{32}', state['generation'])
+            or (state['installed'] is not None and not re.fullmatch('[0-9a-f]{64}', state['installed']))
+            or not isinstance(state['versions'], dict) or len(state['versions']) > 512
+            or any(not re.fullmatch('[1-9][0-9]{0,9}', key) or int(key) > 0xffffffff
+                   or key in NATIVE_TOOLS | LIBRARY_PACKAGES or value not in ('windows', 'linux')
+                   for key, value in state['versions'].items())):
+        raise ValueError('invalid Linux games state')
+    if state['installed'] is None and 'linux' in state['versions'].values():
+        raise ValueError('Linux games package is missing')
+    return state
+
+
+def linux_games_pending(root):
+    state = linux_games_state()
+    if state is None:
+        return False
+    receipt = root / 'config/limen-linux-games-receipt.json'
+    return not receipt.is_file() or json.loads(receipt.read_text()) != state
+
+
+def configure_linux_games(root):
+    state = linux_games_state()
+    if state is None or not linux_games_pending(root):
+        return
+    if subprocess.run(['pidof', 'steam'], stdout=subprocess.DEVNULL).returncode == 0:
+        raise ValueError('Steam must exit before changing game versions')
+    receipt = root / 'config/limen-linux-games-receipt.json'
+    old = json.loads(receipt.read_text()) if receipt.is_file() else {}
+    if state['installed'] is not None:
+        provider = LINUX_GAMES.parent / 'linux-games/versions' / state['installed'] / 'graphics_provider.json'
+        if not provider.is_file():
+            raise ValueError('Linux graphics provider is missing')
+    choices = dict(state['versions'])
+    if state['installed'] is None:
+        # Removal also resets explicit native choices made inside Steam itself.
+        config = root / 'config/config.vdf'
+        current = parse(config.read_text()) if config.exists() else []
+        for key in PATH:
+            pair = find(current, key)
+            current = pair[1] if pair and isinstance(pair[1], list) else []
+        for key, value, *_ in current:
+            name = find(value, 'name') if isinstance(value, list) else None
+            if (key.isdecimal() and key != '0' and key not in NATIVE_TOOLS | LIBRARY_PACKAGES
+                    and name and name[1] == 'native'):
+                choices[key] = 'windows'
+    for appid, version in choices.items():
+        # Do not undo later manual Steam overrides when an unrelated title changes.
+        if (state['installed'] is None or old.get('versions', {}).get(appid) != version):
+            enforce(root, (appid, version))
+    atomic_json(receipt, state)
+
+
+def export_builds(root):
+    helper = Path(__file__).with_name('limen-steam-builds')
+    if not helper.is_file():
+        return
+    try:
+        builds = runpy.run_path(str(helper))['linux_builds'](root, installed_ids(root))
+        atomic_json(VERSION_RESULT.with_name('steam-builds.json'),
+                    dict(schema_version=1, linux=sorted(key for key, value in builds.items() if value)))
+    except (ValueError, OSError):
+        print('LIMEN_STEAM_BUILDS_UNAVAILABLE', file=sys.stderr)
 
 
 def sanitize(environment):
@@ -460,11 +537,48 @@ def title_config(environment, replay_appid=None):
     return environment
 
 
+def windows_arguments(arguments, environment):
+    """Keep offline modes usable for reviewed Windows titles.
+
+    This boundary belongs only to Limen's Proton tool. Native FEX tools never
+    call it. Check the Windows target too, and never rewrite Launch Options.
+    """
+    appid = environment.get('SteamAppId', environment.get('SteamGameId', ''))
+    if (not appid.isdecimal() or len(arguments) < 2 or arguments[0] not in ('run', 'waitforexitandrun')
+            or not arguments[1].lower().endswith('.exe')):
+        return arguments
+    catalogue = next((p for p in (
+        Path(__file__).resolve().with_name('online-multiplayer.toml'),
+        Path('/usr/local/share/limen/online-multiplayer.toml'),
+        Path(__file__).resolve().parents[2] / 'config/online-multiplayer.toml',
+    ) if p.is_file()), None)
+    if catalogue is None:
+        raise FileNotFoundError('online multiplayer catalogue is missing')
+    # This reviewed catalogue intentionally uses only one integer-array key.
+    # Keep host fixture controls compatible with macOS's Python 3.9 too.
+    text = re.sub(r'#[^\n]*', '', catalogue.read_text()).strip()
+    match = re.fullmatch(r'steam_app_ids\s*=\s*(\[[0-9,\s]*\])', text)
+    if match is None:
+        raise ValueError('invalid online multiplayer catalogue')
+    reviewed = ast.literal_eval(match[1])
+    if appid.isdecimal() and int(appid) in reviewed and '-insecure' not in arguments[2:]:
+        return [*arguments, '-insecure']
+    return arguments
+
+
 def main():
     if sys.argv[1] == 'configure':
         configure(Path(sys.argv[2]))
     elif sys.argv[1] == 'select-version' and len(sys.argv) == 5:
         enforce(Path(sys.argv[2]), (sys.argv[3], sys.argv[4]))
+    elif sys.argv[1] == 'linux-games-pending' and len(sys.argv) == 3:
+        sys.exit(0 if linux_games_pending(Path(sys.argv[2])) else 1)
+    elif sys.argv[1] == 'linux-games-env':
+        state = linux_games_state()
+        if state and state['installed']:
+            provider = LINUX_GAMES.parent / 'linux-games/versions' / state['installed'] / 'graphics_provider.json'
+            print('export STEAM_COMPAT_GRAPHICS_PROVIDER=' + shlex.quote(str(provider)))
+            print('export STEAM_COMPAT_FEX_CONFIG=ThunksDB_GL:0,ThunksDB_Vulkan:0')
     elif sys.argv[1] == 'title-config':
         replay_appid = None
         if len(sys.argv) != 2:
@@ -517,7 +631,10 @@ def main():
                                    DXVK_SHADER_CACHE='1', DXVK_SHADER_CACHE_PATH=cache+'/dxvk',
                                    VKD3D_SHADER_CACHE_PATH=cache+'/vkd3d')
         mode = '--shader-replay' if sys.argv[1] == 'replay' else '--steam'
-        os.execve(str(tool / 'proton-run'), ['proton-run', mode, *sys.argv[2:]], environment)
+        arguments = sys.argv[2:]
+        if sys.argv[1] == 'run':
+            arguments = windows_arguments(arguments, environment)
+        os.execve(str(tool / 'proton-run'), ['proton-run', mode, *arguments], environment)
     else:
         raise ValueError('unknown Steam policy operation')
 
