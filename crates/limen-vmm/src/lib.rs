@@ -41,6 +41,8 @@ pub fn check_gfxstream_presenter(fd: i32, metadata: &std::path::Path) -> Result<
 pub fn check_gfxstream_scanout() -> Result<()> {
     virtio::scanout_check::run()
 }
+#[cfg(all(target_os = "macos", feature = "venus"))]
+mod frame_timeline;
 #[cfg(target_os = "macos")]
 mod guest_failure;
 #[cfg(target_os = "macos")]

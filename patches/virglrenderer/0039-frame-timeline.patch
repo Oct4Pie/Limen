@@ -1,0 +1,119 @@
+Subject: [PATCH] local opt-in frame timeline instrumentation
+
+Ring offsets join transport without changing the wire ABI. No synchronization
+policy changes. One isolated synchronous clock probe per second when enabled.
+
+--- a/src/venus/vkr_cs.h
++++ b/src/venus/vkr_cs.h
+@@ -62,6 +62,7 @@
+ 
+ struct vkr_cs_decoder {
+    uint64_t limen_ring_id;
++   uint32_t limen_ring_pos;
+    uint32_t command_type;
+    uint32_t command_flags;
+    const struct hash_table *object_table;
+--- a/src/venus/vkr_ring.c
++++ b/src/venus/vkr_ring.c
+@@ -229,6 +229,7 @@
+    vkr_cs_decoder_set_buffer_stream(dec, buffer, size);
+ 
+    while (vkr_cs_decoder_has_command(dec)) {
++      dec->limen_ring_pos=ring_head+(dec->cur-buffer);
+       vn_dispatch_command(&ring->dispatch);
+       if (vkr_cs_decoder_get_fatal(dec)) {
+          vkr_log("ring_submit_cmd: vn_dispatch_command failed");
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -707,6 +707,16 @@
+          }
+       lane[i] = '\0';
+    }
++   /* Only a guest launch carrying a validated session opts this worker in. */
++   const char *root=getenv("LIMEN_FRAME_TIMELINE_SESSIONS");
++   if(root && debug_len>=36 && debug_len<128) {
++      char name[128]={0}; memcpy(name,debug_name,debug_len);
++      char *tag=strstr(name,":ft=");
++      if(tag && strlen(tag+4)==32 && strspn(tag+4,"0123456789abcdef")==32) {
++         setenv("LIMEN_FRAME_TIMELINE_SESSION",tag+4,1);
++         setenv("LIMEN_FRAME_TIMELINE_DIR",root,1);
++      }
++   }
+    bool ret = vkr_library_load_lane(&ctx->vulkan_library, lane[0] ? lane : NULL);
+    if (!ret) {
+       free(ctx);
+--- a/src/venus/vkr_queue.c
++++ b/src/venus/vkr_queue.c
+@@ -3,6 +3,8 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#define LFT_STREAM "host-queue"
++#include "limen_frame_timeline.h"
+ #include "vkr_queue.h"
+ 
+ #include "venus-protocol/vn_protocol_renderer_queue.h"
+@@ -82,7 +84,9 @@
+ vkr_queue_sync_retire(struct vkr_queue *queue, struct vkr_queue_sync *sync)
+ {
+    TRACE_FUNC();
++   lft_emit(LFT_RETIRE_BEGIN,0,0,queue->base.id,sync->ring_idx,sync->fence_id,queue->context->ctx_id,0);
+    queue->context->retire_fence(queue->context->ctx_id, sync->ring_idx, sync->fence_id);
++   lft_emit(LFT_RETIRE_END,0,0,queue->base.id,sync->ring_idx,sync->fence_id,queue->context->ctx_id,0);
+    vkr_device_free_queue_sync(queue->device, sync);
+ }
+ 
+@@ -102,6 +106,7 @@
+       return false;
+ 
+    mtx_lock(&queue->vk_mutex);
++   lft_emit(21,0,0,queue->base.id,ring_idx,fence_id,queue->context->ctx_id,0);
+    VkResult result = vkr_diagnostic_device_lost(queue->context, dev, "submit")
+                         ? VK_ERROR_DEVICE_LOST
+                         : vk->QueueSubmit(queue->base.handle.queue, 0, NULL, sync->fence);
+@@ -420,6 +425,9 @@
+    struct vkr_queue *queue = vkr_queue_from_handle(args->queue);
+    struct vn_device_proc_table *vk = &queue->device->proc_table;
+ 
++   const struct vkr_cs_decoder *dec=(const void *)dispatch->decoder;
++   lft_emit(LFT_RECEIVE,0,0,dec->limen_ring_id,dec->limen_ring_pos,
++      queue->base.id,(uintptr_t)args->fence,queue->context->ctx_id);
+    vn_replace_vkQueueSubmit_args_handle(args);
+ 
+    if (vkr_pipeline_failure_result(dispatch, queue->device, &args->ret))
+@@ -430,6 +438,8 @@
+       vkr_diagnostic_device_lost(queue->context, queue->device, "submit")
+          ? VK_ERROR_DEVICE_LOST
+          : vk->QueueSubmit(args->queue, args->submitCount, args->pSubmits, args->fence);
++   lft_emit(LFT_DISPATCH_END,0,0,dec->limen_ring_id,dec->limen_ring_pos,
++      queue->base.id,args->ret,queue->context->ctx_id);
+    mtx_unlock(&queue->vk_mutex);
+ }
+ 
+@@ -471,6 +481,9 @@
+    struct vkr_queue *queue = vkr_queue_from_handle(args->queue);
+    struct vn_device_proc_table *vk = &queue->device->proc_table;
+ 
++   const struct vkr_cs_decoder *dec=(const void *)dispatch->decoder;
++   lft_emit(LFT_RECEIVE,0,0,dec->limen_ring_id,dec->limen_ring_pos,
++      queue->base.id,(uintptr_t)args->fence,queue->context->ctx_id);
+    vn_replace_vkQueueSubmit2_args_handle(args);
+ 
+    if (vkr_pipeline_failure_result(dispatch, queue->device, &args->ret))
+@@ -481,6 +494,8 @@
+       vkr_diagnostic_device_lost(queue->context, queue->device, "submit")
+          ? VK_ERROR_DEVICE_LOST
+          : vk->QueueSubmit2(args->queue, args->submitCount, args->pSubmits, args->fence);
++   lft_emit(LFT_DISPATCH_END,0,0,dec->limen_ring_id,dec->limen_ring_pos,
++      queue->base.id,args->ret,queue->context->ctx_id);
+    mtx_unlock(&queue->vk_mutex);
+ }
+ 
+@@ -615,6 +630,7 @@
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   lft_emit(LFT_CLOCK_HOST,0,args->pSignalInfo->value,vkr_semaphore_from_handle(args->pSignalInfo->semaphore)->base.id,0,0,0,0);
+    vn_replace_vkSignalSemaphore_args_handle(args);
+    args->ret = vk->SignalSemaphore(args->device, args->pSignalInfo);
+ }

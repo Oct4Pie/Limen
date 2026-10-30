@@ -943,6 +943,13 @@ if test -z "$msc_sdk"; then
     test "$(shasum -a 256 "$render_restart_patch" | awk '{print $1}')" = "$render_restart_patch_sha256"
     git -C "$build_source_dir" apply "$render_restart_patch"
 fi
+timeline_patch="$project_dir/patches/kosmickrisp/0166-frame-timeline.patch"
+timeline_header="$project_dir/tools/limen_frame_timeline.h"
+test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = ed9d79a0d23274424804e9497ea47dbb0b8eb70191836a97f0c0a8122981c071 || exit 1
+test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 20a0439b2886f63e879da3af7a74d9bf1ae14bbf5401f6a45d6f44d8f32deba5 || exit 1
+git -C "$build_source_dir" apply "$timeline_patch"
+cp "$timeline_header" "$build_source_dir/src/kosmickrisp/bridge/limen_frame_timeline.h"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/mtl_command_queue.m src/kosmickrisp/bridge/limen_frame_timeline.h | LC_ALL=C sort -u)
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
     {
@@ -1054,6 +1061,8 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'meson_buildtype=%s\n' "$build_type"
+    printf 'frame_timeline_patch_sha256=%s\n' "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')"
+    printf 'frame_timeline_header_sha256=%s\n' "$(shasum -a 256 "$timeline_header" | awk '{print $1}')"
     printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch15_name" "$patch30_name" "$patch31_name" "$patch32_name" "$patch34_name" "$patch35_name" "$patch36_name"
     printf 'steamac_patch_set=0050,0051,0052,0053,0054,0055,0056,0057,0058,0059,0060,0061,0062,0063,0064,0065,0066\n'
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"

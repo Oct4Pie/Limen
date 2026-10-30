@@ -228,7 +228,7 @@ case "$reuse_mesa" in
         if test "$desktop_zink" = 1; then
             venus_reuse_patches="$venus_reuse_patches 0007-venus-wsi-renderable-modifiers.patch 0008-venus-wsi-prime-native-linear-pitch.patch"
         fi
-        venus_reuse_patches="$venus_reuse_patches 0027-venus-draw-frame-marker.patch 0028-venus-compute-pipeline-trace.patch 0029-venus-app-compilation-policy.patch 0030-venus-title-submit-serialization.patch"
+        venus_reuse_patches="$venus_reuse_patches 0027-venus-draw-frame-marker.patch 0028-venus-compute-pipeline-trace.patch 0029-venus-app-compilation-policy.patch 0030-venus-title-submit-serialization.patch 0031-venus-frame-timeline.patch"
         for patch in $venus_reuse_patches; do
             patch_path="$project_dir/patches/mesa/$patch"
             patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
@@ -240,6 +240,11 @@ case "$reuse_mesa" in
             ' "$venus_runtime/build.lock"
         done
         policy_header_hash=$(shasum -a 256 "$project_dir/tools/limen_compilation_policy.h" | awk '{print $1}')
+        timeline_header_hash=$(shasum -a 256 "$project_dir/tools/limen_frame_timeline.h" | awk '{print $1}')
+        awk -v hash="$timeline_header_hash" '
+            $1 == hash && $2 ~ /\/tools\/limen_frame_timeline.h$/ { found = 1 }
+            END { exit !found }
+        ' "$venus_runtime/build.lock"
         awk -v hash="$policy_header_hash" '
             $1 == hash && $2 ~ /\/tools\/limen_compilation_policy.h$/ { found = 1 }
             END { exit !found }
@@ -849,7 +854,8 @@ write_runtime_manifest() {
         "$project_dir/patches/mesa/0027-venus-draw-frame-marker.patch" \
         "$project_dir/patches/mesa/0028-venus-compute-pipeline-trace.patch" \
         "$project_dir/patches/mesa/0029-venus-app-compilation-policy.patch" \
-        "$project_dir/patches/mesa/0030-venus-title-submit-serialization.patch"
+        "$project_dir/patches/mesa/0030-venus-title-submit-serialization.patch" \
+        "$project_dir/patches/mesa/0031-venus-frame-timeline.patch"
     case "$runtime_variant" in
         baseline|mesa-26.2.3|mesa-26.2-stable|vkd3d-3.0.1)
             write_component_patches venus \

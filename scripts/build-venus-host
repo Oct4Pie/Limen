@@ -4,6 +4,10 @@ set -eu
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 . "$project_dir/scripts/lib/public-build-env"
 source_dir=${LIMEN_VENUS_HOST_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer"}
+timeline_patch="$project_dir/patches/virglrenderer/0039-frame-timeline.patch"
+timeline_header="$project_dir/tools/limen_frame_timeline.h"
+test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = 16530def7e155f5ad6b61034c422e126fc320da10975c51bfc99978a108b8f86 || exit 1
+test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 20a0439b2886f63e879da3af7a74d9bf1ae14bbf5401f6a45d6f44d8f32deba5 || exit 1
 build_dir="$source_dir/build-limen"
 tool_dir="$project_dir/build/tools/meson"
 revision=a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
@@ -190,6 +194,9 @@ if test ! -d "$source_dir/.git"; then
     git -C "$source_dir" checkout "$revision"
 fi
 test "$(shasum -a 256 "$compilation_policy_patch" | awk '{print $1}')" = "$compilation_policy_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$timeline_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$timeline_patch"
+fi
 test "$(shasum -a 256 "$compilation_policy_header" | awk '{print $1}')" = "$compilation_policy_header_sha256" || exit 1
 test "$(shasum -a 256 "$host_compilation_policy_header" | awk '{print $1}')" = "$host_compilation_policy_header_sha256" || exit 1
 if git -C "$source_dir" apply --reverse --check "$compilation_policy_patch" 2>/dev/null; then
@@ -426,6 +433,10 @@ git -C "$source_dir" apply --check "$deferred_failure_patch"
 git -C "$source_dir" apply "$deferred_failure_patch"
 git -C "$source_dir" apply --check "$compute_trace_patch"
 git -C "$source_dir" apply "$compute_trace_patch"
+if ! git -C "$source_dir" apply --reverse --check "$timeline_patch" 2>/dev/null; then
+    git -C "$source_dir" apply "$timeline_patch"
+fi
+cp "$timeline_header" "$source_dir/src/venus/limen_frame_timeline.h"
 cp "$compilation_policy_header" "$source_dir/src/venus/limen_compilation_policy.h"
 cp "$host_compilation_policy_header" "$source_dir/src/venus/limen_host_compilation_policy.h"
 git -C "$source_dir" apply --check "$compilation_policy_patch"
@@ -439,6 +450,7 @@ fatal_ring_patch_actual=$(shasum -a 256 "$fatal_ring_patch" | awk '{print $1}')
 stream_proxy_eof_patch_actual=$(shasum -a 256 "$stream_proxy_eof_patch" | awk '{print $1}')
 dependency_inputs=$(
     {
+        shasum -a 256 "$timeline_patch" "$timeline_header"
         shasum -a 256 "$compute_trace_patch"
         shasum -a 256 "$compilation_policy_patch" "$compilation_policy_header" "$host_compilation_policy_header"
         shasum -a 256 "$0" "$project_dir/scripts/lib/public-build-env"

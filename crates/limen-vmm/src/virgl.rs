@@ -37,6 +37,9 @@ pub(crate) fn trace_context_fence(
     detail: usize,
 ) {
     static TRACE: OnceLock<bool> = OnceLock::new();
+    if event == "response" {
+        crate::frame_timeline::signal(context_id, ring_index, fence_id);
+    }
     if !*TRACE.get_or_init(|| std::env::var_os("LIMEN_FENCE_TRACE").is_some()) {
         return;
     }
@@ -881,10 +884,13 @@ impl VirglRenderer {
                 name.as_ptr().cast(),
             )
         };
-        renderer_status("create context", status)
+        renderer_status("create context", status)?;
+        crate::frame_timeline::register(context_id, name);
+        Ok(())
     }
 
     pub(crate) fn destroy_context(&self, context_id: u32) {
+        crate::frame_timeline::unregister(context_id);
         // SAFETY: The public renderer API accepts any context ID and ignores
         // destruction of renderer-owned state after the call returns.
         unsafe { virgl_renderer_context_destroy(context_id) };

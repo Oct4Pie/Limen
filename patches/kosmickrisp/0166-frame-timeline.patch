@@ -1,0 +1,33 @@
+Subject: [PATCH] local opt-in frame timeline instrumentation
+
+Ring offsets join transport without changing the wire ABI. No synchronization
+policy changes. One isolated synchronous clock probe per second when enabled.
+
+--- a/src/kosmickrisp/bridge/mtl_command_queue.m
++++ b/src/kosmickrisp/bridge/mtl_command_queue.m
+@@ -4,6 +4,8 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#define LFT_STREAM "metal"
++#include "limen_frame_timeline.h"
+ #include "mtl_command_queue.h"
+ 
+ #include <Metal/MTLDevice.h>
+@@ -105,6 +107,16 @@
+       id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)queue;
+       id<MTL4CommandBuffer> *cmds = (id<MTL4CommandBuffer> *)command_buffers;
+       MTL4CommitOptions *opt = (MTL4CommitOptions *)options;
++      static uint64_t next_token;
++      if(lft_enabled()) {
++         uint64_t token=__atomic_add_fetch(&next_token,1,__ATOMIC_RELAXED);
++         lft_emit(LFT_METAL_SUBMIT,0,token,(uintptr_t)queue,count,0,0,0);
++         [opt addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
++            lft_emit(LFT_METAL_COMPLETE,0,token,(uintptr_t)queue,
++               (uint64_t)(feedback.GPUStartTime*1e9),
++               (uint64_t)(feedback.GPUEndTime*1e9),feedback.error ? 1 : 0,0);
++         }];
++      }
+       [q commit:cmds count:count options:opt];
+    }
+ }

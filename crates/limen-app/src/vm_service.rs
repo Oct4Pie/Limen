@@ -330,6 +330,16 @@ pub fn build_bundle_launch_plan(
         artifacts.virgl_render_server.clone_from(server);
     }
     let mut environment = graphics_environment(&resolved.option_values, &artifacts);
+    if let Some(control) = request
+        .shared_folders
+        .iter()
+        .find(|folder| folder.name == limen_core::GAME_LOGS_SHARE)
+    {
+        environment.insert(
+            "LIMEN_FRAME_TIMELINE_SESSIONS".into(),
+            control.path.join("sessions").into_os_string(),
+        );
+    }
     // A game can choose KK even when the session/desktop uses MoltenVK.
     // Resolve this from the signed catalogue, never the invoking shell.
     if let Some(compiler) = catalogue

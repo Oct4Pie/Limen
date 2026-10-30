@@ -772,6 +772,7 @@ class GameSessionRecord:
             return
         try:
             directory = share / 'sessions'
+            timeline_directory = SHARE / 'sessions' if share == CONTROL else directory
             directory.mkdir(parents=True, mode=0o700, exist_ok=True)
             if directory.is_symlink():
                 return
@@ -793,6 +794,9 @@ class GameSessionRecord:
                         if snapshot.is_file() and not snapshot.is_symlink():
                             snapshot.unlink()
                     old.with_suffix('.routes.log').unlink(missing_ok=True)
+                    for timeline in timeline_directory.glob(old.stem + '.ft[0-7].bin'):
+                        if timeline.is_file() and not timeline.is_symlink():
+                            timeline.unlink()
                 old.unlink()
             appid = env.get('SteamAppId', env.get('STEAM_COMPAT_APP_ID', ''))
             appid = int(appid) if appid.isascii() and appid.isdecimal() else None
@@ -802,6 +806,23 @@ class GameSessionRecord:
             self.path = directory / (session_id + '.json')
             self.route_log = directory / (session_id + '.routes.log')
             self.previous_route_log = env.get('LIMEN_D3D_ROUTE_LOG')
+            if env.get('LIMEN_FRAME_TIMELINE') == '1':
+                try:
+                    timeline_directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+                    if timeline_directory.is_symlink():
+                        raise OSError('timeline directory is a symlink')
+                    traced = [old for old in complete
+                              if len(old.stem) == 32 and all(c in '0123456789abcdef' for c in old.stem)
+                              and list(timeline_directory.glob(old.stem + '.ft[0-7].bin'))
+                              and json.loads(old.read_text()).get('status') is not None]
+                    for old in sorted(traced, key=lambda p: p.stat().st_mtime)[:-2]:
+                        for trace in timeline_directory.glob(old.stem + '.ft[0-7].bin'):
+                            if trace.is_file() and not trace.is_symlink():
+                                trace.unlink()
+                    env['LIMEN_FRAME_TIMELINE_SESSION'] = session_id
+                    env['LIMEN_FRAME_TIMELINE_DIR'] = str(timeline_directory)
+                except (OSError, ValueError) as error:
+                    print(f'LIMEN_FRAME_TIMELINE_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
             # Children inherit a launch-specific log, so simultaneous titles
             # cannot claim one another's loader decisions.
             env['LIMEN_D3D_ROUTE_LOG'] = 'Z:' + str(self.route_log).replace('/', '\\')
@@ -821,6 +842,7 @@ class GameSessionRecord:
                 graphics_pipeline_library=flag('DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'),
                 background_shader_mode=env.get('LIMEN_BACKGROUND_SHADER_MODE'),
                 compute_at_load=flag('LIMEN_COMPUTE_AT_LOAD'),
+                frame_timeline=flag('LIMEN_FRAME_TIMELINE'),
                 faster_shader_preparation=flag('LIMEN_FASTER_SHADER_PREPARATION'),
                 cold_draws=(dict(mode=env['LIMEN_COLD_DRAW_MODE'],
                     wait_ms=int(env.get('LIMEN_COLD_DRAW_WAIT_MS', '10')),

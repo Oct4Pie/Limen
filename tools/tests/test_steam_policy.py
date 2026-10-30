@@ -344,6 +344,25 @@ class SteamPolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'keep_launcher'):
                     policy.title_config(env.copy())
 
+    def test_frame_timeline_is_opt_in_title_local_and_skips_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / '.config/limen/titles/570'
+            config.mkdir(parents=True)
+            path = config / 'graphics.json'
+            env = dict(HOME=str(root), STEAM_COMPAT_APP_ID='570')
+            self.assertNotIn('LIMEN_FRAME_TIMELINE', policy.title_config(env.copy()))
+            for value in (True, False):
+                path.write_text(json.dumps(dict(schema_version=1, frame_timeline=value)))
+                self.assertEqual(policy.title_config(env.copy())['LIMEN_FRAME_TIMELINE'], '1' if value else '0')
+                self.assertEqual(policy.title_config(dict(env, LIMEN_FRAME_TIMELINE='0'))['LIMEN_FRAME_TIMELINE'], '0')
+                self.assertNotIn('LIMEN_FRAME_TIMELINE', policy.title_config(dict(env, STEAM_COMPAT_APP_ID='7')))
+                self.assertNotIn('LIMEN_FRAME_TIMELINE', policy.title_config(env.copy(), '570'))
+            for value in ('true', 1, None):
+                path.write_text(json.dumps(dict(schema_version=1, frame_timeline=value)))
+                with self.assertRaisesRegex(ValueError, 'frame_timeline'):
+                    policy.title_config(env.copy())
+
     def test_managed_title_configs_fail_clearly_and_never_treat_options_as_a_filename(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

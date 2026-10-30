@@ -222,6 +222,14 @@ patches="$patches $submit_serialization_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/limen_compilation_policy.h \
     src/virtio/vulkan/vn_queue.h | LC_ALL=C sort -u)
+timeline_patch="$project_dir/patches/mesa/0031-venus-frame-timeline.patch"
+timeline_header="$project_dir/tools/limen_frame_timeline.h"
+test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = b97ab50d329391b14ec86bb7a6826d5281608ce4c2204c6d6df714b57ad0bf86 || exit 1
+test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 20a0439b2886f63e879da3af7a74d9bf1ae14bbf5401f6a45d6f44d8f32deba5 || exit 1
+patches="$patches $timeline_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+    src/virtio/vulkan/vn_frame_timeline.c src/virtio/vulkan/vn_frame_timeline.h \
+    src/virtio/vulkan/limen_frame_timeline.h src/virtio/vulkan/vn_device.h | LC_ALL=C sort -u)
 experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
@@ -322,7 +330,7 @@ expected_inputs=$(mktemp /tmp/limen-venus-inputs.XXXXXX)
         'opengl=false' \
         'present_wait=disabled-fail-closed' \
         "wsi_throttle_fence=$wsi_fence_strategy"
-    shasum -a 256 "$0" "$builder_dockerfile" "$compilation_policy_header" $patches
+    shasum -a 256 "$0" "$builder_dockerfile" "$compilation_policy_header" "$timeline_header" $patches
 } >"$expected_inputs"
 
 if test -d "$build_root" && {
@@ -344,6 +352,7 @@ if test ! -e "$patched_source_dir/.git"; then
     done
 fi
 cp "$compilation_policy_header" "$patched_source_dir/src/virtio/vulkan/limen_compilation_policy.h"
+cp "$timeline_header" "$patched_source_dir/src/virtio/vulkan/limen_frame_timeline.h"
 git -C "$patched_source_dir" diff --check
 actual_changed_files=$(
     {
@@ -369,6 +378,7 @@ for patch in $reverse_patches; do
     GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" apply --cached --reverse "$patch"
 done
 GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" update-index --force-remove src/virtio/vulkan/limen_compilation_policy.h
+GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" update-index --force-remove src/virtio/vulkan/limen_frame_timeline.h
 GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" diff --cached --quiet HEAD
 rm -f "$patch_index"
 patch_index=
@@ -453,7 +463,7 @@ PY
     printf 'schema=2\n'
     printf 'variant=%s\n' "$variant"
     printf 'desktop_wsi_experiment=%s\n' "$desktop_wsi"
-    shasum -a 256 "$compilation_policy_header" $patches
+    shasum -a 256 "$compilation_policy_header" "$timeline_header" $patches
     printf 'mesa_revision=%s\n' "$actual_revision"
     printf 'builder_image_id=%s\n' "$builder_id"
     printf 'architecture=aarch64-linux-gnu\n'
