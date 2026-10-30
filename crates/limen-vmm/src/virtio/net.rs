@@ -739,6 +739,110 @@ mod tests {
         assert!(complete_tx_checksum(&mut packet, false).is_ok());
     }
 
+    #[test]
+    fn captured_linux_syn_reaches_raw_backend_with_same_checksum_on_or_off() {
+        use std::{cell::Cell, rc::Rc};
+
+        struct VerifyFrame {
+            expected: Vec<u8>,
+            calls: Rc<Cell<usize>>,
+        }
+        impl NetworkBackend for VerifyFrame {
+            fn transmit(&mut self, frame: &[u8], _: &mut VecDeque<Vec<u8>>) -> Result<()> {
+                assert_eq!(frame, self.expected);
+                self.calls.set(self.calls.get() + 1);
+                Ok(())
+            }
+        }
+
+        // Linux 6.18.52 HTTPS SYN captured on the clone, including TCP
+        // options. An independent pseudo-header sum and native libslirp replay
+        // validate the completed 0x8493 checksum.
+        let partial = [
+            0x52, 0x55, 0x0a, 0x00, 0x02, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x08, 0x00,
+            0x45, 0x00, 0x00, 0x3c, 0x2b, 0x55, 0x40, 0x00, 0x40, 0x06, 0x41, 0xb2, 0x0a, 0x00,
+            0x02, 0x0f, 0x17, 0x26, 0xaa, 0x80, 0xe0, 0x54, 0x01, 0xbb, 0xa7, 0x63, 0x97, 0xfb,
+            0x00, 0x00, 0x00, 0x00, 0xa0, 0x02, 0xfa, 0xf0, 0xcd, 0xe3, 0x00, 0x00, 0x02, 0x04,
+            0x05, 0xb4, 0x04, 0x02, 0x08, 0x0a, 0xa3, 0x56, 0x35, 0xfe, 0x00, 0x00, 0x00, 0x00,
+            0x01, 0x03, 0x03, 0x0a,
+        ];
+        let mut completed = partial.to_vec();
+        completed[50..52].copy_from_slice(&[0x84, 0x93]);
+        for offload in [false, true] {
+            let calls = Rc::new(Cell::new(0));
+            let mut device = NetDevice::new(Box::new(VerifyFrame {
+                expected: completed.clone(),
+                calls: Rc::clone(&calls),
+            }));
+            negotiate(
+                &mut device,
+                FEATURE_MAC | if offload { FEATURE_CSUM } else { 0 },
+            );
+            let mut packet = vec![0; NET_HEADER_SIZE];
+            if offload {
+                packet[0] = HEADER_NEEDS_CSUM;
+                packet[6..8].copy_from_slice(&34_u16.to_le_bytes());
+                packet[8..10].copy_from_slice(&16_u16.to_le_bytes());
+            }
+            packet.extend_from_slice(if offload { &partial } else { &completed });
+            let mut memory = Memory(vec![0; 4 * 1024 * 1024]);
+            let queue = device.transport.queue_mut(TX_QUEUE).unwrap();
+            queue.set_size(4).unwrap();
+            queue.set_descriptor_low(0xa000).unwrap();
+            queue.set_driver_low(0xb000).unwrap();
+            queue.set_device_low(0xc000).unwrap();
+            queue.set_ready(1).unwrap();
+            // Split both the virtio header and the TCP checksum field across
+            // descriptors: the actual TX path must gather before completing.
+            for (index, bytes) in [&packet[..7], &packet[7..63], &packet[63..]]
+                .into_iter()
+                .enumerate()
+            {
+                let base = 0xa000 + index * 16;
+                let address = 0x30_0000 + index * 2048;
+                memory.0[address..address + bytes.len()].copy_from_slice(bytes);
+                memory.0[base..base + 8]
+                    .copy_from_slice(&u64::try_from(address).unwrap().to_le_bytes());
+                memory.0[base + 8..base + 12]
+                    .copy_from_slice(&u32::try_from(bytes.len()).unwrap().to_le_bytes());
+                if index < 2 {
+                    memory.0[base + 12..base + 14].copy_from_slice(&1_u16.to_le_bytes());
+                    memory.0[base + 14..base + 16]
+                        .copy_from_slice(&u16::try_from(index + 1).unwrap().to_le_bytes());
+                }
+            }
+            memory.0[0xb002..0xb004].copy_from_slice(&1_u16.to_le_bytes());
+            device.process_tx(&mut memory).unwrap();
+            assert_eq!(calls.get(), 1);
+            assert_eq!(device.stats.tx_checksums_completed, u64::from(offload));
+            assert_eq!(&memory.0[0xc002..0xc004], &1_u16.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn captured_slirp_syn_ack_ignores_ethernet_padding_but_checks_tcp_options() {
+        let mut frame = vec![
+            0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02, 0x08, 0x00,
+            0x45, 0x00, 0x00, 0x2c, 0x00, 0x18, 0x00, 0x00, 0x40, 0x06, 0xac, 0xff, 0x17, 0x26,
+            0xaa, 0x80, 0x0a, 0x00, 0x02, 0x0f, 0x01, 0xbb, 0xa2, 0xca, 0x00, 0x3a, 0x98, 0x01,
+            0xd2, 0x55, 0xe2, 0x4b, 0x60, 0x12, 0xff, 0xff, 0xd8, 0xfe, 0x00, 0x00, 0x02, 0x04,
+            0x05, 0xb4,
+        ];
+        assert!(rx_checksum_valid(&frame));
+        frame.extend_from_slice(&[0xa5, 0x5a]);
+        assert!(rx_checksum_valid(&frame));
+        let mut device = NetDevice::deterministic();
+        let mut memory = rx_queue(&mut device, 4, 2048);
+        negotiate(&mut device, FEATURE_MAC | FEATURE_GUEST_CSUM);
+        device.pending_rx.push_back(frame.clone());
+        frame[57] ^= 1;
+        device.pending_rx.push_back(frame);
+        device.flush_rx(&mut memory).unwrap();
+        assert_eq!(memory.0[DATA], HEADER_DATA_VALID);
+        assert_eq!(memory.0[DATA + 2048], 0);
+        assert_eq!(device.stats.rx_checksum_valid, 1);
+    }
+
     struct AckReplies;
 
     impl NetworkBackend for AckReplies {
