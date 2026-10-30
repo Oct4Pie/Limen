@@ -219,6 +219,14 @@ the D3D11 renderer for now.
 
 ### Games with anti-cheat
 
+The source policy adds `-insecure` for reviewed Windows titles (currently
+TF2) so its practice/listen-server startup isn't left blocked after a refused
+secure-server attempt. It leaves your Launch Options intact and doesn't add
+the argument for Linux builds. Optional native Linux support is still
+unqualified: Teeworlds stops in the Steam/FEX container loader before
+reaching its menu. Switching to Linux isn't a verified repair for TF2's
+online play.
+
 Online games protected by anti-cheat (Easy Anti-Cheat, BattlEye and others)
 are not expected to work. A game's Linux/Proton support covers x86-64 Linux,
 not ARM64 Proton under FEX in a virtual machine. Don't use Limen for protected

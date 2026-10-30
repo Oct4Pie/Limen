@@ -1,5 +1,12 @@
 # Limen user guide
 
+Windows games listed in the reviewed online-play catalogue (currently TF2)
+receive `-insecure` at launch so practice can start after a refused
+secure-server attempt. Your Launch Options stay intact. Linux launches don't
+receive the added argument. Optional **Linux Games** controls are implemented,
+but the package is still unqualified and has no public download. Keep using
+Windows for now.
+
 
 A game crash opens a sheet in Limen with **Play Again**, **Show Details** and
 **OK**. Details shows its log and a **Copy** button. A normal quit doesn't
