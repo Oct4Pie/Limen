@@ -72,7 +72,7 @@ class TitleRoutes(unittest.TestCase):
                 self.assertEqual(merged, expected)
                 self.assertEqual(MODULE['merge_dxvk_config'](merged, defaults), merged)
 
-    def test_replay_reuses_the_selected_cache_arm_instead_of_nesting_it(self):
+    def test_replay_and_settings_keep_shared_cache_unless_measurement_is_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'routes.json'
             profiles = dict.fromkeys(MODULE['KEYS'], '')
@@ -84,6 +84,7 @@ class TitleRoutes(unittest.TestCase):
                 # already contains an internal inherited marker.
                 os.environ.pop('LIMEN_COMPILE_CACHE_BASE', None)
                 first = MODULE['selection'](path, 'exe-' + 'a' * 64)
+                self.assertEqual(first['XDG_CACHE_HOME'], directory)
                 with mock.patch.dict(os.environ, first):
                     second = MODULE['selection'](path, 'exe-' + 'a' * 64)
                     self.assertEqual(second['XDG_CACHE_HOME'], first['XDG_CACHE_HOME'])
@@ -93,6 +94,14 @@ class TitleRoutes(unittest.TestCase):
                     off = MODULE['selection'](path, 'exe-' + 'a' * 64)
                     self.assertEqual(Path(off['XDG_CACHE_HOME']).parent,
                                      Path(first['XDG_CACHE_HOME']).parent)
+                    self.assertEqual(off['XDG_CACHE_HOME'], directory)
+                with mock.patch.dict(os.environ, LIMEN_COMPILE_CACHE_ISOLATED='1'):
+                    isolated = MODULE['selection'](path, 'exe-' + 'a' * 64)
+                    self.assertEqual(isolated['XDG_CACHE_HOME'], str(Path(directory) /
+                        'limen-measurement-arms/fast-0-draw-off-gpl-off'))
+                    with mock.patch.dict(os.environ, isolated):
+                        self.assertEqual(MODULE['selection'](path, 'exe-' + 'a' * 64)
+                                         ['XDG_CACHE_HOME'], isolated['XDG_CACHE_HOME'])
 
     def test_private_observation_does_not_require_the_mac_log_share(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -145,7 +154,7 @@ class TitleRoutes(unittest.TestCase):
                     self.assertIn('dxvk.enableComputePipelineLibrary = ' + ('True' if fast else 'False'), selected['DXVK_CONFIG'])
                     self.assertTrue(selected['DXVK_CONFIG'].endswith('dxvk.enableGraphicsPipelineLibrary = False'))
                     arms.add(selected['XDG_CACHE_HOME'])
-            self.assertEqual(len(arms), 4)
+            self.assertEqual(len(arms), 1)
 
     def test_compute_at_load_is_per_app_and_keeps_gpl_off(self):
         with tempfile.TemporaryDirectory() as name:

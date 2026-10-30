@@ -169,7 +169,7 @@ def selection(path, app_id):
     if defaults or (title is not None and 'faster_shader_preparation' in title):
         exports['LIMEN_FASTER_SHADER_PREPARATION'] = '1' if faster else '0'
         exports['VN_LIMEN_PIPELINE_CREATE'] = 'tracked' if faster else 'sync'
-        # A/B caches remain separate even when only cold-scene effects changes.
+        # Scheduling choices don't invalidate compiled shaders or recordings.
         exports['LIMEN_SHADER_PRECOMPILE'] = 'recorded' if faster else 'off'
         exports['LIMEN_SHADER_PRECOMPILE_EXACT_ONLY'] = '1'
     dxvk_defaults = {}
@@ -224,14 +224,17 @@ def selection(path, app_id):
             exports['VN_LIMEN_PIPELINE_CREATE'] = 'tracked'
             exports['VN_LIMEN_PIPELINE_STATUS'] = '1'
     if defaults or 'LIMEN_FASTER_SHADER_PREPARATION' in exports:
-        # Only shader caches and capture/prewarm corpora move, never prefixes or saves.
+        # Normal play keeps one warm title/lane cache. Only an explicit
+        # measurement harness gets independent, initially cold A/B arms.
         arm = 'fast-' + str(int(faster)) + '-draw-' + mode + '-gpl-' + background_mode
         # A replay is a child of the app launcher and inherits its selected
         # arm. Retain the original base so replay and game don't nest arms.
         cache_base = os.environ.get('LIMEN_COMPILE_CACHE_BASE') or os.environ.get(
             'XDG_CACHE_HOME', str(Path.home()/'.cache'))
         exports['LIMEN_COMPILE_CACHE_BASE'] = cache_base
-        exports['XDG_CACHE_HOME'] = str(Path(cache_base) / 'limen-compile-arms' / arm)
+        exports['XDG_CACHE_HOME'] = (str(Path(cache_base) / 'limen-measurement-arms' / arm)
+                                     if os.environ.get('LIMEN_COMPILE_CACHE_ISOLATED') == '1'
+                                     else cache_base)
         if faster:
             exports['LIMEN_SHADER_CAPTURE_APPLICATION'] = '*'
     acknowledgements = {} if title is None else title.get('acknowledged_routes', {})

@@ -213,7 +213,7 @@ compilation_policy_header="$project_dir/tools/limen_compilation_policy.h"
 test "$(shasum -a 256 "$compilation_policy_patch" | awk '{print $1}')" = \
     08b4ae1fde088b7ed217d63c18e6b2fe2d29feafd530f1441cc9289887b14903 || exit 1
 test "$(shasum -a 256 "$compilation_policy_header" | awk '{print $1}')" = \
-    5f013291ce45cc5c6f312c7066e46700b6f8430351ad73ee3e400d8d04f13c67 || exit 1
+    4b32a8a3241ad765e909b525f6a1feb6cd9e260d4c62e55d08156b0a4cbe0f35 || exit 1
 patches="$patches $compilation_policy_patch"
 submit_serialization_patch="$project_dir/patches/mesa/0030-venus-title-submit-serialization.patch"
 test "$(shasum -a 256 "$submit_serialization_patch" | awk '{print $1}')" = \

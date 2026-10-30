@@ -1,8 +1,9 @@
 Subject: [PATCH] vkr: apply named per-app compilation choices before driver creation
 
 Local Limen data-only control bridge. Apply policy in the isolated context
-process before driver options are cached. Cache arms follow the same app
-identity and both independent user choices; prefixes and saves never move.
+process before driver options are cached. Normal launches reuse the warmest
+whole cache for that application identity across scheduling choices. Separate
+cache arms require the explicit measurement policy; prefixes and saves never move.
 MoltenVK uses VK_EXT_layer_settings so its cached global environment cannot
 override the later per-app choice. Other host drivers keep their existing path.
 MoltenVK's documented instance-settings API is used without driver changes.

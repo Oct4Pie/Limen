@@ -58,7 +58,7 @@ class CompilationPolicy(unittest.TestCase):
         return subprocess.run([str(self.directory / 'host'), 'Revelations'], env=self.env,
                               capture_output=True, text=True)
 
-    def test_independent_choices_and_separate_idempotent_cache_arms(self):
+    def test_independent_choices_keep_one_idempotent_cache(self):
         arms = set()
         for fast in ('0', '1'):
             for draw in ('off', 'skip-until-ready'):
@@ -69,7 +69,46 @@ class CompilationPolicy(unittest.TestCase):
                 self.assertEqual(flags[:3], [fast, fast, draw])
                 self.assertEqual(flags[3].count('/app-'), 1)
                 arms.add(flags[3])
+        self.assertEqual(len(arms), 1)
+
+    def test_measurement_isolation_crosses_guest_host_bridge(self):
+        self.env['LIMEN_COMPILE_CACHE_ISOLATED'] = '1'
+        arms = set()
+        for fast in ('0', '1'):
+            for draw in ('off', 'skip-until-ready'):
+                policy = self.publish(fast, draw)
+                self.assertTrue(policy.read_text().startswith('limen-compile-v4 '))
+                run = self.host()
+                self.assertEqual(run.returncode, 0, run.stderr)
+                arms.add(run.stdout.splitlines()[3])
         self.assertEqual(len(arms), 4)
+
+    def test_normal_launch_reuses_warmest_whole_legacy_directory(self):
+        self.publish()
+        shared = Path(self.host().stdout.splitlines()[3])
+        cold = Path(str(shared) + '-fast-0-draw-0-gpl-0')
+        warm = Path(str(shared) + '-fast-1-draw-1-gpl-0')
+        other = shared.parent / 'app-0000000000000000-fast-1-draw-1-gpl-0'
+        for path, size in [(cold, 10), (warm, 100), (other, 1000)]:
+            path.mkdir(parents=True)
+            (path / 'archive').write_bytes(b'x' * size)
+        for fast, draw in [('1', 'off'), ('0', 'skip-until-ready')]:
+            self.publish(fast, draw)
+            run = self.host()
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout.splitlines()[3], str(warm))
+        self.assertEqual((cold / 'archive').stat().st_size, 10)
+        self.env['LIMEN_COMPILE_CACHE_ISOLATED'] = '1'
+        self.publish('1', 'skip-until-ready')
+        measurement = self.host()
+        self.assertIn('/measure-app-', measurement.stdout.splitlines()[3])
+        self.assertNotEqual(measurement.stdout.splitlines()[3], str(warm))
+        self.env.pop('LIMEN_COMPILE_CACHE_ISOLATED')
+        self.publish()
+        # A symlink to a larger unrelated cache cannot win the scan.
+        warm.rename(self.path / 'outside')
+        warm.symlink_to(self.path / 'outside', target_is_directory=True)
+        self.assertEqual(self.host().stdout.splitlines()[3], str(cold))
 
     def test_rejects_malformed_or_out_of_range_policy(self):
         policy = self.publish()
@@ -98,7 +137,7 @@ class CompilationPolicy(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(run.stdout.splitlines()[4], '0' if mode == 'off' else '1')
             arms.add(run.stdout.splitlines()[3])
-        self.assertEqual(len(arms), 3)
+        self.assertEqual(len(arms), 1)
 
     def test_private_replay_role_preserves_game_options_and_cache_arm(self):
         self.publish()

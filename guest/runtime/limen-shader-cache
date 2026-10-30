@@ -20,9 +20,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 APIS = ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')
 BUDGET = 16 * 1024**3
+DXVK_LIBRARIES = tuple(Path('/opt/limen/proton/files/lib/wine/dxvk') / arch / 'd3d11.dll'
+                       for arch in ('aarch64-windows', 'i386-windows'))
 
 
 def cache_budget(env):
@@ -62,16 +65,30 @@ def policy(env):
     return hashlib.sha256(json.dumps({k: env.get(k, '') for k in keys}, sort_keys=True).encode()).hexdigest()
 
 
-def replay_apis(env, appid):
-    receipt = root(env) / 'routes' / (title_id(appid, '') + '.json')
-    try:
-        saved = json.loads(receipt.read_text())
-        if saved['policy'] == policy(env):
+def saved_route_apis(env, appid):
+    # The newest matching receipt can still be in a pre-migration product arm.
+    base = root(env)
+    name = title_id(appid, '') + '.json'
+    receipts = [base / 'routes' / name]
+    if env.get('LIMEN_COMPILE_CACHE_ISOLATED') != '1':
+        receipts.extend((base.parents[2] / 'limen-compile-arms').glob(
+            'fast-*-draw-*-gpl-*/limen/shaders/v1/routes/' + name))
+    matching = []
+    for receipt in receipts:
+        try:
+            saved = json.loads(receipt.read_text())
             apis = saved['apis'].split()
-            if all(api.upper() in APIS for api in apis):
-                return ' '.join(apis)
-    except (FileNotFoundError, ValueError, KeyError, TypeError):
-        pass
+            if saved['policy'] == policy(env) and all(api.upper() in APIS for api in apis):
+                matching.append((receipt.stat().st_mtime_ns, ' '.join(apis)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return max(matching)[1] if matching else None
+
+
+def replay_apis(env, appid):
+    saved = saved_route_apis(env, appid)
+    if saved is not None:
+        return saved
     # Before a title's first launch we can warm an unambiguous Vulkan lane.
     # Different per-API lanes require a game receipt; native Vulkan replay
     # cannot tell which Windows API originally produced a pipeline.
@@ -94,6 +111,176 @@ def non_vulkan_route(env):
             and env.get('LIMEN_GRAPHICS_PROFILE') in (
                 'dxmt', 'opengl-virgl', 'wined3d', 'wined3d-gl',
                 'virgl-cgl', 'opengl-software', 'wined3d-llvmpipe'))
+
+
+def cache_tree_files(directory):
+    """Never follow links out of a title/lane cache during migration."""
+    if directory.is_symlink():
+        raise ValueError('cache migration refuses symlinks: ' + str(directory))
+    if not directory.exists():
+        return []
+    files = []
+    for parent, directories, names in os.walk(directory, followlinks=False):
+        for name in directories + names:
+            path = Path(parent) / name
+            if path.is_symlink():
+                raise ValueError('cache migration refuses symlinks: ' + str(path))
+        files.extend(Path(parent) / name for name in names
+                     if stat.S_ISREG((Path(parent) / name).lstat().st_mode))
+    return files
+
+
+def publish_cache_tree(source, destination, *, preserve_existing=False):
+    """Publish a whole cache unit; never mix DXVK LUT/bin or corpus files."""
+    if destination.is_symlink() or destination.parent.is_symlink():
+        raise ValueError('cache destination is a symlink')
+    if destination.exists() and any(destination.iterdir()) and not preserve_existing:
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix='.arm-seed-', dir=destination.parent))
+    try:
+        for path in cache_tree_files(source):
+            target = temporary / path.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            stable_copy(path, target)
+        preserved = None
+        if destination.exists():
+            if any(destination.iterdir()):
+                archive = destination.parent / 'legacy-preserved'
+                archive.mkdir(exist_ok=True)
+                if archive.is_symlink():
+                    raise ValueError('cache preservation directory is a symlink')
+                preserved = Path(tempfile.mkdtemp(prefix=destination.name + '-', dir=archive))
+                preserved.rmdir()
+                os.rename(destination, preserved)
+                print(f'LIMEN_SHADER_CACHE_SEED:preserved={preserved}', file=sys.stderr)
+            else:
+                destination.rmdir()
+        try:
+            os.rename(temporary, destination)
+        except OSError:
+            if preserved is not None:
+                os.rename(preserved, destination)
+            raise
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary)
+    return True
+
+
+def dxvk_cache_compatible(directory):
+    """The current LUT format embeds the exact DXVK build's version string.
+
+    Check against the installed DLL's literal, just as DXVK checks its LUT.
+    Older state-cache formats remain the owning DXVK version's responsibility.
+    Never stitch LUTs and binaries from different cache roots together.
+    """
+    versions = set()
+    for lut in directory.glob('*.dxvk.lut'):
+        with lut.open('rb') as stream:
+            header = stream.read(6)
+            if len(header) != 6 or header[:4] != b'DXVK':
+                return False
+            length, = struct.unpack('<H', header[4:])
+            version = stream.read(length)
+            if not 0 < length <= 1024 or len(version) != length or b'\0' in version:
+                return False
+            versions.add(version)
+        if not lut.with_suffix('.bin').is_file():
+            return False
+    if not versions:
+        return True
+    binaries = []
+    for library in DXVK_LIBRARIES:
+        try:
+            if regular_file(library).st_size <= 64 * 1024**2:
+                binaries.append(library.read_bytes())
+        except OSError:
+            pass
+    return all(any(b'\0' + version + b'\0' in binary for binary in binaries) for version in versions)
+
+
+def seed_legacy_arms(env, title, lane):
+    """Recover old product arms once, without deleting or overwriting originals.
+
+    Size ranks warmth, not compatibility: DXVK versions and Mesa/driver keys
+    still validate their own data. Keep each component and recording set whole.
+    Explicit measurement arms opt out, including import back into normal play.
+    """
+    if env.get('LIMEN_COMPILE_CACHE_ISOLATED') == '1':
+        return
+    base = root(env)
+    destination = base / title / lane
+    cache = base.parents[2]
+    if any((cache / Path(*destination.relative_to(cache).parts[:i])).is_symlink()
+           for i in range(len(destination.relative_to(cache).parts) + 1)):
+        raise ValueError('cache destination path is a symlink')
+    marker = destination / '.legacy-arms-v1'
+    if marker.exists():
+        return
+    arms = base.parents[2] / 'limen-compile-arms'
+    if not arms.exists():
+        return
+    if arms.is_symlink():
+        raise ValueError('legacy cache arms directory is a symlink')
+    # Lock the destination against active game/replay writers and eviction.
+    with (destination / '.lease').open('a') as target_lease:
+        try:
+            fcntl.flock(target_lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('LIMEN_SHADER_CACHE_SEED:deferred=active-destination', file=sys.stderr)
+            return
+        if marker.exists():
+            return
+        sources, leases = [], []
+        complete = True
+        try:
+            for arm in sorted(arms.iterdir()):
+                if not re.fullmatch(r'fast-[01]-draw-(off|skip-until-ready|bounded)-gpl-(off|on|auto)', arm.name):
+                    continue
+                source = arm / 'limen/shaders/v1' / title / lane
+                # Check every path component, not just the leaf directory.
+                if any((arms / Path(*source.relative_to(arms).parts[:i])).is_symlink()
+                       for i in range(len(source.relative_to(arms).parts) + 1)):
+                    raise ValueError('legacy cache path is a symlink')
+                if not source.is_dir():
+                    continue
+                lease = (source / '.lease').open('a')
+                leases.append(lease)
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    complete = False
+                    print(f'LIMEN_SHADER_CACHE_SEED:deferred=active-source:path={source}', file=sys.stderr)
+                    continue
+                sources.append(source)
+            for component in ('mesa', 'dxvk', 'vkd3d'):
+                candidates = [(sum(p.stat().st_size for p in cache_tree_files(s / component)), s / component)
+                              for s in [destination, *sources]]
+                for size, source in sorted(candidates, key=lambda row: (
+                        -row[0], row[1] != destination / component, str(row[1]))):
+                    if component == 'dxvk' and size and not dxvk_cache_compatible(source):
+                        print(f'LIMEN_SHADER_CACHE_SEED:skipped=DXVK-version-mismatch:source={source}', file=sys.stderr)
+                        continue
+                    if source == destination / component:
+                        break
+                    if size and publish_cache_tree(source, destination / component, preserve_existing=True):
+                        print(f'LIMEN_SHADER_CACHE_SEED:component={component}:bytes={size}:source={source}', file=sys.stderr)
+                        break
+            # Sets are independent replay jobs with their own device profiles.
+            # A name collision keeps the existing complete set, never a mixture.
+            for source in sources:
+                recordings = source / 'recordings'
+                if recordings.is_symlink():
+                    raise ValueError('legacy recording store is a symlink')
+                for recording in sorted(recordings.glob('capture-*')):
+                    if publish_cache_tree(recording, destination / 'recordings' / recording.name):
+                        print(f'LIMEN_SHADER_CACHE_SEED:component=recording:source={recording}', file=sys.stderr)
+            if complete:
+                marker.write_text('Original arms and replaced components retained; recording collisions keep the destination.\n')
+        finally:
+            for lease in leases:
+                lease.close()
 
 
 def environment(env, appid, program, replay):
@@ -127,6 +314,12 @@ def environment(env, appid, program, replay):
     if env.get('MESA_SHADER_CACHE_DISABLE') == 'true' or env.get('MESA_SHADER_CACHE_DIR', '').startswith('/run/'):
         print('LIMEN_SHADER_CACHE:explicit-diagnostic-policy-preserved', file=sys.stderr)
         return {}
+    try:
+        seed_legacy_arms(env, title, lane)
+    except (OSError, ValueError) as error:
+        # Preserve normal launch and every original when migration can't finish.
+        # No completion marker: the next launch retries the remaining units.
+        print(f'LIMEN_SHADER_CACHE_SEED:deferred={error}', file=sys.stderr)
     for name in ('mesa', 'dxvk', 'vkd3d'):
         (directory / name).mkdir(exist_ok=True)
     return dict(LIMEN_SHADER_CACHE_ROOT=str(directory),
@@ -919,17 +1112,18 @@ def collect_after_exit(launch, env):
 
 
 def recover_capture_stores(env, *, include_held=True, exited_only=False):
-    """Between sessions, drain the default store and each product cache arm.
+    """Drain the default store, legacy arms and explicit measurement stores.
 
     Held sources remain in place, including rejected recordings. Recovery only
     inspects profiles with the CPU parser; it never loads a Vulkan driver.
     """
     cache = Path(env.get('XDG_CACHE_HOME', str(Path(env['HOME']) / '.cache')))
     roots = [cache]
-    arms = cache / 'limen-compile-arms'
-    if arms.is_dir() and not arms.is_symlink():
-        roots.extend(path for path in sorted(arms.iterdir())
-                     if path.is_dir() and not path.is_symlink())
+    for name in ('limen-compile-arms', 'limen-measurement-arms'):
+        arms = cache / name
+        if arms.is_dir() and not arms.is_symlink():
+            roots.extend(path for path in sorted(arms.iterdir())
+                         if path.is_dir() and not path.is_symlink())
     for path in roots:
         scoped = dict(env, XDG_CACHE_HOME=str(path))
         scoped.pop('LIMEN_SHADER_CACHE_ROOT', None)
@@ -1246,6 +1440,96 @@ def replay_cache_input(argument, env):
     return argument
 
 
+def community_database_engines(path):
+    """Read only v6 application records; unknown/malformed input must replay.
+
+    Bound metadata/decompression work and seek over shader/pipeline payloads.
+    None means we can't safely prove a mismatch. This isn't a pipeline count
+    or a compilation/hit counter.
+    """
+    engines = set()
+    maximum = 1024 * 1024
+    try:
+        before = regular_file(path)
+        size = before.st_size
+        with path.open('rb') as stream:
+            if stream.read(16) != b'\x81FOSSILIZEDB\0\0\0\x06':
+                return None
+            offset, applications, entries = 16, 0, 0
+            while offset < size:
+                stream.seek(offset)
+                header = stream.read(56)
+                if len(header) != 56 or any(c not in b'0123456789abcdefABCDEF' for c in header[:40]):
+                    return None
+                stored, format_, crc, unpacked = struct.unpack_from('<IIII', header, 40)
+                if format_ not in (1, 2) or offset + 56 + stored > size:
+                    return None
+                entries += 1
+                if entries > 10000000:
+                    return None
+                if int(header[:24], 16) == 0:
+                    applications += 1
+                    if applications > 4096 or not 0 < stored <= maximum or not 0 < unpacked <= maximum:
+                        return None
+                    payload = stream.read(stored)
+                    if crc and zlib.crc32(payload) != crc:
+                        return None
+                    if format_ == 2:
+                        decoder = zlib.decompressobj()
+                        payload = decoder.decompress(payload, maximum + 1)
+                        if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+                            return None
+                    if len(payload) != unpacked:
+                        return None
+                    application = json.loads(payload)['applicationInfo']
+                    if not isinstance(application, dict):
+                        return None
+                    # Fossilize also stores an anonymous/default application
+                    # record. Missing/empty engineName is an explicit absence,
+                    # and cannot be DXVK/vkd3d (both always supply that field).
+                    engine = application.get('engineName', '')
+                    if not isinstance(engine, str):
+                        return None
+                    engines.add(engine or '<unnamed>')
+                offset += 56 + stored
+        after = regular_file(path)
+        identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        return (engines or None) if identity(before) == identity(after) else None
+    except (OSError, ValueError, KeyError, TypeError, zlib.error, UnicodeError, RecursionError):
+        return None
+
+
+def filter_community_replay(args, env):
+    appid = env.get('STEAM_COMPAT_APP_ID', '')
+    if not valid_recording_id(appid):
+        return args
+    apis = saved_route_apis(env, appid)
+    # A native Vulkan/mixed/unknown route may use any engine. A receipt with
+    # an actual D3D-only route is required, never just the default profiles.
+    if not apis or any(api not in ('d3d8', 'd3d9', 'd3d10', 'd3d11', 'd3d12') for api in apis.split()):
+        return args
+    engines = set()
+    for api in apis.split():
+        profile = env.get('LIMEN_API_' + api.upper() + '_PROFILE', '')
+        if profile.startswith('dxvk-'):
+            engines.add('DXVK')
+        elif profile.startswith('vkd3d-proton'):
+            engines.add('vkd3d')
+        else:
+            return args
+    selected = []
+    for argument in args:
+        path = Path(argument)
+        found = community_database_engines(path) if path.name == 'steam_pipeline_cache.foz' else None
+        if found and not engines.intersection(found):
+            print('LIMEN_SHADER_REPLAY:skipped=community-engine-mismatch:'
+                  f'expected={",".join(sorted(engines))}:found={",".join(sorted(found))}:'
+                  f'path={path}:pipelines-created=0:compiled=0', file=sys.stderr, flush=True)
+        else:
+            selected.append(argument)
+    return selected
+
+
 def replay(program, args):
     # proton-run has now resolved the title's actual replay route. The private
     # completion marker drains KK futures only; ordinary drivers complete their
@@ -1300,7 +1584,10 @@ def replay(program, args):
         if not any(arg.endswith('.foz') for arg in bounded):
             print('LIMEN_SHADER_REPLAY:skipped=no-recorded-databases', file=sys.stderr, flush=True)
             sys.exit(0)
-    bounded = [replay_cache_input(arg, os.environ) for arg in bounded]
+    filtered = filter_community_replay(bounded, os.environ)
+    if filtered != bounded and not any(arg.endswith('.foz') for arg in filtered):
+        sys.exit(0)
+    bounded = [replay_cache_input(arg, os.environ) for arg in filtered]
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
     threads = max(1, cpus)
     bounded += ['--num-threads', str(threads)]
