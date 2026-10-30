@@ -113,7 +113,9 @@ Xwayland.
   windows, **All Windows** and **Quit**. A small line under an icon shows the
   app is running.
 - **Desktop**: shows the contents of `~/Desktop`, which starts empty. Files
-  and shortcuts you put there appear as icons.
+  and shortcuts you put there appear as icons. The next guest-runtime
+  update repairs missing Steam game pictures using cached library art, or
+  the Steam picture when no art is available. It doesn't download pictures.
 - **Files**: the pcmanfm-qt file manager. Your Mac shares appear under
   `~/Mac/Shared`.
 - **Terminal**: Limen Terminal (xterm). There is no administrator (`sudo`)

@@ -13,6 +13,8 @@ mkdir -p "$log_dir"
 # icons clear of the top bar and dock. pcmanfm-qt writes its stock
 # 12px margins into the player file on first run; replace only that stock value.
 desktop_settings="${XDG_CONFIG_HOME:-$HOME/.config}/pcmanfm-qt/limen/settings.conf"
+/usr/local/bin/limen-steam-icons > "$log_dir/steam-icons.log" 2>&1 || true
+/usr/local/bin/limen-steam-icons --watch >> "$log_dir/steam-icons.log" 2>&1 &
 if test -f "$desktop_settings"; then
     sed -i 's/^WorkAreaMargins=12, 12, 12, 12$/WorkAreaMargins=12, 46, 12, 66/' "$desktop_settings"
 fi

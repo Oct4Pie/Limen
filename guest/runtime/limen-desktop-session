@@ -72,6 +72,7 @@ if test "$LIMEN_DESKTOP_SCALE" = 2; then export GDK_DPI_SCALE=0.5; fi
 printf 'Xft.dpi: %s\nXcursor.theme: Adwaita\nXcursor.size: %s\n' \
     "$((96 * LIMEN_DESKTOP_SCALE))" "$((24 * LIMEN_DESKTOP_SCALE))" | xrdb -merge
 /usr/local/bin/limen-desktop-setup
+/usr/local/bin/limen-steam-icons --watch > "$log_dir/steam-icons.log" 2>&1 &
 cd "$HOME"
 /usr/local/bin/limen-display-follow > "$log_dir/display-follow.log" 2>&1 &
 display_follow_pid=$!

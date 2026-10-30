@@ -944,6 +944,7 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/virtio_icd.json \
         /usr/local/bin/limen-desktop-session \
         /usr/local/bin/limen-desktop-setup \
+        /usr/local/bin/limen-steam-icons \
         /usr/local/bin/limen-status \
         /usr/local/bin/limen-quick-settings \
         /usr/local/bin/limen-apps \
@@ -1171,6 +1172,8 @@ install -m 0755 "$project_dir/guest/runtime/limen-labwc-session" \
     "$stage/usr/local/bin/limen-labwc-session"
 install -m 0755 "$project_dir/guest/runtime/limen-desktop-setup" \
     "$stage/usr/local/bin/limen-desktop-setup"
+install -m 0755 "$project_dir/guest/runtime/limen-steam-icons" \
+    "$stage/usr/local/bin/limen-steam-icons"
 install -m 0755 "$project_dir/guest/runtime/limen-display-follow" \
     "$stage/usr/local/bin/limen-display-follow"
 install -m 0755 "$project_dir/guest/runtime/limen-wayland-display-follow" \
@@ -1610,6 +1613,7 @@ fi
         "$project_dir"/guest/runtime/limen-dock-pins/*.desktop \
         "$project_dir/guest/runtime/labwc-waybar.css" \
         "$project_dir/guest/runtime/limen-desktop-setup" \
+        "$project_dir/guest/runtime/limen-steam-icons" \
         "$project_dir/guest/runtime/limen-status" \
         "$project_dir/guest/runtime/limen-quick-settings" \
         "$project_dir/guest/runtime/limen-apps" \

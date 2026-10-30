@@ -19,6 +19,7 @@ ASSETS = {
     "limen-runtime-init": "/sbin/limen-runtime-init",
     "limen-desktop-session": "/usr/local/bin/limen-desktop-session",
     "limen-desktop-setup": "/usr/local/bin/limen-desktop-setup",
+    "limen-steam-icons": "/usr/local/bin/limen-steam-icons",
     "limen-status": "/usr/local/bin/limen-status",
     "limen-quick-settings": "/usr/local/bin/limen-quick-settings",
     "limen-apps": "/usr/local/bin/limen-apps",
