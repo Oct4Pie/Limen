@@ -5,7 +5,18 @@
   "height": 24,
   "exclusive": true,
   "modules-left": ["custom/menu", "wlr/taskbar"],
-  "wlr/taskbar": { "icon-size": 14 },
+  "wlr/taskbar": {
+    "icon-size": 14,
+    "icon-theme": "Papirus",
+    "app_ids-mapping": {
+      "LimenTerminal": "limen-terminal",
+      "steam": "limen-steam",
+      "steamwebhelper": "limen-steam",
+      "chromium-browser": "limen-browser",
+      "pcmanfm-qt": "limen-files",
+      "limen-quick-settings": "limen-settings"
+    }
+  },
   "modules-center": ["clock"],
   "modules-right": ["custom/controls"],
   "custom/menu": {

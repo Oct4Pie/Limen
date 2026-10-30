@@ -179,6 +179,10 @@ RUN sed 's/^Types: deb$/Types: deb-src/' /etc/apt/sources.list.d/debian.sources 
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 ARG LIMEN_LABWC_CURSOR_DISABLE_FIX=0
+# Use the same libsfdo ABI already shipped by desktop-base. Do not silently
+# select a newer builder library or a downloaded Meson fallback.
+RUN test "$(dpkg-query -W -f='${Version}' libsfdo-dev)" = '0.1.3-1+b1' \
+    && test "$(dpkg-query -W -f='${Version}' libsfdo0)" = '0.1.3-1+b1'
 COPY wlroots-cursor-disable.patch /build/wlroots-cursor-disable.patch
 COPY labwc-app-frames.patch labwc-frame-trace.patch limen-labwc-telemetry.h /build/
 RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
@@ -200,7 +204,7 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && patch --fuzz=0 -p1 < /build/labwc-frame-trace.patch \
     && cp /build/limen-labwc-telemetry.h src/ \
     && meson setup build --prefix=/usr --wrap-mode=nodownload --force-fallback-for=wlroots \
-        -Dxwayland=enabled -Dicon=disabled \
+        -Dxwayland=enabled -Dicon=enabled \
         -Dwlroots:renderers=$LIMEN_LABWC_RENDERERS -Dwlroots:backends=drm,libinput \
         -Dwlroots:allocators=gbm -Dwlroots:session=enabled \
         -Dwlroots:xwayland=enabled \
@@ -208,13 +212,16 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && DESTDIR=/out meson install --skip-subprojects -C build \
     && cp /build/labwc-0.9.8.tar.gz /build/wlroots-0.19.0.tar.gz \
         /out/usr/share/doc/labwc/limen-build/ \
+    && cp /usr/share/doc/libsfdo0/copyright /out/usr/share/doc/labwc/limen-build/libsfdo-copyright \
+    && printf 'libsfdo_version=0.1.3-1+b1\nlibsfdo_linkage=shared\nicons=enabled\n' \
+        > /out/usr/share/doc/labwc/limen-build/icons.lock \
     && cp /build/wlroots-cursor-disable.patch /build/labwc-app-frames.patch /build/labwc-frame-trace.patch /build/limen-labwc-telemetry.h /out/usr/share/doc/labwc/limen-build/ \
     && printf 'cursor_disable_fix=%s\n' "$LIMEN_LABWC_CURSOR_DISABLE_FIX" \
         > /out/usr/share/doc/labwc/limen-build/cursor-disable.lock \
     && dpkg-query -W > /out/usr/share/doc/labwc/limen-build/builder-packages.lock \
     && printf 'wlroots_renderers=%s\n' "$LIMEN_LABWC_RENDERERS" > /out/usr/share/doc/labwc/limen-build/renderers.lock \
     && cd /out/usr/share/doc/labwc/limen-build \
-    && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz wlroots-cursor-disable.patch labwc-app-frames.patch labwc-frame-trace.patch limen-labwc-telemetry.h > source.sha256
+    && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz wlroots-cursor-disable.patch labwc-app-frames.patch labwc-frame-trace.patch limen-labwc-telemetry.h icons.lock libsfdo-copyright > source.sha256
 
 # The dock: sfwbar merges pinned apps with running windows through
 # wlr-foreign-toplevel and offers focus/minimise/close menus. Debian 13 has no
@@ -263,6 +270,7 @@ RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
         sfwbar-steam-game-icons.patch > source.sha256
 
 FROM desktop-base AS user
+RUN test "$(dpkg-query -W -f='${Version}' libsfdo0)" = '0.1.3-1+b1'
 COPY --from=sfwbar-build /out/opt/limen/sfwbar /opt/limen/sfwbar
 COPY --from=plank-build /out/usr/lib/aarch64-linux-gnu/libplank.so.1.0.0 /usr/lib/aarch64-linux-gnu/libplank.so.1.0.0
 COPY --from=plank-build /out/usr/share/doc/libplank1/limen-build /usr/share/doc/libplank1/limen-build

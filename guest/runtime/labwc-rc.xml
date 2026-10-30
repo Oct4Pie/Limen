@@ -8,6 +8,7 @@
   </core>
   <theme>
     <name>Limen</name>
+    <icon>Papirus</icon>
     <titlebar>
       <layout>icon:iconify,max,close</layout>
       <showTitle>no</showTitle>
@@ -27,17 +28,19 @@
          view when it is focused, so the switcher is the restore path. -->
     <keybind key="W-h"><action name="Iconify" /></keybind>
   </keyboard>
-  <!-- Steam asks for no decorations, so without a rule its only move handle is
+  <!-- Keep the server bar as the explicit fallback; do not remove it merely
+       because labwc/wlroots support that protocol. See the guest-chrome report.
+       Steam asks for no decorations, so without a rule its only move handle is
        the A-Left drag below, which the player has to discover. Give the client
        windows a server titlebar. Matching is on WM_CLASS for XWayland and is
        deliberately exact: "steam_app_*" windows are games, which must stay
        undecorated. Wine and Proton windows clear their decorations on purpose
-       and must keep the undecorated A-Left drag; forcing a titlebar onto a
-       game or a popup would be worse than no rule. The browser and the file
-       manager are Wayland clients and never reach these rules. One hazard to
-       keep in mind: labwc changed app_id from the WM_CLASS instance to the
-       class in commit d564394 (2026-06-10), after 0.9.8, so an identifier only
-       keeps matching when both WM_CLASS strings agree. Steam's do
+       and must keep the undecorated A-Left drag; forcing a titlebar onto a game
+       or a popup would be worse than no rule. The browser and the file manager
+       are Wayland clients and never reach these rules. One hazard to keep in
+       mind: labwc changed app_id from the WM_CLASS instance to the class in
+       commit d564394 (2026-06-10), after 0.9.8, so an identifier only keeps
+       matching when both WM_CLASS strings agree. Steam's do
        ("steam"/"steam_app_*" are reported identically by 0.9.8 and by the
        opt-in 0.20.x capture compositor). -->
   <windowRules>
