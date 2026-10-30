@@ -4,8 +4,12 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::CString,
     fs::{File, OpenOptions},
-    os::unix::fs::{FileExt, OpenOptionsExt},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{FileExt, OpenOptionsExt},
+    },
     path::Path,
     sync::{Mutex, OnceLock},
 };
@@ -38,17 +42,28 @@ fn session(name: &[u8]) -> Option<&str> {
 }
 
 fn writer(directory: &Path, id: &str) -> Option<Writer> {
+    let parent = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(directory)
+        .ok()?;
     for slot in 0..8 {
-        let path = directory.join(format!("{id}.ft{slot}.bin"));
-        let Ok(file) = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(path)
-        else {
-            continue;
+        let name = CString::new(format!("{id}.ft{slot}.bin")).ok()?;
+        // SAFETY: parent remains open, name is NUL-terminated, and O_EXCL
+        // creates a new regular file without following a guest-made symlink.
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600,
+            )
         };
+        if fd < 0 {
+            continue;
+        }
+        // SAFETY: openat returned a new owned descriptor above.
+        let file = unsafe { File::from_raw_fd(fd) };
         file.set_len(HEADER + ROWS * ROW_BYTES).ok()?;
         let header = format!(
             "{{\"schema\":1,\"pid\":{},\"stream\":\"signal\",\"clock\":\"mach\",\"rows\":{ROWS}}}\n",
@@ -148,6 +163,16 @@ pub(crate) fn signal(context: u32, ring: u32, fence: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_directory_symlinks_are_not_followed() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = root.path().join("sessions");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        assert!(writer(&link, "0123456789abcdef0123456789abcdef").is_none());
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn only_complete_lowercase_session_tags_opt_in() {
