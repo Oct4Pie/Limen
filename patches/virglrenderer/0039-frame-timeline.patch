@@ -74,51 +74,49 @@ policy changes. One isolated synchronous clock probe per second when enabled.
        return 0;
 --- a/server/render_context.c
 +++ b/server/render_context.c
-@@ -39,6 +39,8 @@
+@@ -3,6 +3,9 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#ifdef ENABLE_VENUS
++#include "vkr_queue.h"
++#endif
+ #include "render_context.h"
+ 
+ #include <errno.h>
+@@ -27,6 +30,16 @@
+       write_eventfd(ctx->fence_eventfd, 1);
+ }
+ 
++static void
++render_context_trace_fence_map(struct render_context *ctx,
++                               const struct render_context_op_submit_fence_request *req)
++{
++#ifdef ENABLE_VENUS
++   if(ctx->backend==RENDER_BACKEND_VENUS)
++      vkr_lft_fence_map(ctx->ctx_id,req->ring_index,req->seqno,req->original_fence_id);
++#endif
++}
++
+ static bool
+ render_context_dispatch_submit_fence(struct render_context *ctx,
+                                      const union render_context_op_request *request,
+@@ -39,6 +52,7 @@
     assert(!(req->flags & ~VIRGL_RENDERER_FENCE_FLAG_MERGEABLE));
     assert(req->ring_index < (uint32_t)ctx->timeline_count);
  
-+   virgl_renderer_limen_frame_timeline_fence_map(ctx->ctx_id, req->ring_index,
-+                                                req->seqno, req->original_fence_id);
++   render_context_trace_fence_map(ctx,req);
     if (!render_state_submit_fence(ctx->ctx_id, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE,
                                    req->ring_index, req->seqno))
        render_log("submit_fence(ring %u) failed", req->ring_index);
-@@ -90,6 +92,8 @@
+@@ -90,6 +104,7 @@
           break;
        }
  
-+      virgl_renderer_limen_frame_timeline_fence_map(ctx->ctx_id, req.ring_index,
-+                                                   req.seqno, req.original_fence_id);
++      render_context_trace_fence_map(ctx,&req);
        if (!render_state_submit_fence(ctx->ctx_id,
                                       VIRGL_RENDERER_FENCE_FLAG_MERGEABLE,
                                       req.ring_index, req.seqno))
---- a/src/virglrenderer.h
-+++ b/src/virglrenderer.h
-@@ -575,6 +575,8 @@
- virgl_renderer_release_handle_for_scanout(enum virgl_renderer_native_handle_type type,
-                                           virgl_renderer_native_handle handle);
- 
-+VIRGL_EXPORT void virgl_renderer_limen_frame_timeline_fence_map(uint32_t context, uint32_t ring, uint32_t seqno, uint64_t fence);
-+
- /* vtest semi-private APIs: */
- VIRGL_EXPORT int virgl_renderer_attach_fence(int ctx_id, int fence_fd);
- VIRGL_EXPORT int virgl_renderer_get_fence_fd(uint64_t fence_id);
---- a/src/virglrenderer.c
-+++ b/src/virglrenderer.c
-@@ -1762,3 +1762,13 @@
- 
-    return ctx->get_device_fd(ctx);
- }
-+
-+/* Private bundled-server diagnostics, independent of fence delivery. */
-+void virgl_renderer_limen_frame_timeline_fence_map(uint32_t context, uint32_t ring,
-+                                                 uint32_t seqno, uint64_t fence)
-+{
-+#ifdef ENABLE_VENUS
-+   extern void vkr_lft_fence_map(uint32_t, uint32_t, uint32_t, uint64_t);
-+   vkr_lft_fence_map(context,ring,seqno,fence);
-+#endif
-+}
 --- a/src/venus/vkr_cs.h
 +++ b/src/venus/vkr_cs.h
 @@ -62,6 +62,7 @@
