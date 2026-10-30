@@ -499,6 +499,7 @@ python3 "$project_dir/scripts/check-virgl-proxy-liveness"
 printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
 {
     printf 'virglrenderer_revision=%s\nmoltenvk_sha256=%s\n' "$revision" "$moltenvk_sha256"
+    shasum -a 256 "$timeline_patch" "$timeline_header"
     shasum -a 256 "$compute_trace_patch"
     shasum -a 256 "$compilation_policy_patch" "$compilation_policy_header" "$host_compilation_policy_header"
     printf 'epoxy_sha256=%s\nangle_artifacts:\n%s\n' "$epoxy_sha256" "$angle_hashes"
