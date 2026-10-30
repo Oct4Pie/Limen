@@ -1,8 +1,34 @@
 Subject: [PATCH] local opt-in frame timeline instrumentation
 
-Ring offsets join transport without changing the wire ABI. No synchronization
-policy changes. One isolated synchronous clock probe per second when enabled.
+Ring offsets join transport without changing the guest wire ABI. The bundled
+host client/server preserve the full session tag in their private protocol.
+No synchronization policy changes. One isolated synchronous clock probe per
+second when enabled.
 
+--- a/server/render_protocol.h
++++ b/server/render_protocol.h
+@@ -82,7 +82,9 @@
+     * where a backend is confined to one architecture, the worker's slice of a
+     * universal binary) before the worker is spawned */
+    uint32_t capset_id;
+-   char ctx_name[32];
++   /* Private host protocol: preserve lane plus the full trace session UUID.
++    * Client and server are built and bundled together. */
++   char ctx_name[128];
+ };
+ 
+ struct render_client_op_create_context_reply {
+--- a/server/render_context.h
++++ b/server/render_context.h
+@@ -52,7 +52,7 @@
+    uint32_t init_flags;
+ 
+    uint32_t ctx_id;
+-   char ctx_name[32];
++   char ctx_name[128];
+ 
+    /* render_context_main always takes ownership even on errors */
+    int ctx_fd;
 --- a/src/venus/vkr_cs.h
 +++ b/src/venus/vkr_cs.h
 @@ -62,6 +62,7 @@
