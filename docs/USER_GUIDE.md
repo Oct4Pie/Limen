@@ -3,9 +3,11 @@
 Windows games listed in the reviewed online-play catalogue (currently TF2)
 receive `-insecure` at launch so practice can start after a refused
 secure-server attempt. Your Launch Options stay intact. Linux launches don't
-receive the added argument. Optional **Linux Games** controls are implemented,
-but the package is still unqualified and has no public download. Keep using
-Windows for now.
+receive the added argument. Optional **Linux Games** controls are implemented.
+A diagnostic clone now passes Linux/Windows Teeworlds menus, Windows fallback
+after removal, and TF2's Linux menu. Public delivery and a guest networking
+issue remain open; TF2's menu doesn't establish VAC support. Keep using
+Windows in the delivered candidate.
 
 
 A game crash opens a sheet in Limen with **Play Again**, **Show Details** and
@@ -162,7 +164,8 @@ The next guest runtime defaults Steam games to their Windows build through
 **Limen Proton 11**, including games with Linux versions. Steam may download
 the Windows files when switching an existing Linux installation. Your explicit
 per-game Compatibility choice survives a Steam restart. Native Linux game
-support is still being built. Limen Proton is an ARM64 build of Proton.
+support has passed initial clone menu checks but isn't publicly delivered.
+Limen Proton is an ARM64 build of Proton.
 Windows game code is x86 or
 x64; FEX translates it inside Linux. Steam also lists Valve's own x86-64
 Proton versions; those don't work in Limen. If you change a game's tool, use

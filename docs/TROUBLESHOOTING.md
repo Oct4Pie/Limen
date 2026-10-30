@@ -222,9 +222,10 @@ the D3D11 renderer for now.
 The source policy adds `-insecure` for reviewed Windows titles (currently
 TF2) so its practice/listen-server startup isn't left blocked after a refused
 secure-server attempt. It leaves your Launch Options intact and doesn't add
-the argument for Linux builds. Optional native Linux support is still
-unqualified: Teeworlds stops in the Steam/FEX container loader before
-reaching its menu. Switching to Linux isn't a verified repair for TF2's
+the argument for Linux builds. The provider and native-container selection
+fixes pass Teeworlds and TF2 Linux menus on a diagnostic clone. Public
+delivery and guest networking still need work. TF2's menu console reports no
+VAC secure/insecure status, so switching to Linux isn't a verified repair for
 online play.
 
 Online games protected by anti-cheat (Easy Anti-Cheat, BattlEye and others)
