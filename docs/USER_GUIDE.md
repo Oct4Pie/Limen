@@ -333,9 +333,9 @@ marks anything changed for this app.
 
 **Performance** has **Faster shader preparation** (on by default) and
 **Cold-scene effects**, which defaults to **Skip until ready**: a new effect
-may appear a moment late while its shaders prepare. Choose **Off** to wait
-for every effect instead. Changing either keeps a separate set of prepared
-shaders, so the first launch with a new combination can take longer.
+may appear a moment late while its shaders prepare. Choose **Off** to wait for
+every effect instead. The source fix reuses compatible prepared shaders across
+these choices; it still needs a matching runtime release.
 
 **Advanced** holds rarely needed choices: reporting a different GPU, D3D12
 compatibility claims, **Extra shader preparation** (leave it Off; it can add
