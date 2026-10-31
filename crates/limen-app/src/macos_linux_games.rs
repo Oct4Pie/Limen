@@ -124,10 +124,11 @@ impl AppDelegate {
             if let (Ok(state), Ok(requirement)) = (
                 linux.state(),
                 Requirement::read(&self.ivars().resources.linux_games_requirement()),
-            ) && state
+            ) && (state
                 .installed
                 .as_deref()
                 .is_some_and(|hash| hash != requirement.sha256)
+                || linux.has_partial_download(&requirement).unwrap_or(false))
             {
                 self.start_linux_games_download();
             }

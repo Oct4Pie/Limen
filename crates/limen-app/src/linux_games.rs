@@ -133,6 +133,26 @@ impl LinuxGames {
         }))
     }
 
+    /// Resume an interrupted download on the next app launch.
+    /// # Errors
+    /// Rejects unsafe partial files and malformed signed requirements.
+    pub fn has_partial_download(&self, requirement: &Requirement) -> Result<bool> {
+        requirement.validate()?;
+        crate::storage_retention::real_path(&self.settings)?;
+        let partial = self
+            .settings
+            .join("linux-games")
+            .join(format!("{}.part", requirement.sha256));
+        match fs::symlink_metadata(&partial) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+            Ok(_) => {
+                regular_file(&partial, requirement.download_bytes)?;
+                Ok(fs::metadata(partial)?.len() > 0)
+            }
+        }
+    }
+
     /// The picker requires positive Steam platform evidence, never a guess.
     /// # Errors
     /// Malformed/nonregular guest metadata is rejected.
@@ -178,8 +198,19 @@ impl LinuxGames {
     /// updates the package through this same path without changing selections.
     /// # Errors
     /// Any I/O, cancellation, capacity, integrity or extraction failure.
-    #[allow(clippy::too_many_lines)] // One transaction owns download, verification and atomic publication.
     pub fn install(&self, requirement: &Requirement, control: &SetupControl) -> Result<()> {
+        self.install_with_download_config(requirement, control, |_| {})
+    }
+
+    // Tests supply a private CA to this command only; production uses curl's
+    // ordinary trust store and the same HTTPS redirect policy as app_updates.
+    #[allow(clippy::too_many_lines)] // One transaction owns download, verification and atomic publication.
+    fn install_with_download_config(
+        &self,
+        requirement: &Requirement,
+        control: &SetupControl,
+        configure: impl Fn(&mut Command),
+    ) -> Result<()> {
         requirement.validate()?;
         crate::storage_retention::real_path(&self.settings)?;
         let directory = self.settings.join("linux-games");
@@ -236,16 +267,12 @@ impl LinuxGames {
                 command.args(["--continue-at", "-"]);
             }
             command.arg(&requirement.url);
+            configure(&mut command);
             let result = control.run(&mut command, Some((&partial, requirement.download_bytes)))?;
             if result.status.success() {
                 break;
             }
-            if !restarted
-                && received > 0
-                && (result.status.code() == Some(33)
-                    || (result.status.code() == Some(22)
-                        && String::from_utf8_lossy(&result.stdout).trim() == "416"))
-            {
+            if !restarted && received > 0 && result.status.code() == Some(33) {
                 fs::write(&partial, [])?;
                 restarted = true;
                 continue;
@@ -442,10 +469,14 @@ fn validate_tree(root: &Path, directory: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "linux_games_https_tests.rs"]
+mod https_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn package(root: &Path, name: &str) -> Requirement {
+    pub(super) fn package(root: &Path, name: &str) -> Requirement {
         let payload = root.join(name);
         fs::create_dir_all(&payload).unwrap();
         fs::write(payload.join("graphics_provider.json"), "{}").unwrap();
