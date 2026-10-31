@@ -38,6 +38,22 @@ def build():
     if root.exists():
         shutil.rmtree(root)
     root.mkdir()
+    # Track the owners of shipped files, including native dependencies and
+    # foreign utility packages that are extracted rather than installed.
+    shipped = {}
+    def record_package(package, version=None):
+        fields = output('dpkg-query', '-W', '-f=${binary:Package}\t${Version}\t${source:Package}\t${source:Version}', package).split('\t')
+        binary, binary_version, source, source_version = fields
+        shipped[binary] = {'version': version or binary_version,
+                           'source': source, 'source_version': source_version}
+        copyright_file = Path('/usr/share/doc', package.split(':')[0], 'copyright')
+        assert copyright_file.is_file(), copyright_file
+        target = root / 'usr/share/doc/linux-games' / (package.replace(':', '_') + '.copyright')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(copyright_file, target)
+    def record_file(path):
+        owner = output('dpkg-query', '-S', str(path)).split(': ', 1)[0]
+        record_package(owner)
     backend = out / 'wayland-egl'
     backend.mkdir(exist_ok=True)
     header = backend / 'wayland-egl-backend.h'
@@ -86,6 +102,13 @@ endian = 'little'
 
     for deb in sorted(Path('/foreign-debs').glob('*.deb')):
         run('dpkg-deb', '-x', str(deb), str(root))
+        fields = output('dpkg-deb', '-f', str(deb), 'Package', 'Version', 'Source').splitlines()
+        fields = dict(line.split(': ', 1) for line in fields)
+        source = fields.get('Source', fields['Package'])
+        match = re.fullmatch(r'(\S+)(?: \((.+)\))?', source)
+        shipped[fields['Package'] + ':amd64'] = {
+            'version': fields['Version'], 'source': match[1],
+            'source_version': match[2] or fields['Version']}
     # Resolve exactly the ELF dependency closure. Copying the whole sysroot
     # would accidentally bring Debian Mesa/LLVM/software drivers with it.
     def copy_library(triple, name):
@@ -94,6 +117,7 @@ endian = 'little'
             return
         source = Path('/usr/lib', triple, name)
         assert source.exists(), source
+        record_file(source)
         target.parent.mkdir(parents=True, exist_ok=True)
         if source.is_symlink():
             link = os.readlink(source)
@@ -118,6 +142,7 @@ endian = 'little'
                  'libutil.so.1', 'libresolv.so.2', 'libnss_dns.so.2', 'libnss_files.so.2'):
         copy_library('aarch64-linux-gnu', name)
     for utility in ('/usr/sbin/ldconfig', '/usr/bin/locale', '/usr/bin/localedef', '/usr/bin/ldd'):
+        record_file(utility)
         target = root / utility.removeprefix('/')
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(utility, target)
@@ -170,8 +195,11 @@ endian = 'little'
     for name in ('include', 'share/man', 'share/info', 'share/bash-completion'):
         shutil.rmtree(root / 'usr' / name, ignore_errors=True)
     licenses = root / 'usr/share/doc/linux-games'
-    licenses.mkdir(parents=True)
+    licenses.mkdir(parents=True, exist_ok=True)
     shutil.copy2('/src/docs/license.rst', licenses / 'Mesa-license.rst')
+    shutil.copytree('/src/licenses', licenses / 'Mesa-licenses', dirs_exist_ok=True)
+    shutil.copy2('/limen-license', licenses / 'Limen-license.txt')
+    shutil.copytree('/usr/share/common-licenses', licenses / 'common-licenses', dirs_exist_ok=True)
     for package in output('dpkg-query', '-W', '-f=${binary:Package}\n').splitlines():
         if package.endswith((':amd64', ':i386')):
             name = package.split(':')[0]
@@ -197,6 +225,7 @@ endian = 'little'
     (out / 'packages.lock').write_text('\n'.join(sorted(packages.splitlines())) + '\n')
     # Verify both game ABIs and the narrow ARM64 engine dependency closure.
     elf = []
+    closure = []
     for path in root.rglob('*'):
         if path.is_symlink() or not path.is_file():
             continue
@@ -214,7 +243,11 @@ endian = 'little'
         for needed in re.findall(r'\(NEEDED\).*?\[(.*?)\]', dynamic):
             assert (root / 'usr/lib' / triple / needed).exists(), (path, needed)
         elf.append(str(path.relative_to(root)))
+        closure.append({'path': str(path.relative_to(root)), 'abi': triple,
+                        'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                        'needed': re.findall(r'\(NEEDED\).*?\[(.*?)\]', dynamic)})
     (out / 'elf-files.json').write_text(json.dumps(elf, indent=2) + '\n')
+    (out / 'elf-closure.json').write_text(json.dumps(closure, indent=2) + '\n')
     records = [line.split('\t') for line in packages.splitlines()]
     pinned = [f'{name}={version}' for name, version in records if name.endswith((':amd64', ':i386'))
               or name in ('libc6:arm64', 'libstdc++6:arm64', 'libgcc-s1:arm64')]
@@ -225,7 +258,22 @@ endian = 'little'
             key = fields['Package'] + ':' + fields['Architecture'] + '=' + fields['Version']
             checksums[key] = {name: fields[name] for name in ('SHA256', 'Filename', 'Size')}
     assert set(pinned) <= set(checksums), set(pinned) - set(checksums)
+    for deb in sorted(Path('/foreign-debs').glob('*.deb')):
+        name = output('dpkg-deb', '-f', str(deb), 'Package').strip()
+        version = output('dpkg-deb', '-f', str(deb), 'Version').strip()
+        key = f'{name}:amd64={version}'
+        digest = hashlib.sha256(deb.read_bytes()).hexdigest()
+        stanza = output('apt-cache', 'show', key)
+        assert f'SHA256: {digest}' in stanza, key
+        checksums[key] = {'SHA256': digest, 'Filename': deb.name, 'Size': str(deb.stat().st_size)}
     (out / 'packages.sha256.json').write_text(json.dumps(checksums, indent=2, sort_keys=True) + '\n')
+    # Complete corresponding Debian source, authenticated by the snapshot's
+    # signed Sources index and each source package's .dsc checksums.
+    sources = out / 'debian-source'
+    sources.mkdir(exist_ok=True)
+    for source, version in sorted({(v['source'], v['source_version']) for v in shipped.values()}):
+        run('apt-get', 'source', '--download-only', '--only-source', f'{source}={version}', cwd=sources)
+    (out / 'shipped-packages.json').write_text(json.dumps(shipped, indent=2, sort_keys=True) + '\n')
     # A tar package can be extracted by macOS's ARM64 bsdtar, then exposed on
     # the existing read-only Settings share. No guest mount/host x86 tool.
     image = out / 'linux-games.tar.zst'

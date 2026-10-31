@@ -276,6 +276,19 @@ python3 "$project_dir/tools/public_material.py" catalogue \
 cp "$project_dir/config/graphics-catalogue-product.toml" "$resources/config/graphics-catalogue.toml"
 if test -n "${LIMEN_LINUX_GAMES_REQUIREMENT:-}"; then
     cp "$LIMEN_LINUX_GAMES_REQUIREMENT" "$resources/config/linux-games.json"
+    # The package's hash and sizes stay pinned when its public release URL
+    # becomes known. Never bake a guessed repository into the source tree.
+    if test -n "${LIMEN_LINUX_GAMES_URL:-}"; then
+        python3 - "$resources/config/linux-games.json" "$LIMEN_LINUX_GAMES_URL" <<'PY'
+from pathlib import Path
+import json, sys
+path = Path(sys.argv[1])
+assert sys.argv[2].startswith('https://'), 'Linux Games requires an HTTPS release URL'
+data = json.loads(path.read_text())
+data['url'] = sys.argv[2]
+path.write_text(json.dumps(data, indent=2) + '\n')
+PY
+    fi
 fi
 cp "$graphics_records/host.json" "$resources/config/host-graphics-provenance.json"
 cp "$graphics_records/guest.json" "$resources/config/guest-graphics-provenance.json"

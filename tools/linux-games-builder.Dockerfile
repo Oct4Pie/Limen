@@ -30,3 +30,4 @@ RUN test "$(dpkg --print-architecture)" = arm64 && \
 RUN apt-get install -y --no-install-recommends zstd && apt-get clean
 RUN apt-get install -y --no-install-recommends \
     libssl3t64:amd64 libsystemd0:amd64 libcap2:amd64 && apt-get clean
+RUN sed -i 's/Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources && apt-get update

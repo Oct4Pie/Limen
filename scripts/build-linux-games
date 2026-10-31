@@ -50,8 +50,10 @@ with tempfile.TemporaryDirectory(prefix='limen-linux-games-index-') as temporary
     for patch in reversed(patches):
         git('apply', '--cached', '--reverse', str(patch))
     git('update-index', '--force-remove', 'src/virtio/vulkan/limen_compilation_policy.h')
+    git('update-index', '--force-remove', 'src/virtio/vulkan/limen_frame_timeline.h')
     git('diff', '--cached', '--quiet', 'HEAD')
 assert (source / 'src/virtio/vulkan/limen_compilation_policy.h').read_bytes() == (project / 'tools/limen_compilation_policy.h').read_bytes()
+assert (source / 'src/virtio/vulkan/limen_frame_timeline.h').read_bytes() == (project / 'tools/limen_frame_timeline.h').read_bytes()
 PY
 docker build --platform linux/arm64 -t limen-linux-games-builder \
     -f tools/linux-games-builder.Dockerfile tools
@@ -59,6 +61,7 @@ docker run --rm --platform linux/arm64 \
     -v "$source_dir:/src:ro" -v "$output:/out" \
     -v "$project_dir/tools/build_linux_games.py:/builder.py:ro" \
     -v "$project_dir/tools/linux_games_ldconfig.c:/linux_games_ldconfig.c:ro" \
+    -v "$project_dir/LICENSE-MIT:/limen-license:ro" \
     limen-linux-games-builder python3 /builder.py
 cp "$source_root/runtime/source.inputs" "$output/source.inputs"
 shasum -a 256 "$0" tools/linux-games-builder.Dockerfile tools/build_linux_games.py tools/linux_games_ldconfig.c \
