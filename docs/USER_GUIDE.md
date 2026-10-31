@@ -1,13 +1,13 @@
 # Limen user guide
 
+Interrupted downloads resume when you reopen Limen. Native Teeworlds and TF2
+menus, Update and Remove followed by a Windows menu pass. Windows remains the
+default. TF2's native menu doesn't prove VAC support.
+
 Windows games listed in the reviewed online-play catalogue (currently TF2)
 receive `-insecure` at launch so practice can start after a refused
 secure-server attempt. Your Launch Options stay intact. Linux launches don't
-receive the added argument. Optional **Linux Games** controls are implemented.
-A diagnostic clone now passes Linux/Windows Teeworlds menus, Windows fallback
-after removal, and TF2's Linux menu. Public delivery and a guest networking
-issue remain open; TF2's menu doesn't establish VAC support. Keep using
-Windows in the delivered candidate.
+receive the added argument.
 
 
 A game crash opens a sheet in Limen with **Play Again**, **Show Details** and

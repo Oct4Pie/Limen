@@ -221,14 +221,20 @@ pair of key presses after a program starts can go missing. Neither is
 understood yet. Click into the game window and try again; for Warframe, use
 the D3D11 renderer for now.
 
+### Linux Games download interrupted
+
+If the server ignores Range, the transfer restarts cleanly. A 416 response,
+wrong size or wrong checksum rejects the package before installation; an
+installed version survives a failed update. The public download becomes
+available after the player publishes Linux Games 1 and builds the signed app
+with its URL.
+
 ### Games with anti-cheat
 
 The source policy adds `-insecure` for reviewed Windows titles (currently TF2)
 so its practice/listen-server startup isn't left blocked after a refused
-secure-server attempt. It leaves your Launch Options intact and doesn't add the
-argument for Linux builds. The provider and native-container selection fixes
-pass Teeworlds and TF2 Linux menus on a diagnostic clone. Public delivery and
-package HTTPS acceptance still need work. TF2's menu console reports no VAC
+secure-server attempt. It leaves your Launch Options intact and doesn't add
+the argument for Linux builds. TF2's menu console reports no VAC
 secure/insecure status, so switching to Linux isn't a verified repair for
 online play.
 
