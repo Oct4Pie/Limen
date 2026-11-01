@@ -1,5 +1,11 @@
 # Troubleshooting and known issues
 
+A slow reply from the app no longer ends the session after five seconds. Limen
+waits up to 60 seconds for recovery; the picture and input can pause during
+that wait. App exit or a lost connection still requests guest shutdown. The
+app stays active while the VM runs, while your Mac's sleep settings still
+apply.
+
 If Preparing graphics remains over a rendered menu, use **Hide**. This was observed
 in Detroit; hiding the overlay doesn't stop the game.
 
