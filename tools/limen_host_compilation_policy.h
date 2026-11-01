@@ -16,6 +16,14 @@ limen_apply_host_compilation_policy(const char *name)
       metal_async_allowed = mode && !strcmp(mode, "1");
    }
    if (!limen_apply_compilation_policy(name)) return false;
+   /* A damage-tracking compositor never redraws a skipped region, so the
+    * desktop stays black until something repaints it. Always draw there. */
+   static const char *desktop[] = {"labwc", "Xwayland"};
+   for (unsigned i = 0; i < sizeof(desktop)/sizeof(desktop[0]); i++)
+      if (name && !strcmp(name, desktop[i])) {
+         setenv("LIMEN_KK_DRAW_SKIP", "off", 1);
+         fprintf(stderr, "LIMEN_COMPILATION_POLICY:application=%s draw_skip=off reason=desktop\n", name);
+      }
    if (!metal_async_allowed) setenv("LIMEN_KK_METAL_ASYNC", "0", 1);
    const char *effective = getenv("LIMEN_KK_METAL_ASYNC");
    fprintf(stderr, "LIMEN_COMPILATION_BACKEND:metal_async=%s ceiling=%d\n",

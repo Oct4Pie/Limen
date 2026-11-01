@@ -110,6 +110,15 @@ class CompilationPolicy(unittest.TestCase):
         warm.symlink_to(self.path / 'outside', target_is_directory=True)
         self.assertEqual(self.host().stdout.splitlines()[3], str(cold))
 
+    def test_desktop_compositor_never_skips_cold_draws(self):
+        self.env.update(LIMEN_FASTER_SHADER_PREPARATION='1', LIMEN_COLD_DRAW_MODE='skip-until-ready')
+        for name, expected in [('labwc', 'off'), ('Xwayland', 'off'), ('Revelations', 'skip-until-ready')]:
+            subprocess.run([str(self.directory / 'guest'), name], env=self.env, check=True)
+            run = subprocess.run([str(self.directory / 'host'), name], env=self.env,
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout.splitlines()[2], expected, name)
+
     def test_rejects_malformed_or_out_of_range_policy(self):
         policy = self.publish()
         for content in ('limen-compile-v2 1 1 101 0 0 0 0\n',
