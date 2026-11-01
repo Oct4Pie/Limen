@@ -116,11 +116,6 @@ class AppCatalog(Gtk.ApplicationWindow):
         self.search.connect("activate", self.activate_selected)
         self.search.connect("key-press-event", self.search_key)
         header.pack_start(self.search, True, True, 0)
-        close = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.BUTTON)
-        close.set_tooltip_text("Close Apps (Esc)")
-        close.get_accessible().set_name("Close Apps")
-        close.connect("clicked", lambda _button: self.destroy())
-        header.pack_end(close, False, False, 0)
         outer.pack_start(header, False, False, 0)
 
         filters = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
