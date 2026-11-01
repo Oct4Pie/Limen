@@ -16,6 +16,249 @@ mod mach_relay_tests {
 
     unsafe extern "C" {
         fn limen_mach_relay_test_connect(server: *mut c_void) -> *mut c_void;
+        fn limen_mach_relay_test_deadlines(client: *mut c_void, timeout: u32, limit: u32);
+        fn limen_mach_relay_test_drop_reply(port: u32);
+        fn limen_mach_relay_test_fill_queue(server: *mut c_void) -> i32;
+    }
+
+    // These tests exercise actual Mach messages against a private fake server.
+    // No XPC broker, app, VM, registered-port table or environment changes.
+    struct FakeRelay {
+        server: *mut c_void,
+        client: *mut c_void,
+    }
+
+    impl FakeRelay {
+        fn new(timeout: u32, limit: u32) -> Self {
+            unsafe {
+                let server = limen_mach_relay_server_create();
+                assert!(!server.is_null());
+                let client = limen_mach_relay_test_connect(server);
+                assert!(!client.is_null());
+                limen_mach_relay_test_deadlines(client, timeout, limit);
+                Self { server, client }
+            }
+        }
+
+        fn call(&self, request: &[u8]) -> (i32, Vec<u8>, *mut c_void) {
+            let mut response = vec![0; 1024];
+            let mut length = 0;
+            let mut surface = std::ptr::null_mut();
+            let status = unsafe {
+                limen_mach_relay_call(
+                    self.client,
+                    request.as_ptr(),
+                    request.len(),
+                    response.as_mut_ptr(),
+                    response.len(),
+                    &raw mut length,
+                    &raw mut surface,
+                )
+            };
+            response.truncate(length);
+            (status, response, surface)
+        }
+    }
+
+    impl Drop for FakeRelay {
+        fn drop(&mut self) {
+            unsafe {
+                limen_mach_relay_client_disconnect(self.client);
+                limen_mach_relay_server_destroy(self.server);
+            }
+        }
+    }
+
+    fn receive_fake_request(server: usize) -> (Vec<u8>, u32) {
+        let mut bytes = vec![0; 1024];
+        let mut length = 0;
+        let mut reply = 0;
+        assert_eq!(
+            unsafe {
+                limen_mach_relay_receive(
+                    server as *mut c_void,
+                    bytes.as_mut_ptr(),
+                    bytes.len(),
+                    &raw mut length,
+                    &raw mut reply,
+                )
+            },
+            0
+        );
+        bytes.truncate(length);
+        (bytes, reply)
+    }
+
+    #[test]
+    fn native_relay_accepts_reply_later_than_original_five_second_timeout() {
+        let relay = FakeRelay::new(5000, 60000);
+        let server = relay.server as usize;
+        let worker = thread::spawn(move || {
+            let (request, reply) = receive_fake_request(server);
+            assert_eq!(request, b"late");
+            thread::sleep(std::time::Duration::from_millis(5200));
+            assert_eq!(
+                unsafe { limen_mach_relay_reply(reply, b"late".as_ptr(), 4, std::ptr::null_mut()) },
+                0
+            );
+        });
+        let (status, response, surface) = relay.call(b"late");
+        assert_eq!(status, 0);
+        assert_eq!(response, b"late");
+        assert!(surface.is_null());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn native_relay_stall_recovers_surface_and_next_rpc_without_replay() {
+        let relay = FakeRelay::new(20, 2000);
+        let server = relay.server as usize;
+        let (ready, initialized) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let surface = PresentationSurface::new_bgra(16, 16).unwrap();
+            ready.send(()).unwrap();
+            for index in 0..3 {
+                let (request, reply) = receive_fake_request(server);
+                assert_eq!(request, [index]);
+                if index != 1 {
+                    thread::sleep(std::time::Duration::from_millis(100));
+                }
+                assert_eq!(
+                    unsafe {
+                        limen_mach_relay_reply(
+                            reply,
+                            request.as_ptr(),
+                            request.len(),
+                            surface.as_ptr(),
+                        )
+                    },
+                    0
+                );
+            }
+        });
+        initialized.recv().unwrap();
+        for index in 0..3 {
+            let (status, response, surface) = relay.call(&[index]);
+            assert_eq!(status, 0);
+            assert_eq!(response, [index]);
+            assert!(!surface.is_null());
+            unsafe { limen_xpc_release_surface(surface) };
+        }
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn native_relay_unresponsive_peer_has_bounded_deadline() {
+        let relay = FakeRelay::new(20, 120);
+        let server = relay.server as usize;
+        let (release, hold) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let (_, reply) = receive_fake_request(server);
+            hold.recv().unwrap();
+            unsafe { limen_mach_relay_test_drop_reply(reply) };
+        });
+        let start = std::time::Instant::now();
+        let (status, response, surface) = relay.call(b"no reply");
+        let elapsed = start.elapsed();
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(status, 6);
+        assert!(elapsed >= std::time::Duration::from_millis(120));
+        assert!(elapsed < std::time::Duration::from_secs(2));
+        assert!(response.is_empty());
+        assert!(surface.is_null());
+    }
+
+    #[test]
+    fn native_relay_dead_peer_during_receive_stops_promptly() {
+        let mut relay = FakeRelay::new(20, 5000);
+        let server = relay.server as usize;
+        let worker = thread::spawn(move || {
+            let (_, reply) = receive_fake_request(server);
+            unsafe { limen_mach_relay_server_destroy(server as *mut c_void) };
+            // Keep the send-once right alive: detection must use server death,
+            // not just an abandoned reply notification.
+            reply
+        });
+        let start = std::time::Instant::now();
+        let (status, _, surface) = relay.call(b"port dies");
+        let elapsed = start.elapsed();
+        relay.server = std::ptr::null_mut();
+        let reply = worker.join().unwrap();
+        unsafe { limen_mach_relay_test_drop_reply(reply) };
+        assert_eq!(status, 4);
+        assert!(surface.is_null());
+        assert!(elapsed < std::time::Duration::from_secs(2));
+        assert_eq!(relay.call(b"dead destination").0, 4);
+    }
+
+    #[test]
+    fn native_relay_abandoned_reply_is_peer_loss() {
+        let relay = FakeRelay::new(20, 5000);
+        let server = relay.server as usize;
+        let worker = thread::spawn(move || {
+            let (_, reply) = receive_fake_request(server);
+            unsafe { limen_mach_relay_test_drop_reply(reply) };
+        });
+        assert_eq!(relay.call(b"abandoned").0, 4);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn native_relay_full_send_queue_recovers_without_duplicate_requests() {
+        let relay = FakeRelay::new(20, 2000);
+        let count = unsafe { limen_mach_relay_test_fill_queue(relay.server) };
+        assert!(count > 0);
+        let server = relay.server as usize;
+        let worker = thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(100));
+            for _ in 0..count {
+                let mut bytes = [0; 1024];
+                let mut length = 0;
+                let mut reply = 0;
+                assert_eq!(
+                    unsafe {
+                        limen_mach_relay_receive(
+                            server as *mut c_void,
+                            bytes.as_mut_ptr(),
+                            bytes.len(),
+                            &raw mut length,
+                            &raw mut reply,
+                        )
+                    },
+                    4
+                );
+            }
+            for expected in [b"queued".as_slice(), b"next".as_slice()] {
+                let (request, reply) = receive_fake_request(server);
+                assert_eq!(request, expected);
+                assert_eq!(
+                    unsafe {
+                        limen_mach_relay_reply(
+                            reply,
+                            request.as_ptr(),
+                            request.len(),
+                            std::ptr::null_mut(),
+                        )
+                    },
+                    0
+                );
+            }
+        });
+        for request in [b"queued".as_slice(), b"next".as_slice()] {
+            let (status, response, surface) = relay.call(request);
+            assert_eq!(status, 0);
+            assert_eq!(response, request);
+            assert!(surface.is_null());
+        }
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn native_relay_full_send_queue_has_bounded_deadline() {
+        let relay = FakeRelay::new(20, 120);
+        assert!(unsafe { limen_mach_relay_test_fill_queue(relay.server) } > 0);
+        assert_eq!(relay.call(b"queue stays full").0, 6);
     }
 
     #[test]
@@ -1711,6 +1954,9 @@ fn relay_status_result(status: i32, operation: &str) -> Result<(), String> {
         4 => Err(format!("{operation} failed: presentation relay stopped")),
         5 => Err(format!(
             "{operation} failed: no task registered-port slot is available"
+        )),
+        6 => Err(format!(
+            "{operation} failed: presentation relay unresponsive for 60 seconds"
         )),
         _ => Err(format!("{operation} failed with relay status {status}")),
     }

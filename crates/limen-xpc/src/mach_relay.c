@@ -1,6 +1,7 @@
 #include <IOSurface/IOSurface.h>
 #include <mach/mach.h>
 #include <mach/mach_param.h>
+#include <mach/mach_time.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,7 @@ enum {
     LIMEN_RELAY_TOO_LARGE = 3,
     LIMEN_RELAY_STOPPED = 4,
     LIMEN_RELAY_NO_FREE_SLOT = 5,
+    LIMEN_RELAY_UNRESPONSIVE = 6,
 };
 
 enum {
@@ -25,6 +27,8 @@ enum {
     RELAY_STOP_ID = 0x41535354,    // 'ASST'
     RELAY_MAX_PAYLOAD = 256 * 1024,
     RELAY_TIMEOUT_MS = 5000,
+    RELAY_STALL_LIMIT_MS = 60000,
+    RELAY_PEER_CHECK_MS = 250,
 };
 
 typedef struct {
@@ -33,7 +37,82 @@ typedef struct {
 
 typedef struct {
     mach_port_t server_port;
+    uint32_t timeout_ms;
+    uint32_t stall_limit_ms;
 } RelayClient;
+
+static void configure_client(RelayClient *client, mach_port_t port) {
+    client->server_port = port;
+    client->timeout_ms = RELAY_TIMEOUT_MS;
+    client->stall_limit_ms = RELAY_STALL_LIMIT_MS;
+}
+
+static uint64_t monotonic_ms(void) {
+    mach_timebase_info_data_t timebase;
+    (void)mach_timebase_info(&timebase);
+    return (uint64_t)(((__uint128_t)mach_absolute_time() * timebase.numer) /
+                      timebase.denom / 1000000);
+}
+
+static int peer_dead(RelayClient *client) {
+    mach_port_type_t type = 0;
+    return mach_port_type(mach_task_self(), client->server_port, &type) != KERN_SUCCESS ||
+           (type & MACH_PORT_TYPE_DEAD_NAME) != 0;
+}
+
+// Retry the unsent message, or keep receiving on the SAME reply port after
+// sending. Never replay a delivered request: frame/input operations may already
+// have happened. Short waits detect app port death even during a stalled RPC.
+static mach_msg_return_t wait_for_peer(
+    RelayClient *client, mach_msg_header_t *message, int sending,
+    mach_msg_size_t receive_size, mach_port_t reply, uint64_t started,
+    int *stalled, int *status) {
+    int returned_rights = 0;
+    int timed_out = 0;
+    for (;;) {
+        uint64_t elapsed = monotonic_ms() - started;
+        if (!*stalled && elapsed >= client->timeout_ms) {
+            *stalled = 1;
+            fprintf(stderr, "LIMEN_PRESENT_RELAY_STALL duration_ms=%llu phase=%s\n",
+                    (unsigned long long)elapsed, sending ? "send" : "receive");
+        }
+        // Keep the normal per-frame path free of extra Mach port queries.
+        if (timed_out && peer_dead(client)) {
+            if (returned_rights) mach_msg_destroy(message);
+            *status = LIMEN_RELAY_STOPPED;
+            return MACH_SEND_INVALID_DEST;
+        }
+        if (elapsed >= client->stall_limit_ms) {
+            if (returned_rights) mach_msg_destroy(message);
+            fprintf(stderr, "LIMEN_PRESENT_RELAY_UNRESPONSIVE duration_ms=%llu\n",
+                    (unsigned long long)elapsed);
+            *status = LIMEN_RELAY_UNRESPONSIVE;
+            return sending ? MACH_SEND_TIMED_OUT : MACH_RCV_TIMED_OUT;
+        }
+        uint32_t wait = (uint32_t)(client->stall_limit_ms - elapsed);
+        if (wait > RELAY_PEER_CHECK_MS) wait = RELAY_PEER_CHECK_MS;
+        if (!*stalled && wait > client->timeout_ms - elapsed)
+            wait = (uint32_t)(client->timeout_ms - elapsed);
+        mach_msg_return_t mr = mach_msg(
+            message, sending ? (MACH_SEND_MSG | MACH_SEND_TIMEOUT) :
+                               (MACH_RCV_MSG | MACH_RCV_TIMEOUT),
+            sending ? message->msgh_size : 0, sending ? 0 : receive_size,
+            sending ? MACH_PORT_NULL : reply, wait, MACH_PORT_NULL);
+        returned_rights = mr == MACH_SEND_TIMED_OUT;
+        if (mr == MACH_SEND_TIMED_OUT || mr == MACH_RCV_TIMED_OUT) {
+            timed_out = 1;
+            continue;
+        }
+        if (mr == MACH_SEND_INVALID_DEST || mr == MACH_RCV_PORT_DIED ||
+            (mr == MACH_MSG_SUCCESS && !sending &&
+             message->msgh_id == MACH_NOTIFY_SEND_ONCE)) {
+            *status = LIMEN_RELAY_STOPPED;
+        } else {
+            *status = mr == MACH_MSG_SUCCESS ? LIMEN_RELAY_OK : LIMEN_RELAY_MACH_FAILURE;
+        }
+        return mr;
+    }
+}
 
 typedef struct {
     mach_port_array_t original_ports;
@@ -97,7 +176,7 @@ void *limen_mach_relay_server_create(void) {
         mach_task_self(), server->receive_port, server->receive_port,
         MACH_MSG_TYPE_MAKE_SEND);
     if (kr != KERN_SUCCESS) {
-        (void)mach_port_destruct(mach_task_self(), server->receive_port, 1, 0);
+        (void)mach_port_destruct(mach_task_self(), server->receive_port, 0, 0);
         free(server);
         return NULL;
     }
@@ -108,7 +187,7 @@ void limen_mach_relay_server_destroy(void *opaque) {
     RelayServer *server = (RelayServer *)opaque;
     if (server == NULL) return;
     if (server->receive_port != MACH_PORT_NULL) {
-        (void)mach_port_destruct(mach_task_self(), server->receive_port, 1, 0);
+        (void)mach_port_destruct(mach_task_self(), server->receive_port, -1, 0);
     }
     free(server);
 }
@@ -193,7 +272,7 @@ void *limen_mach_relay_client_connect(uint32_t slot) {
         release_port_array(ports, count);
         return NULL;
     }
-    client->server_port = ports[slot];
+    configure_client(client, ports[slot]);
     ports[slot] = MACH_PORT_NULL; // transfer this lookup reference to RelayClient.
     release_port_array(ports, count);
     return client;
@@ -219,8 +298,40 @@ void *limen_mach_relay_test_connect(void *opaque) {
         free(client);
         return NULL;
     }
-    client->server_port = server->receive_port;
+    configure_client(client, server->receive_port);
     return client;
+}
+
+// Per-client shortened deadlines for fake-server tests; production is fixed.
+void limen_mach_relay_test_deadlines(void *opaque, uint32_t timeout, uint32_t limit) {
+    RelayClient *client = (RelayClient *)opaque;
+    client->timeout_ms = timeout;
+    client->stall_limit_ms = limit;
+}
+
+void limen_mach_relay_test_drop_reply(uint32_t port) {
+    (void)mach_port_deallocate(mach_task_self(), port);
+}
+
+int limen_mach_relay_test_fill_queue(void *opaque) {
+    RelayServer *server = (RelayServer *)opaque;
+    int count = 0;
+    for (;;) {
+        mach_msg_header_t header = {0};
+        header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+        header.msgh_size = sizeof(header);
+        header.msgh_remote_port = server->receive_port;
+        header.msgh_id = RELAY_STOP_ID;
+        mach_msg_return_t mr = mach_msg(
+            &header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, header.msgh_size, 0,
+            MACH_PORT_NULL, 0, MACH_PORT_NULL);
+        if (mr == MACH_SEND_TIMED_OUT) {
+            mach_msg_destroy(&header);
+            return count;
+        }
+        if (mr != MACH_MSG_SUCCESS) return -1;
+        ++count;
+    }
 }
 
 int limen_mach_relay_server_wake(void *opaque) {
@@ -360,30 +471,30 @@ int limen_mach_relay_call(
     memcpy(outgoing->payload, request, request_length);
     memset(outgoing->payload + request_length, 0,
            request_size - sizeof(PlainMessage) - request_length);
-    mach_msg_return_t mr = mach_msg(
-        &outgoing->header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-        outgoing->header.msgh_size, 0, MACH_PORT_NULL, RELAY_TIMEOUT_MS,
-        MACH_PORT_NULL);
-    if (mr != MACH_MSG_SUCCESS) {
+    uint64_t started = monotonic_ms();
+    int stalled = 0;
+    int status = LIMEN_RELAY_OK;
+    mach_msg_return_t mr = wait_for_peer(
+        client, &outgoing->header, 1, 0, reply, started, &stalled, &status);
+    if (status != LIMEN_RELAY_OK) {
         fprintf(stderr,
-                "Limen relay request send failed: mach=%d server_port=%u reply_port=%u size=%u\\n",
+                "Limen relay request send failed: mach=%d server_port=%u reply_port=%u size=%u\n",
                 mr, (unsigned)client->server_port, (unsigned)reply,
                 (unsigned)request_size);
         (void)mach_port_destruct(mach_task_self(), reply, 0, 0);
-        return LIMEN_RELAY_MACH_FAILURE;
+        return status;
     }
 
     size_t allocation = sizeof(relay_incoming);
     SurfaceMessage *incoming = (SurfaceMessage *)relay_incoming.bytes;
-    mr = mach_msg(
-        &incoming->header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
-        (mach_msg_size_t)allocation, reply, RELAY_TIMEOUT_MS, MACH_PORT_NULL);
+    mr = wait_for_peer(client, &incoming->header, 0, (mach_msg_size_t)allocation,
+                       reply, started, &stalled, &status);
     (void)mach_port_destruct(mach_task_self(), reply, 0, 0);
-    if (mr != MACH_MSG_SUCCESS) {
+    if (status != LIMEN_RELAY_OK) {
         fprintf(stderr,
-                "Limen relay response receive failed: mach=%d reply_port=%u\\n",
-                mr, (unsigned)reply);
-        return LIMEN_RELAY_MACH_FAILURE;
+                "Limen relay response receive failed: mach=%d status=%d reply_port=%u\n",
+                mr, status, (unsigned)reply);
+        return status;
     }
     if (incoming->header.msgh_id != RELAY_MESSAGE_ID) {
         return LIMEN_RELAY_INVALID_ARGUMENT;
@@ -431,5 +542,9 @@ int limen_mach_relay_call(
     }
     memcpy(response, payload, length);
     *response_length = length;
+    if (stalled) {
+        fprintf(stderr, "LIMEN_PRESENT_RELAY_RECOVERED duration_ms=%llu\n",
+                (unsigned long long)(monotonic_ms() - started));
+    }
     return LIMEN_RELAY_OK;
 }

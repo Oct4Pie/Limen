@@ -3,6 +3,9 @@
 //! A `VmmProcess` is retained until the child has actually been observed or
 //! reaped. Its disk session and output ingress cannot disappear independently.
 
+#[path = "session_activity.rs"]
+mod session_activity;
+
 use crate::vm_output::{EvidenceReader, VmOutputBatch, VmOutputIngress};
 use anyhow::{Context, Result, bail};
 use limen_disk_lease::DiskSession;
@@ -145,6 +148,7 @@ pub(crate) enum TerminationFault {
 #[derive(Debug)]
 pub(crate) struct VmmProcess {
     child: Child,
+    _activity: session_activity::SessionActivity,
     window_commands: Option<WindowCommandPipe>,
     disk_session: Option<DiskSession>,
     output: Option<VmOutputIngress>,
@@ -170,6 +174,7 @@ impl VmmProcess {
     pub(crate) fn new(child: Child, disk_session: Option<DiskSession>) -> Self {
         Self {
             child,
+            _activity: session_activity::SessionActivity::begin(),
             window_commands: None,
             disk_session,
             output: None,
