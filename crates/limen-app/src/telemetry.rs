@@ -7,10 +7,11 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 
 pub const SCHEMA_VERSION: u32 = 1;
-/// Version 2 adds public per-game totals and the 30-day limit, so people
-/// who answered version 1 are asked again.
-pub const PRIVACY_VERSION: u32 = 2;
-pub const PRIVACY_NOTICE: &str = "If you share, Limen sends the app’s Steam ID, the graphics settings used, whether it started, crashed or hung, and its frame rate.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac. Totals for each game, such as which settings work, are public. Individual summaries are deleted after 30 days.";
+/// Version 2 adds public per-game totals and the 30-day limit. Version 3
+/// discloses the service's daily anonymous sender code
+/// (`services/telemetry/src/abuse.ts`). A new version asks everyone again.
+pub const PRIVACY_VERSION: u32 = 3;
+pub const PRIVACY_NOTICE: &str = "If you share, Limen sends the app’s Steam ID, the graphics settings used, whether it started, crashed or hung, and its frame rate.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game, such as which settings work, are public. Individual summaries are deleted after 30 days.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -557,6 +558,13 @@ impl HangWatchdog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn privacy_notice_discloses_daily_sender_code() {
+        // The service derives a daily sender code from the address; the
+        // notice must say so, and the version must ask earlier answers again.
+        assert!(PRIVACY_NOTICE.contains("anonymous code that changes every day"));
+        assert!(PRIVACY_VERSION >= 3);
+    }
     #[test]
     #[allow(clippy::cast_precision_loss)] // Error-bound check over values far below 2^52.
     fn histogram_percentiles_merge_and_slowest_fraction_are_bounded() {
