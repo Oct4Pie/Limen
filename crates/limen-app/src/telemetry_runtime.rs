@@ -8,15 +8,22 @@ use crate::{
     telemetry_store::{TelemetryStore, valid_id},
 };
 use anyhow::{Result, ensure};
+use limen_core::beneath;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    io::Read,
+    ffi::OsStr,
+    io,
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Entries read from the guest session directory per poll.
+const MAX_HANDOFF_ENTRIES: usize = 4096;
+
+/// The opened guest session directory and its candidate handoff files.
+type HandoffFiles = (OwnedFd, Vec<(String, beneath::EntryInfo)>);
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GuestSession {
@@ -122,7 +129,8 @@ struct Active {
 #[derive(Debug)]
 pub struct SessionTelemetry {
     store: TelemetryStore,
-    source: PathBuf,
+    /// Host-owned Logs share root; `sessions/` below it is guest-written.
+    game_logs: PathBuf,
     active: BTreeMap<String, Active>,
     finished: BTreeSet<String>,
     seen: BTreeMap<String, (u64, SystemTime)>,
@@ -265,7 +273,7 @@ impl SessionTelemetry {
         crate::storage_retention::real_path(game_logs)?;
         let mut telemetry = Self {
             store,
-            source: game_logs.join("sessions"),
+            game_logs: game_logs.to_owned(),
             active: BTreeMap::new(),
             finished: BTreeSet::new(),
             seen: BTreeMap::new(),
@@ -284,9 +292,10 @@ impl SessionTelemetry {
         };
         // Do not replay records belonging to previous guest boots. Existing
         // unfinished local summaries are separately closed as interrupted.
-        for (name, path) in telemetry.source_files()? {
-            let meta = fs::symlink_metadata(path)?;
-            telemetry.seen.insert(name, (meta.len(), meta.modified()?));
+        if let Some((_, files)) = telemetry.source_files()? {
+            for (name, info) in files {
+                telemetry.seen.insert(name, (info.len, info.modified));
+            }
         }
         for mut record in telemetry
             .store
@@ -317,47 +326,50 @@ impl SessionTelemetry {
         }
     }
 
-    fn source_files(&self) -> Result<Vec<(String, PathBuf)>> {
-        crate::storage_retention::real_path(&self.source)?;
-        if !self.source.try_exists()? {
-            return Ok(Vec::new());
-        }
+    /// The guest's session directory and its candidate handoff files, read
+    /// from the share root without following any guest-controlled link.
+    fn source_files(&self) -> Result<Option<HandoffFiles>> {
+        crate::storage_retention::real_path(&self.game_logs)?;
+        let root = match beneath::open_root(&self.game_logs) {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let source = match beneath::open_dir(&root, OsStr::new("sessions")) {
+            Ok(source) => source,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         let mut result = Vec::new();
-        for entry in fs::read_dir(&self.source)?.take(4096) {
-            let entry = entry?;
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        for entry in beneath::list(&source, MAX_HANDOFF_ENTRIES)?.entries {
+            let Some(name) = entry.name.to_str() else {
                 continue;
             };
             let session_id = name.split('.').next().unwrap_or_default();
             if valid_id(session_id)
                 && name.len() <= 128
                 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.')
-                && entry.file_type()?.is_file()
-                && path.extension().is_some_and(|v| v == "json")
+                && Path::new(name).extension().is_some_and(|v| v == "json")
+                && let Ok(info) = beneath::stat(&source, &entry.name)
+                && info.kind == beneath::Kind::File
             {
-                result.push((name.to_owned(), path));
+                result.push((name.to_owned(), info));
             }
         }
-        Ok(result)
+        Ok(Some((source, result)))
     }
 
-    fn read_handoff(path: &Path, maximum: u64) -> Result<Vec<u8>> {
-        // The share is guest-controlled: bound the read itself and refuse
-        // symlinks, even if a file changes after directory enumeration.
-        let file = fs::File::from(rustix::fs::open(
-            path,
-            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        )?);
-        ensure!(file.metadata()?.is_file(), "guest handoff is not a file");
-        let mut bytes = Vec::new();
-        file.take(maximum + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= maximum,
-            "oversized guest telemetry handoff"
-        );
-        Ok(bytes)
+    fn read_handoff(source: &OwnedFd, name: &str, maximum: u64) -> Result<Vec<u8>> {
+        // The share is guest-controlled: the opened descriptor must be a
+        // regular file reached without links, and the read itself is bounded,
+        // even if the file changes after directory enumeration.
+        beneath::read_file(source, OsStr::new(name), maximum).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                anyhow::anyhow!("oversized guest telemetry handoff {name}")
+            } else {
+                anyhow::anyhow!("unreadable guest telemetry handoff {name}: {error}")
+            }
+        })
     }
 
     /// Fresh labwc app identity is only foreground evidence. Surface commits
@@ -391,9 +403,17 @@ impl SessionTelemetry {
         self.last_poll = Some(now);
         let mut endings = Vec::new();
         let mut snapshots = Vec::new();
-        for (name, path) in self.source_files()? {
-            let meta = fs::symlink_metadata(&path)?;
-            let stamp = (meta.len(), meta.modified()?);
+        let (source, files) = match self.source_files()? {
+            Some((source, files)) => (Some(source), files),
+            None => (None, Vec::new()),
+        };
+        // Forget files that are gone, so churning names cannot grow the cache
+        // past one capped listing.
+        self.seen
+            .retain(|name, _| files.iter().any(|(listed, _)| listed == name));
+        for (name, info) in files {
+            let Some(source) = &source else { break };
+            let stamp = (info.len, info.modified);
             if self.seen.get(&name) == Some(&stamp) {
                 continue;
             }
@@ -403,11 +423,11 @@ impl SessionTelemetry {
             let parsed = (|| -> Result<()> {
                 if name.ends_with(".present.json") {
                     let snapshot: PresentSnapshot =
-                        serde_json::from_slice(&Self::read_handoff(&path, 65536)?)?;
+                        serde_json::from_slice(&Self::read_handoff(source, &name, 65536)?)?;
                     snapshots.push((name.clone(), snapshot));
                 } else if let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) {
                     let event: GuestSession =
-                        serde_json::from_slice(&Self::read_handoff(&path, 16384)?)?;
+                        serde_json::from_slice(&Self::read_handoff(source, &name, 16384)?)?;
                     if event.status.is_some() || event.game_exited {
                         // A short game may start and finish between host polls.
                         // Establish identity before ingesting its final counters.
@@ -871,6 +891,42 @@ impl SessionTelemetry {
 mod tests {
     use super::*;
     use crate::telemetry::ConsentChoice;
+    use std::fs;
+    #[test]
+    fn handoff_cache_forgets_removed_files_and_never_follows_a_swapped_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let logs = dir.path().join("logs");
+        let source = logs.join("sessions");
+        fs::create_dir_all(&source).unwrap();
+        let mut runtime =
+            SessionTelemetry::new(store, &logs, "test", RouteSummary::default()).unwrap();
+        // A guest churning distinct malformed names: each is remembered once,
+        // and forgotten when it disappears.
+        for round in 0..20 {
+            let name = format!("{:032x}.json", round + 1);
+            fs::write(source.join(&name), b"{").unwrap();
+            runtime.last_poll = None;
+            runtime.poll().unwrap();
+            assert_eq!(runtime.seen.len(), 1, "round {round}");
+            fs::remove_file(source.join(&name)).unwrap();
+        }
+        runtime.last_poll = None;
+        runtime.poll().unwrap();
+        assert!(runtime.seen.is_empty());
+
+        // Replacing the guest-written directory with a link elsewhere is an
+        // error, never a read of the other directory.
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join(format!("{}.json", "c".repeat(32))), b"{}").unwrap();
+        fs::rename(&source, logs.join("old-sessions")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &source).unwrap();
+        runtime.last_poll = None;
+        assert!(runtime.poll().is_err());
+        assert!(runtime.seen.is_empty());
+    }
+
     #[test]
     fn gta_child_compiles_and_new_launch_survive_lingering_launcher() {
         let dir = tempfile::tempdir().unwrap();

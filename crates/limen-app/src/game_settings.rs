@@ -1,12 +1,28 @@
 //! Small data-only launch requests on the Settings and Control shares.
 //! Guest filenames never become host paths; replies are scoped to a launch nonce.
+//!
+//! The Control share is guest-writable. Its record directories and files are
+//! read with `limen_core::beneath`: from the host-owned share root, one
+//! no-follow component at a time, each record a regular file read with a
+//! hard size limit, and each listing capped before anything is sorted. A
+//! malformed record is skipped; it never stops the other records.
 use anyhow::{Context, Result, ensure};
+use limen_core::beneath;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
+    ffi::OsStr,
+    fs, io,
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
+
+/// Largest observation or route-prompt record the guest may hand the Mac.
+const MAX_RECORD_BYTES: u64 = 16 * 1024;
+/// Entries read from one record directory before the rest are ignored.
+const MAX_RECORD_ENTRIES: usize = 2048;
+/// Newest route prompts examined per poll.
+const MAX_PROMPTS_CHECKED: usize = 256;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -23,30 +39,41 @@ pub fn valid_title(id: &str) -> bool {
     crate::vm_service::steam_app_id(id).is_ok() || crate::title_routes::valid_executable_id(id)
 }
 
-fn read_small<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
-    let metadata = fs::symlink_metadata(path)?;
-    ensure!(
-        metadata.file_type().is_file() && metadata.len() <= 16384,
-        "invalid launch record"
-    );
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+fn read_small<T: serde::de::DeserializeOwned>(dir: &OwnedFd, name: &OsStr) -> Result<T> {
+    Ok(serde_json::from_slice(&beneath::read_file(
+        dir,
+        name,
+        MAX_RECORD_BYTES,
+    )?)?)
+}
+
+/// Open the guest-written record directory `name` on the Control share.
+/// `None` when the share or the directory does not exist yet.
+fn control_records(disk: &Path, name: &str) -> Result<Option<OwnedFd>> {
+    let root = match beneath::open_root(&crate::vm_service::guest_control_dir(disk)) {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    match beneath::open_dir(&root, OsStr::new(name)) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => {
+            Err(anyhow::Error::from(error).context(format!("invalid {name} record directory")))
+        }
+    }
 }
 
 /// # Errors
-/// Returns malformed observation data or filesystem errors.
+/// Returns filesystem errors for the record directory itself; malformed
+/// records are skipped.
 pub fn observations(disk: &Path) -> Result<Vec<ObservedTitle>> {
-    let dir = crate::vm_service::guest_control_dir(disk).join("titles");
-    if !dir.exists() {
+    let Some(dir) = control_records(disk, "titles")? else {
         return Ok(Vec::new());
-    }
-    ensure!(
-        fs::symlink_metadata(&dir)?.file_type().is_dir(),
-        "invalid title report directory"
-    );
+    };
     let mut titles = Vec::new();
-    for entry in fs::read_dir(dir)?.take(2048) {
-        let entry = entry?;
-        let Ok(title) = read_small::<ObservedTitle>(&entry.path()) else {
+    for entry in beneath::list(&dir, MAX_RECORD_ENTRIES)?.entries {
+        let Ok(title) = read_small::<ObservedTitle>(&dir, &entry.name) else {
             continue;
         };
         if valid_title(&title.title_id)
@@ -297,50 +324,56 @@ pub fn queue_once(
 }
 
 /// # Errors
-/// Rejects malformed, old, oversized or unscoped requests.
+/// Returns filesystem errors for the prompt directory itself. Malformed, old,
+/// oversized or unscoped requests are skipped.
 pub fn pending(disk: &Path) -> Result<Option<PendingPrompt>> {
-    let directory = crate::vm_service::guest_control_dir(disk).join("route-prompts");
-    if !directory.exists() {
+    let Some(directory) = control_records(disk, "route-prompts")? else {
         return Ok(None);
-    }
-    ensure!(
-        fs::symlink_metadata(&directory)?.file_type().is_dir(),
-        "invalid prompt directory"
-    );
-    let mut entries = fs::read_dir(directory)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries
-        .sort_by_key(|entry| std::cmp::Reverse(entry.metadata().and_then(|m| m.modified()).ok()));
-    for entry in entries.into_iter().take(256) {
-        let name = entry.file_name();
-        let Some(token) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
+    };
+    // Cap the listing, keep only well-formed names, and only then stat and
+    // sort, newest first.
+    let mut candidates = Vec::new();
+    for entry in beneath::list(&directory, MAX_RECORD_ENTRIES)?.entries {
+        let Some(token) = entry.name.to_str().and_then(|s| s.strip_suffix(".json")) else {
             continue;
         };
         if token.len() != 32 || !token.bytes().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
+        let Ok(info) = beneath::stat(&directory, &entry.name) else {
+            continue;
+        };
+        if info.kind == beneath::Kind::File {
+            candidates.push((info.modified, token.to_owned()));
+        }
+    }
+    candidates.sort_by(|left, right| right.cmp(left));
+    for (modified, token) in candidates.into_iter().take(MAX_PROMPTS_CHECKED) {
         let response =
             crate::vm_service::guest_settings_dir(disk).join(format!("route-answer-{token}"));
         if response.exists() {
             continue;
         }
-        let metadata = entry.metadata()?;
         if SystemTime::now()
-            .duration_since(metadata.modified()?)
+            .duration_since(modified)
             .unwrap_or(Duration::MAX)
             > Duration::from_secs(120)
         {
             continue;
         }
-        let Ok(request) = read_small::<RoutePrompt>(&entry.path()) else {
+        let Ok(request) =
+            read_small::<RoutePrompt>(&directory, OsStr::new(&format!("{token}.json")))
+        else {
             continue;
         };
-        ensure!(valid_title(&request.title_id), "invalid prompt title");
-        ensure!(
-            request.requested.len() <= 80 && request.alternative.len() <= 80,
-            "invalid prompt route"
-        );
+        if !valid_title(&request.title_id)
+            || request.requested.len() > 80
+            || request.alternative.len() > 80
+        {
+            continue;
+        }
         return Ok(Some(PendingPrompt {
-            token: token.into(),
+            token,
             request,
             response,
         }));
@@ -525,6 +558,71 @@ mod tests {
             GraphicsApiFamily::D3d12
         ));
     }
+    #[test]
+    fn guest_records_are_bounded_regular_files_reached_without_links() {
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("disk.ext4");
+        let control = crate::vm_service::guest_control_dir(&disk);
+        let titles = control.join("titles");
+        fs::create_dir_all(&titles).unwrap();
+        let record = |id: &str| {
+            format!(r#"{{"title_id":"{id}","name":"Game","apis":["d3d11"]}}"#).into_bytes()
+        };
+        fs::write(titles.join("good.json"), record("steam-480")).unwrap();
+        let mut large = record("steam-481");
+        large.resize(usize::try_from(MAX_RECORD_BYTES).unwrap() + 1, b' ');
+        fs::write(titles.join("large.json"), large).unwrap();
+        let outside = root.path().join("outside.json");
+        fs::write(&outside, record("steam-482")).unwrap();
+        std::os::unix::fs::symlink(&outside, titles.join("link.json")).unwrap();
+        fs::write(titles.join("broken.json"), b"{").unwrap();
+        let ids: Vec<_> = observations(&disk)
+            .unwrap()
+            .into_iter()
+            .map(|title| title.title_id)
+            .collect();
+        assert_eq!(ids, ["steam-480"]);
+
+        // A guest that swaps the record directory for a link to elsewhere
+        // gets an error, not a read of the other directory.
+        let elsewhere = root.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("other.json"), record("steam-483")).unwrap();
+        fs::rename(&titles, control.join("old-titles")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &titles).unwrap();
+        assert!(observations(&disk).is_err());
+        fs::remove_file(&titles).unwrap();
+        assert!(observations(&disk).unwrap().is_empty());
+    }
+
+    #[test]
+    fn malformed_prompts_are_skipped_without_hiding_a_valid_one() {
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("disk.ext4");
+        fs::create_dir_all(crate::vm_service::guest_settings_dir(&disk)).unwrap();
+        let queue = crate::vm_service::guest_control_dir(&disk).join("route-prompts");
+        fs::create_dir_all(&queue).unwrap();
+        let valid = "12345678123456781234567812345678";
+        fs::write(
+            queue.join(format!("{valid}.json")),
+            br#"{"title_id":"steam-480","requested":"dxmt","alternative":"dxvk-kosmickrisp"}"#,
+        )
+        .unwrap();
+        // Written later, so examined first: an invalid title used to fail
+        // the whole poll.
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(
+            queue.join("ffffffffffffffffffffffffffffffff.json"),
+            br#"{"title_id":"../../preferences","requested":"dxmt","alternative":"dxvk"}"#,
+        )
+        .unwrap();
+        fs::create_dir(queue.join("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.json")).unwrap();
+        for index in 0..100 {
+            fs::write(queue.join(format!("noise-{index}")), b"").unwrap();
+        }
+        assert_eq!(pending(&disk).unwrap().unwrap().token, valid);
+    }
+
     #[test]
     fn prompt_answers_are_nonce_scoped_and_never_implicit() {
         let root = tempfile::tempdir().unwrap();

@@ -1,6 +1,18 @@
 //! Bounded guest crash handoff and best-effort copied-diagnostic retention.
+use limen_core::beneath;
 use serde::Deserialize;
-use std::{fs, io::Read, path::Path, time::SystemTime};
+use std::{
+    ffi::OsStr,
+    fs,
+    os::fd::{AsFd, OwnedFd},
+    path::Path,
+    time::SystemTime,
+};
+
+/// Largest crash record the guest may hand the Mac.
+const MAX_CRASH_BYTES: u64 = 128 * 1024;
+/// Crash records read from the Control share per check.
+const MAX_CRASH_RECORDS: usize = 256;
 
 pub const BODY: &str = "Try playing it again. If this keeps happening, choose a different graphics option in the game's Settings.";
 
@@ -36,27 +48,11 @@ pub struct Crash {
 }
 
 impl Crash {
-    /// Ignore malformed guest input and links; never follow a supplied path.
+    /// Read `name` in an already-opened crash directory. Malformed input,
+    /// links and non-regular files are ignored; the read is bounded.
     #[must_use]
-    pub fn read(path: &Path) -> Option<Self> {
-        let file = fs::File::from(
-            rustix::fs::open(
-                path,
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::NOFOLLOW
-                    | rustix::fs::OFlags::NONBLOCK,
-                rustix::fs::Mode::empty(),
-            )
-            .ok()?,
-        );
-        if !file.metadata().ok()?.is_file() {
-            return None;
-        }
-        let mut raw = Vec::new();
-        file.take(128 * 1024 + 1).read_to_end(&mut raw).ok()?;
-        if raw.len() > 128 * 1024 {
-            return None;
-        }
+    pub fn read_at(dir: impl AsFd, name: &OsStr) -> Option<Self> {
+        let raw = beneath::read_file(dir, name, MAX_CRASH_BYTES).ok()?;
         let crash: Self = serde_json::from_slice(&raw).ok()?;
         (crash.version == 1
             && crash.id.len() == 32
@@ -64,11 +60,34 @@ impl Crash {
                 .id
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            && path.file_stem()?.to_str()? == crash.id
+            && Path::new(name).file_stem()?.to_str()? == crash.id
             && crate::game_settings::valid_title(&crash.title_id)
             && crash.log.len() <= 65536)
             .then_some(crash)
     }
+}
+
+/// Every valid crash record on the Control share, read from the host-owned
+/// share root without following a guest-controlled link, at most
+/// `MAX_CRASH_RECORDS` entries, in no particular order.
+#[must_use]
+pub fn read_all(disk: &Path) -> Vec<Crash> {
+    let Some(dir) = crash_dir(disk) else {
+        return Vec::new();
+    };
+    let Ok(listing) = beneath::list(&dir, MAX_CRASH_RECORDS) else {
+        return Vec::new();
+    };
+    listing
+        .entries
+        .iter()
+        .filter_map(|entry| Crash::read_at(&dir, &entry.name))
+        .collect()
+}
+
+fn crash_dir(disk: &Path) -> Option<OwnedFd> {
+    let root = beneath::open_root(&crate::vm_service::guest_control_dir(disk)).ok()?;
+    beneath::open_dir(&root, OsStr::new("crashes")).ok()
 }
 
 /// Keep headroom for a new 64 MiB dump. Only copied diagnostic directories
@@ -160,12 +179,31 @@ mod tests {
     }
     #[test]
     fn crash_record_is_data_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("0123456789abcdef0123456789abcdef.json");
-        fs::write(&path, br#"{"version":1,"id":"0123456789abcdef0123456789abcdef","title_id":"steam-440","created_ns":1,"log":"fatal"}"#).unwrap();
-        assert!(Crash::read(&path).is_some());
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(Crash::read(&link).is_none());
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("disk.ext4");
+        let control = crate::vm_service::guest_control_dir(&disk);
+        let crashes = control.join("crashes");
+        fs::create_dir_all(&crashes).unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        let record = format!(
+            r#"{{"version":1,"id":"{id}","title_id":"steam-440","created_ns":1,"log":"fatal"}}"#
+        );
+        fs::write(crashes.join(format!("{id}.json")), &record).unwrap();
+        let ids = |disk| read_all(disk).into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(&disk), [id]);
+        // Links, mismatched names and oversized records are ignored.
+        let outside = root.path().join("outside.json");
+        fs::write(&outside, record.replace(id, &"a".repeat(32))).unwrap();
+        std::os::unix::fs::symlink(&outside, crashes.join(format!("{}.json", "a".repeat(32))))
+            .unwrap();
+        fs::write(crashes.join(format!("{}.json", "b".repeat(32))), &record).unwrap();
+        let mut large = record.replace(id, &"c".repeat(32)).into_bytes();
+        large.resize(usize::try_from(MAX_CRASH_BYTES).unwrap() + 1, b' ');
+        fs::write(crashes.join(format!("{}.json", "c".repeat(32))), large).unwrap();
+        assert_eq!(ids(&disk), [id]);
+        // A swapped crash directory is not followed.
+        fs::rename(&crashes, control.join("old")).unwrap();
+        std::os::unix::fs::symlink(control.join("old"), &crashes).unwrap();
+        assert!(read_all(&disk).is_empty());
     }
 }

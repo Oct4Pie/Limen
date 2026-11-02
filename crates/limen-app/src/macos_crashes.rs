@@ -91,16 +91,8 @@ impl AppDelegate {
         if self.ivars().crash_sheet.borrow().is_some() || home.window.attachedSheet().is_some() {
             return;
         }
-        let root =
-            limen_app::vm_service::guest_control_dir(&self.ivars().disks.default_disk_path())
-                .join("crashes");
-        let Ok(entries) = std::fs::read_dir(root) else {
-            return;
-        };
-        let mut records = entries
-            .take(256)
-            .filter_map(|entry| Crash::read(&entry.ok()?.path()))
-            .collect::<Vec<_>>();
+        let mut records =
+            limen_app::game_crashes::read_all(&self.ivars().disks.default_disk_path());
         records.sort_by_key(|record| record.created_ns);
         for crash in records {
             if crash.created_ns < self.ivars().crash_since_ns
