@@ -5,7 +5,8 @@
   "scripts": {
     "test": "vitest run",
     "check": "tsc --noEmit",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "rebuild": "node scripts/rebuild-from-raw.mjs"
   },
   "devEngines": {
     "runtime": {
