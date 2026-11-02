@@ -1043,8 +1043,9 @@ fn growth_capacity(available: u64, gib: u32) -> Result<()> {
 ///
 /// Call only while holding the disk's writable lease and before the VM
 /// starts. The new space is a sparse hole, so it costs nothing until Linux
-/// writes to it. Only a fixed 1 GiB of current Mac free space is required;
-/// the VMM holds requests on host ENOSPC/EDQUOT until storage is available.
+/// writes to it. The size may exceed the Mac's free space but not its drive;
+/// only a fixed 1 GiB of current free space is required, and the VMM pauses
+/// Linux writes before the Mac falls below `DISK_SPACE_RESERVE_BYTES`.
 ///
 /// # Errors
 /// Fails without changing the file when the Mac lacks the space, or when
@@ -1060,6 +1061,13 @@ pub fn grow_disk(path: &Path, gib: u32) -> Result<DiskGrowth> {
     let current = metadata.len();
     if target <= current {
         return Ok(DiskGrowth::Unchanged { bytes: current });
+    }
+    let largest = crate::storage_capacity::largest_disk_gib(path)?;
+    if gib > largest {
+        bail!(
+            "Limen’s disk can be up to {}, the size of your Mac’s drive. Choose a smaller size in Settings. Your disk hasn’t changed.",
+            crate::storage_capacity::disk_size_label(largest),
+        );
     }
     growth_capacity(crate::storage_capacity::available_bytes(path)?, gib)?;
     file.set_len(target).with_context(|| {
@@ -1132,6 +1140,13 @@ mod tests {
             .unwrap();
         grow_disk(&path, 1024).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().len(), 1024_u64.pow(4));
+        // But never beyond the drive that holds it.
+        let largest = crate::storage_capacity::largest_disk_gib(&path).unwrap();
+        if largest < limen_core::MAX_DISK_GIB {
+            let message = grow_disk(&path, largest + 1).unwrap_err().to_string();
+            assert!(message.contains("size of your Mac’s drive"), "{message}");
+            assert_eq!(fs::metadata(&path).unwrap().len(), 1024_u64.pow(4));
+        }
     }
 
     use super::*;

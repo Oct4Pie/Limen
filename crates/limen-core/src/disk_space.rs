@@ -4,8 +4,13 @@ use serde::{Deserialize, Serialize};
 
 pub const DISK_SPACE_PREFIX: &str = "LIMEN_DISK_SPACE:";
 pub const DISK_SPACE_WARNING_BYTES: u64 = 20 * 1024 * 1024 * 1024;
-/// Automatic retries need some breathing room; Resume can retry sooner.
-pub const DISK_SPACE_RETRY_BYTES: u64 = 64 * 1024 * 1024;
+/// Linux disk writes pause while the Mac has less than this free, so the
+/// Linux disk can grow until the Mac is nearly full but never fills it:
+/// macOS needs room for swap, caches and updates to keep working.
+pub const DISK_SPACE_RESERVE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+/// Paused writes continue on their own once this much is free; Resume
+/// retries sooner, but still never writes into the reserve.
+pub const DISK_SPACE_RETRY_BYTES: u64 = DISK_SPACE_RESERVE_BYTES + 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskSpaceReport {
@@ -17,13 +22,14 @@ impl DiskSpaceReport {
     #[must_use]
     pub fn notice(self) -> Option<String> {
         if self.paused {
-            return Some("Your Mac is out of space.\nLimen is paused. Keep it open, free up space on your Mac, then choose Resume.".into());
+            return Some("Your Mac is almost out of space.\nLimen is paused so your Mac keeps room to work. Keep Limen open, free up space on your Mac, then choose Resume.".into());
         }
         self.available_bytes
             .filter(|bytes| *bytes < DISK_SPACE_WARNING_BYTES)
             .map(|bytes| format!(
-                "Your Mac is almost out of space ({} MB free). Free up space soon, or games will pause.",
-                bytes / 1_000_000
+                "Your Mac is almost out of space ({}.{} GB free). Free up space soon, or games will pause.",
+                bytes / 1_000_000_000,
+                bytes / 100_000_000 % 10
             ))
     }
 

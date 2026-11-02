@@ -4702,6 +4702,14 @@ impl AppDelegate {
             self.refresh("Type a size, like 600 GB or 1.5 TB.");
             return;
         };
+        let largest = Self::largest_disk_gib(&pickers.disk_path);
+        if gib > largest {
+            self.refresh(&format!(
+                "Limen’s disk can be up to {}, the size of your Mac’s drive.",
+                disk_size_label(largest)
+            ));
+            return;
+        }
         let existing = Self::existing_disk_gib(&pickers.disk_path);
         if gib < existing {
             self.refresh(&format!(
@@ -4743,8 +4751,13 @@ impl AppDelegate {
             .unwrap_or(0)
     }
 
+    /// The largest disk this Mac's drive allows (see `largest_disk_gib`).
+    fn largest_disk_gib(path: &std::path::Path) -> u32 {
+        limen_app::largest_disk_gib(path).unwrap_or(limen_app::settings_model::DISK_SIZE_MAX_GIB)
+    }
+
     fn sync_disk_size(model: &SettingsModel, pickers: &PreferencePickers) {
-        use limen_app::settings_model::{DISK_SIZE_MAX_GIB, DISK_SIZE_MIN_GIB};
+        use limen_app::settings_model::DISK_SIZE_MIN_GIB;
         use limen_app::{DiskUnit, disk_size_in, disk_size_label};
         let gib = model.disk_size_gib();
         if pickers.disk_unit.tag() == 0 {
@@ -4767,9 +4780,10 @@ impl AppDelegate {
         pickers
             .disk_stepper
             .setMinValue(disk_size_in(existing.max(DISK_SIZE_MIN_GIB), unit));
-        pickers
-            .disk_stepper
-            .setMaxValue(disk_size_in(DISK_SIZE_MAX_GIB, unit));
+        pickers.disk_stepper.setMaxValue(disk_size_in(
+            Self::largest_disk_gib(&pickers.disk_path).max(existing),
+            unit,
+        ));
         pickers.disk_stepper.setIncrement(match unit {
             DiskUnit::Gigabytes => 10.0,
             DiskUnit::Terabytes => 0.1,

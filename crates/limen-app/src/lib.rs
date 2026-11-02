@@ -30,7 +30,8 @@ mod shader_activity;
 pub mod single_instance;
 mod storage_capacity;
 pub use storage_capacity::{
-    DiskUnit, disk_gib_from, disk_size_in, disk_size_label, human_bytes, memory_label,
+    DiskUnit, disk_gib_from, disk_size_in, disk_size_label, human_bytes, largest_disk_gib,
+    memory_label,
 };
 pub mod cold_compilation;
 pub mod game_crashes;

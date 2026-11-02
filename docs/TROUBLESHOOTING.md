@@ -368,18 +368,19 @@ Ctrl+Shift+V in the desktop, and copy again after changing the setting.
 
 ## Storage
 
-### "Your Mac is out of space"
+### "Your Mac is almost out of space"
 
-When your Mac's storage fills up, Limen pauses instead of losing data. Free
-some space, then choose **Resume** (Limen also resumes by itself once a little
-space is free). Limen warns you when less than about 20 GB is free.
+When your Mac gets down to about 5 GB free, Limen pauses before your Mac's
+storage fills up, without losing data. Free some space, then choose **Resume**
+(Limen also resumes by itself once about 6 GB is free). Limen warns you when
+less than about 20 GB is free.
 
 ### The game disk is full
 
 Make it bigger in Settings → General → **Disk size**; the new size applies the
 next time Limen starts. The disk file only takes the space that's actually
-used, and growing it needs just 1 GB free on your Mac. It can't be made
-smaller later.
+used, and growing it needs just 1 GB free on your Mac. It can be as large as
+your Mac's drive, and it can't be made smaller later.
 
 ### Limen asks to check or recover the disk
 

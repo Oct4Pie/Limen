@@ -147,7 +147,8 @@ pub struct VmPreferences {
 pub const DEFAULT_DISK_GIB: u32 = 32;
 /// The smallest disk: the size every runtime image is built at.
 pub const MIN_DISK_GIB: u32 = 32;
-const MAX_DISK_GIB: u32 = 4096;
+/// The largest disk Limen makes. Settings also caps it at the Mac's drive size.
+pub const MAX_DISK_GIB: u32 = 4096;
 
 const fn default_disk_gib() -> u32 {
     DEFAULT_DISK_GIB

@@ -42,8 +42,14 @@ pub(crate) struct BlockDevice {
     queue_service_pending: bool,
     last_space_check: Option<Instant>,
     last_report: Option<limen_core::DiskSpaceReport>,
+    // Bytes Linux may still write before the Mac's free space reaches
+    // `DISK_SPACE_RESERVE_BYTES`, sampled at most once a second and spent by
+    // each write in between, so a burst can't overshoot the reserve.
+    write_budget: Option<(Instant, u64)>,
     #[cfg(test)]
     io_faults: std::collections::VecDeque<i32>,
+    #[cfg(test)]
+    available_override: Option<u64>,
 }
 
 struct PendingRequest {
@@ -70,8 +76,11 @@ impl BlockDevice {
             queue_service_pending: false,
             last_space_check: None,
             last_report: None,
+            write_budget: None,
             #[cfg(test)]
             io_faults: std::collections::VecDeque::new(),
+            #[cfg(test)]
+            available_override: None,
             transport: MmioTransport::new(
                 DEVICE_ID,
                 VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_DISCARD,
@@ -220,7 +229,7 @@ impl BlockDevice {
             return Ok(());
         }
         self.last_space_check = Some(now);
-        let available = volume_available_bytes(&self.file);
+        let available = self.host_available_bytes();
         if self.pending.is_some()
             && (resume
                 || available.is_some_and(|bytes| bytes >= limen_core::DISK_SPACE_RETRY_BYTES))
@@ -237,7 +246,7 @@ impl BlockDevice {
 
     fn report_space(&mut self, force: bool) {
         let report = limen_core::DiskSpaceReport {
-            available_bytes: volume_available_bytes(&self.file),
+            available_bytes: self.host_available_bytes(),
             paused: self.pending.is_some(),
         };
         // Report transitions immediately, plus changes in free MiB below the
@@ -345,9 +354,47 @@ impl BlockDevice {
     fn write_request(&mut self, sector: u64, data: &[u8]) -> Result<usize> {
         validate_data_length(data.len())?;
         let offset = self.disk_offset(sector, data.len())?;
+        if !self.spend_write_budget(data.len() as u64) {
+            // Held like a host ENOSPC, before the Mac itself runs out.
+            return Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+                .context("keeping the Mac's free-space reserve");
+        }
         self.file.seek(SeekFrom::Start(offset))?;
         self.file.write_all(data)?;
         Ok(0)
+    }
+
+    /// Whether a write of `bytes` leaves the Mac at least
+    /// `DISK_SPACE_RESERVE_BYTES` free. Overwrites of allocated blocks are
+    /// counted too: the check is conservative and costs no extra syscall.
+    fn spend_write_budget(&mut self, bytes: u64) -> bool {
+        let now = Instant::now();
+        let (sampled, left) = match self.write_budget {
+            Some((sampled, left))
+                if left >= bytes && now.duration_since(sampled) < Duration::from_secs(1) =>
+            {
+                (sampled, left)
+            }
+            _ => match self.host_available_bytes() {
+                Some(available) => (
+                    now,
+                    available.saturating_sub(limen_core::DISK_SPACE_RESERVE_BYTES),
+                ),
+                None => return true,
+            },
+        };
+        self.write_budget = left
+            .checked_sub(bytes)
+            .map(|remaining| (sampled, remaining));
+        self.write_budget.is_some()
+    }
+
+    fn host_available_bytes(&self) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(bytes) = self.available_override {
+            return Some(bytes);
+        }
+        volume_available_bytes(&self.file)
     }
 
     /// Return the space of discarded ranges to the Mac by punching holes in
@@ -813,6 +860,27 @@ mod tests {
         device.process_queue(0, &mut memory).unwrap();
         device.service_storage(&mut memory, false).unwrap();
         assert!(device.pending.is_none());
+        assert_eq!(memory.0[0x5000], VIRTIO_BLK_S_OK);
+        assert_eq!(&memory.0[0x3002..0x3004], &[1, 0]);
+    }
+
+    #[test]
+    fn writes_pause_before_the_mac_reaches_its_free_space_reserve() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut device, mut memory) = fixture(&dir.path().join("disk"), VIRTIO_BLK_T_OUT);
+        // Room for less than the 512-byte write above the reserve.
+        device.available_override = Some(limen_core::DISK_SPACE_RESERVE_BYTES + 100);
+        device.process_queue(0, &mut memory).unwrap();
+        assert!(device.storage_paused());
+        assert_eq!(&memory.0[0x3002..0x3004], &[0, 0]);
+        // Resume alone can't write into the reserve.
+        device.service_storage(&mut memory, true).unwrap();
+        assert!(device.storage_paused());
+        // Freed space continues the write without Resume.
+        device.available_override = Some(limen_core::DISK_SPACE_RETRY_BYTES);
+        device.last_space_check = None; // skip the once-a-second sampling wait
+        device.service_storage(&mut memory, false).unwrap();
+        assert!(!device.storage_paused());
         assert_eq!(memory.0[0x5000], VIRTIO_BLK_S_OK);
         assert_eq!(&memory.0[0x3002..0x3004], &[1, 0]);
     }

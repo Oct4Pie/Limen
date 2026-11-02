@@ -22,9 +22,10 @@ pub const API_FAMILIES: [limen_core::GraphicsApiFamily; 7] = [
 ];
 /// Linux disk sizes in GiB. The disk only grows; 32 is the size it's built at.
 pub(crate) const DISK_SIZE_PRESETS: [u32; 6] = [32, 64, 128, 256, 512, 1024];
-/// The smallest and largest Linux disk Settings accepts, in GiB.
-pub const DISK_SIZE_MIN_GIB: u32 = 32;
-pub const DISK_SIZE_MAX_GIB: u32 = 8192;
+/// The smallest and largest Linux disk Settings accepts, in GiB. The window
+/// also caps it at the Mac drive's size (`storage_capacity::largest_disk_gib`).
+pub const DISK_SIZE_MIN_GIB: u32 = limen_core::MIN_DISK_GIB;
+pub const DISK_SIZE_MAX_GIB: u32 = limen_core::MAX_DISK_GIB;
 
 /// A catalogue option in the form the native Settings view needs to render it.
 ///
@@ -1283,7 +1284,7 @@ impl SettingsModel {
     ///
     /// # Errors
     ///
-    /// Returns an error outside 32 GiB to 8 TiB.
+    /// Returns an error outside 32 GiB to 4 TiB.
     pub fn set_disk_size_gib(&mut self, gib: u32) -> Result<()> {
         anyhow::ensure!(
             (DISK_SIZE_MIN_GIB..=DISK_SIZE_MAX_GIB).contains(&gib),

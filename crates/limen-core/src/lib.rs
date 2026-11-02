@@ -45,7 +45,8 @@ pub use catalogue::{
     PipelineGuestCreation, ShaderCompiler,
 };
 pub use disk_space::{
-    DISK_SPACE_PREFIX, DISK_SPACE_RETRY_BYTES, DISK_SPACE_WARNING_BYTES, DiskSpaceReport,
+    DISK_SPACE_PREFIX, DISK_SPACE_RESERVE_BYTES, DISK_SPACE_RETRY_BYTES, DISK_SPACE_WARNING_BYTES,
+    DiskSpaceReport,
 };
 pub use display_telemetry::{DisplayTelemetry, GuestDisplayReport};
 pub use launch::{ControlMode, DirectBootRequest};
@@ -64,8 +65,8 @@ pub use preferences::{
     AppPreferences, BackgroundShaderMode, ClipboardSharing, ColdDrawMode, ColdDrawPolicy,
     DEFAULT_DISK_GIB, DEPENDENCIES_SHARE, DesktopProfile, DisplayPointSize, DisplayPreferences,
     FexCachePolicy, GAME_LOGS_SHARE, GameLogs, GraphicsOptionValue, GraphicsPreferences,
-    MAX_SHARED_FOLDERS, MIN_DISK_GIB, PreferencesError, PreferencesStore, ResizePolicy,
-    ResolvedGraphicsPolicy, ResolvedGraphicsPreferences, RetinaScale, SETTINGS_SHARE,
+    MAX_DISK_GIB, MAX_SHARED_FOLDERS, MIN_DISK_GIB, PreferencesError, PreferencesStore,
+    ResizePolicy, ResolvedGraphicsPolicy, ResolvedGraphicsPreferences, RetinaScale, SETTINGS_SHARE,
     SHARED_FOLDERS_GUEST_ROOT, SHARED_FOLDERS_TAG, SelectionObjective, SharedFolder,
     SharedFolderStorageLimits, TitleGraphicsOverrides, TitlePreferences, TitleSelectionPreferences,
     VmPreferences, is_reserved_share_name, resolve_graphics_policy_for_api,

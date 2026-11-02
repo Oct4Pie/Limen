@@ -410,12 +410,13 @@ it once the updated disk has started and shut down cleanly. There is no
   choose a larger **Disk size** in Settings → General before installing them.
   It applies the next time Limen starts.
 - The disk file only uses the Mac space that's actually filled, not its full
-  size. Growing it needs just 1 GB free on your Mac. Space freed inside the
-  desktop is returned to your Mac over time.
+  size, so its size can be more than your Mac has free, up to the size of
+  your Mac's drive. Growing it needs just 1 GB free on your Mac. Space freed
+  inside the desktop is returned to your Mac over time.
 - The disk can **only grow**; it can't be made smaller.
-- If your Mac runs out of space, Limen pauses and says "Your Mac is out of
-  space." Free up space and choose **Resume**. Limen warns you when less than
-  about 20 GB is free.
+- Limen warns you when less than about 20 GB is free on your Mac. At about
+  5 GB free it pauses and says "Your Mac is almost out of space," so your Mac
+  keeps room to work. Free up space and choose **Resume**.
 
 ## Where Limen keeps its data
 

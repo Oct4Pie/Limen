@@ -26,6 +26,35 @@ pub(crate) fn available_bytes(path: &Path) -> Result<u64> {
         .context("filesystem free-space value overflowed u64")
 }
 
+/// The largest Linux disk Settings offers for a disk at `path`: the size of
+/// the Mac drive that holds it, up to `limen_core::MAX_DISK_GIB`. The disk is
+/// sparse and may be bigger than the free space; the VMM pauses Linux writes
+/// before the Mac fills (`limen_core::DISK_SPACE_RESERVE_BYTES`).
+///
+/// # Errors
+/// Fails when the drive can't be inspected.
+pub fn largest_disk_gib(path: &Path) -> Result<u32> {
+    let existing = path
+        .ancestors()
+        .find(|candidate| candidate.exists())
+        .context("disk path has no existing filesystem ancestor")?;
+    let stats = statvfs(existing)
+        .with_context(|| format!("could not inspect the drive at {}", existing.display()))?;
+    let fragment = if stats.f_frsize == 0 {
+        stats.f_bsize
+    } else {
+        stats.f_frsize
+    };
+    Ok(drive_limit_gib(stats.f_blocks.saturating_mul(fragment)))
+}
+
+fn drive_limit_gib(drive_bytes: u64) -> u32 {
+    let gib = drive_bytes / (1024 * 1024 * 1024);
+    u32::try_from(gib).map_or(limen_core::MAX_DISK_GIB, |gib| {
+        gib.min(limen_core::MAX_DISK_GIB)
+    })
+}
+
 pub(crate) fn require_available_bytes(path: &Path, required: u64, phase: &str) -> Result<()> {
     let available = available_bytes(path)?;
     require_capacity(available, required, phase, path)
@@ -157,6 +186,17 @@ mod tests {
 
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn largest_disk_is_the_drive_size_up_to_the_format_limit() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(drive_limit_gib(994 * GIB + GIB / 2), 994);
+        assert_eq!(drive_limit_gib(8 * 1024 * GIB), limen_core::MAX_DISK_GIB);
+        assert_eq!(drive_limit_gib(u64::MAX), limen_core::MAX_DISK_GIB);
+        let directory = tempdir().unwrap();
+        let limit = largest_disk_gib(&directory.path().join("missing/disk.ext4")).unwrap();
+        assert!((1..=limen_core::MAX_DISK_GIB).contains(&limit));
+    }
 
     #[test]
     fn capacity_failure_names_phase_and_amounts() {
