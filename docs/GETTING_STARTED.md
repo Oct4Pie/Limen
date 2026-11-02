@@ -33,7 +33,7 @@ protections to run a copy from somewhere else.
 ## 2. Set up
 
 The first time Limen opens, it asks **Help improve Limen?**: whether to share
-anonymous reports of how games run. Choose **Share** or **Don't Share**. You
+anonymous summaries of how games run. Choose **Share** or **Don't Share**. You
 can change your answer later in Settings (see
 [Sharing anonymous summaries](USER_GUIDE.md#sharing-anonymous-summaries)).
 

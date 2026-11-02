@@ -335,7 +335,7 @@ impl AppDelegate {
             ));
             top_anchored(&play, false);
             detail.addSubview(&play);
-            let settings = self.library_button(mtm, "Settings…", sel!(showTitleSettings:));
+            let settings = self.library_button(mtm, "App Settings…", sel!(showTitleSettings:));
             settings.setControlSize(NSControlSize::Large);
             settings.setFrame(NSRect::new(
                 NSPoint::new(text_x + 142.0, top - 132.0),
@@ -570,7 +570,7 @@ impl AppDelegate {
                 views.table.reloadData();
                 self.show_library_empty(
                     "Couldn’t read your Library",
-                    "Try again in a moment. If this keeps happening, choose Help → Report a Problem.",
+                    "Try again in a moment. If this keeps happening, choose Help → Report a Problem…",
                     None,
                 );
                 return;

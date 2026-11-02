@@ -109,9 +109,9 @@ impl SetupView {
             SetupProgress::MigratingMachine { .. } | SetupProgress::UpdatingMachine { .. }
         );
         self.title.setStringValue(&NSString::from_str(if updating {
-            "Updating Limen"
+            "Updating Limen…"
         } else {
-            "Setting up Limen"
+            "Setting up Limen…"
         }));
         self.detail.setStringValue(&NSString::from_str(if updating {
             "Your apps and saves stay as they are. If the update is interrupted, Limen safely undoes it and tries again."
@@ -162,14 +162,14 @@ impl SetupView {
         self.started.set(None);
         self.view.setHidden(false);
         self.title.setStringValue(&NSString::from_str(if cancelled {
-            "Setup paused"
+            "Setup Paused"
         } else {
-            "Setup couldn’t finish"
+            "Setup Couldn’t Finish"
         }));
         self.detail.setStringValue(&NSString::from_str(if cancelled {
             "Your progress is saved. Choose Resume to continue where you left off."
         } else {
-            "Your progress so far is saved. Choose Try Again, or Details to see what went wrong."
+            "Your progress so far is saved. Choose Try Again, or Details… to see what went wrong."
         }));
         message.clone_into(&mut self.report.borrow_mut());
         self.details.setHidden(false);

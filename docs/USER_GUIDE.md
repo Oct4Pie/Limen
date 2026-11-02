@@ -46,10 +46,10 @@ The toolbar at the top of the Limen window has:
 | **Library** | Opens your list of games and apps |
 | **Start** | Starts the desktop when it isn't running |
 | **Mouse Capture** | Keeps the mouse and keyboard inside Limen. Press **Command–Escape** to get them back |
-| **Controls** | Opens **Sound & Brightness** for Limen's volume and brightness (not your Mac's) |
+| **Sound & Brightness** | Opens Limen's volume and brightness controls (not your Mac's) |
 | **Full Screen** | Fills the screen |
 | **Settings** | Opens Limen's Settings |
-| **Power** | Shuts down Limen |
+| **Shut Down** | Shuts down Limen |
 
 ## The Linux desktop
 
@@ -191,14 +191,14 @@ open outside Steam also appear once Limen has seen them run.
 
 ## App settings
 
-Select a game in the Library and choose **Settings…** to open its
+Select a game in the Library and choose **App Settings…** to open its
 **App Settings**. Changes apply the next time the game starts. If it's
 running, the window says so.
 
 - **Graphics** lists the kinds of graphics the game was seen using. Each menu
   starts on **Default**, which names what the game uses now, for example
   **Default (DXVK · KosmicKrisp)**. Choose **All Graphics Types** to see the
-  rest. A blue dot marks anything you changed for this game.
+  rest. A coloured dot marks anything you changed for this game.
 - **Performance** has **Faster shader preparation** (on by default) and
   [Cold-scene effects](#cold-scene-effects).
 - **Advanced** has rarely needed choices: reporting a different graphics card,
@@ -266,11 +266,11 @@ To collect detailed logs for one program, use
 ### Sharing anonymous summaries
 
 The first time Limen starts, before it prepares anything, it asks "Help
-improve Limen?": "Share anonymous reports of how games run, so we know which
+improve Limen?": "Share anonymous summaries of how games run, so we know which
 ones need work. You can change this anytime in Settings." Choose **Share** or
 **Don't Share**; pressing Return or Escape picks neither. Change the answer
 later in Settings → General → **Share anonymous summaries**.
-**What is shared** → **Show Details…** lists exactly what is and isn't sent.
+**What Limen shares** → **Show Details…** lists exactly what is and isn't sent.
 
 If you choose Share, each game session's summary is sent after the game
 ends. Summaries carry no account, file names, logs or anything that
@@ -390,7 +390,7 @@ If the window switcher stays open after Option–Tab, press Space.
 
 Shut down Limen before you turn off, restart or log out of your Mac:
 
-- Press **Command–Q**, choose **Power** in the toolbar, or close the Limen
+- Press **Command–Q**, choose **Shut Down** in the toolbar, or close the Limen
   window. Limen shows "Shutting Down…" while the desktop closes.
 - Or, in the desktop, open **Quick Settings** in the top bar and choose
   **Shut Down…** → **Shut Down**. Open apps quit.
@@ -413,7 +413,7 @@ always need your approval, and Limen never installs an update by itself.
 
 To update, replace Limen in Applications with the new version and open it.
 If the new version brings new supporting software, Limen shows
-"Updating Limen" and updates your game disk **in place**: your home folder,
+"Updating Limen…" and updates your game disk **in place**: your home folder,
 Steam, installed games and saves stay. Large disks can take several minutes;
 don't quit during the update. If an update is interrupted, Limen finishes or
 repairs it the next time it opens. Updates never touch your games, but keep your own
@@ -500,16 +500,16 @@ Privacy. Hover over an unavailable control for a short explanation.
 | --- | --- | --- |
 | **CPU cores** | Processor cores Limen can use. Two always stay with macOS. | Lower it if macOS feels slow while playing; raise it for demanding games. |
 | **Memory** | Memory Limen can use. 4 GB or a quarter of your Mac's memory, whichever is more, always stays with macOS. | Raise it if games run out of memory; lower it if your Mac slows down. |
-| **Internet access** | Network access for games, downloads and the browser. On by default. | Turn off to play offline. |
-| **Sound** | Plays the desktop's sound through your Mac. On by default. | Turn off to rule out sound problems. |
+| **Internet access** | Network access for games, downloads and the browser. On by default. Next start. | Turn off to play offline. |
+| **Sound** | Plays the desktop's sound through your Mac. On by default. Next start. | Turn off to rule out sound problems. |
 | **Clipboard** | Shares copied text; see [Shared folders and clipboard](#shared-folders-and-clipboard). **Off** by default. | To copy and paste between your Mac and the desktop. |
 | **Disk size** | The largest size the game disk can grow to. Type a size in GB or TB, or use the arrows. | When games need more room. You can't make it smaller later. |
-| **Keep a backup before updates** | Keeps one copy of the game disk during an update. Off by default. | If you want an extra copy while updating. |
+| **Keep a backup before updates** | Keeps one copy of the game disk during an update, removed after Limen next shuts down normally. Off by default. | If you want an extra copy while updating. |
 | **Free up space** | **Delete Backup** removes the update backup; **Free Up Space…** removes older versions of the disk. | To get Mac space back after an update. |
 | **Cleanup** | **Retry Cleanup** runs storage cleanup again. | Only if cleanup reported a problem. |
 | **Linux Games** | **Download** adds support for games' Linux versions. | If you want to try a game's Linux version. |
 | **Update channel**, **Check at startup**, **Check now** | See [Updating Limen](#updating-limen). | |
-| **Share anonymous summaries** | Your answer to the question Limen asks at first start. **What is shared** → **Show Details…** lists exactly what is and isn't sent. | Whenever you change your mind. |
+| **Share anonymous summaries** | Your answer to the question Limen asks at first start. **What Limen shares** → **Show Details…** lists exactly what is and isn't sent. | Whenever you change your mind. |
 
 ### Display
 
@@ -554,7 +554,7 @@ options win over these settings.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
-| **Frame buffering** | 3 (default) or 2 frames waiting to be shown. | 2 can make controls feel more responsive, with some risk of stutter. |
+| **Frame buffering** | **3 frames (smoother)** (default) or **2 frames (more responsive)** waiting to be shown. | 2 frames can make controls feel more responsive, with some risk of stutter. |
 | **Report a different GPU** | Makes games see an AMD Radeon RX 6800, NVIDIA GeForce RTX 3070 or Intel Arc A770 instead of your Mac's graphics. | For games that refuse to start on an unknown or Apple graphics card. |
 | **Direct3D 12 compatibility** | Stricter memory handling so Direct3D 12 games can see feature level 12_0. | For a Direct3D 12 game that needs 12_0. Try this before claiming a level. |
 | **Direct3D 12 shader model 6.6** | Tells games shader model 6.6 is available, although some of it isn't. | For Direct3D 12 games that refuse to start without it. |

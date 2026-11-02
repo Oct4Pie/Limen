@@ -677,7 +677,7 @@ impl LibraryModel {
                     .and_then(|value| choices.iter().position(|choice| choice == value))
                     .map_or(0, |index| index + 1);
                 let mut values = vec!["Use Limen Settings".to_owned()];
-                values.extend(crate::settings_model::option_values(option));
+                values.extend(crate::settings_model::option_values(id, option));
                 Ok(GraphicsOptionSetting {
                     id: (*id).to_owned(),
                     label: label.clone(),
@@ -1476,7 +1476,7 @@ mod tests {
             .expect("one bad title must not break Library");
         let text = crate::library_presentation::LibraryPresentation::from_snapshot(&snapshot);
         assert_eq!(text.titles.len(), 2);
-        assert!(text.titles[0].contains("Use App Default"));
+        assert!(text.titles[0].contains("Reset to Defaults"));
         assert!(!text.titles[0].contains("app default"));
         assert!(text.titles[1].contains("dxmt"));
         assert!(
@@ -1506,7 +1506,7 @@ mod tests {
         assert_eq!(store.load_app().unwrap(), app);
         let reset = model.snapshot(Some(&guest)).unwrap();
         let text = crate::library_presentation::LibraryPresentation::from_snapshot(&reset);
-        assert!(!text.titles[0].contains("Use App Default"));
+        assert!(!text.titles[0].contains("Reset to Defaults"));
         assert!(text.titles[1].contains("dxmt"));
 
         // Even when both titles override the stack, invalid global settings

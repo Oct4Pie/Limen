@@ -372,18 +372,18 @@ def launch_gate(profiles, program, title_id, share=Path('/mnt/mac/Shared/LimenCo
     else:
         alternate = None
     if alternate is not None and (not alternate or not re.fullmatch(r'[a-z0-9-]{1,80}', alternate)):
-        raise ValueError('No compatible graphics setting is available. Choose Report a Problem in Limen.')
+        raise ValueError('No compatible graphics setting is available. Choose Help → Report a Problem… in Limen.')
     for api in ('d3d11', 'd3d10'):
         key = 'LIMEN_API_' + api.upper()
         current = profiles.get(key + '_PROFILE', '')
         if alternate is None or api not in apis or current == alternate:
             continue
         if profiles.get('LIMEN_ROUTE_KEEP_' + api.upper()) == '1':
-            raise ValueError('The selected graphics setting cannot run this program. Choose Report a Problem in Limen.')
+            raise ValueError('The selected graphics setting cannot run this program. Choose Help → Report a Problem… in Limen.')
         chosen = request_choice(title_id, current, alternate, api, share, settings,
                                 wait_seconds=wait_seconds, sleep=sleep)
         if not chosen or chosen != alternate:
-            raise ValueError('The selected graphics setting cannot run this program. Choose Report a Problem in Limen.')
+            raise ValueError('The selected graphics setting cannot run this program. Choose Help → Report a Problem… in Limen.')
         profiles[key + '_PROFILE'] = chosen
         profiles[key + '_STATE'] = 'selected'
 
@@ -415,11 +415,11 @@ def launch_gate(profiles, program, title_id, share=Path('/mnt/mac/Shared/LimenCo
             elif current in ('opengl-software', 'wined3d-llvmpipe'):
                 alternate = ('opengl-zink-' if api == 'opengl' else 'wined3d-zink-') + lane
         if profiles.get('LIMEN_ACK_' + api.upper()) == current or profiles.get('LIMEN_ROUTE_KEEP_' + api.upper()) == '1':
-            raise ValueError('The selected graphics settings cannot run together. Choose Report a Problem in Limen.')
+            raise ValueError('The selected graphics settings cannot run together. Choose Help → Report a Problem… in Limen.')
         chosen = request_choice(title_id, current, alternate, api, share, settings,
                                 wait_seconds=wait_seconds, sleep=sleep)
         if chosen != alternate:
-            raise ValueError('The selected graphics settings cannot run together. Choose Report a Problem in Limen.')
+            raise ValueError('The selected graphics settings cannot run together. Choose Help → Report a Problem… in Limen.')
         profiles[key + '_PROFILE'] = chosen
         profiles[key + '_STATE'] = 'selected'
 
@@ -449,7 +449,7 @@ def request_choice(title_id, current, alternate, api, share, settings, *, wait_s
             raise ValueError('invalid graphics answer')
         except FileNotFoundError:
             sleep(0.25)
-    raise ValueError('No answer received. Your graphics setting was kept. Choose Report a Problem in Limen.')
+    raise ValueError('No answer received. Your graphics setting was kept. Choose Help → Report a Problem… in Limen.')
 
 
 def failed_route_gate(profiles, snapshot, title_id, approved_api=None):
@@ -476,10 +476,10 @@ def unavailable_route_gate(profiles, title_id):
         if not requested or profiles.get(key + '_STATE') not in ('unavailable', 'unsupported'):
             continue
         if profiles.get('LIMEN_ACK_' + api) == requested:
-            raise ValueError('The selected graphics setting is unavailable. Choose Report a Problem in Limen.')
+            raise ValueError('The selected graphics setting is unavailable. Choose Help → Report a Problem… in Limen.')
         chosen = request_choice(title_id, requested, '', api.lower(), Path('/mnt/mac/Shared/LimenControl'), Path('/mnt/mac/Shared/LimenSettings'))
         if not chosen:
-            raise ValueError('The selected graphics setting is unavailable. Choose Report a Problem in Limen.')
+            raise ValueError('The selected graphics setting is unavailable. Choose Help → Report a Problem… in Limen.')
         profiles[key + '_PROFILE'] = chosen
         profiles[key + '_STATE'] = 'selected'
 

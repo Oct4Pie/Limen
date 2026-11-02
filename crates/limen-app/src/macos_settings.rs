@@ -652,7 +652,7 @@ define_class!(
             let item = match item_identifier.to_string().as_str() {
                 HOME_TOOLBAR_INPUT => Some(self.make_home_toolbar_item(
                     item_identifier, "Mouse Capture", "cursorarrow.rays",
-                    "Capture the mouse and keyboard. Press ⌘⎋ to release them.", sel!(togglePointerCapture:),
+                    "Capture the mouse and keyboard. Press ⌘⎋ to release them, or Control–Option to release the mouse.", sel!(togglePointerCapture:),
                 )),
                 HOME_TOOLBAR_START => Some(self.make_home_toolbar_item(
                     item_identifier,
@@ -705,14 +705,14 @@ define_class!(
                 )),
                 HOME_TOOLBAR_GUEST_CONTROLS => Some(self.make_home_toolbar_item(
                     item_identifier,
-                    "Controls",
+                    "Sound & Brightness",
                     "slider.horizontal.3",
                     "Adjust sound and brightness",
                     sel!(showGuestControls:),
                 )),
                 HOME_TOOLBAR_POWER => Some(self.make_home_toolbar_item(
                     item_identifier,
-                    "Power",
+                    "Shut Down",
                     "power",
                     "Shut down Limen",
                     sel!(stopVm:),
@@ -816,7 +816,7 @@ define_class!(
                     .and_then(|r| r.windows.iter().find(|w| w.id == id))
                     .map_or_else(|| "This app".to_owned(), |w| w.title.clone());
                 let alert = objc2_app_kit::NSAlert::new(self.mtm());
-                alert.setMessageText(&NSString::from_str(&format!("“{title}” didn’t close")));
+                alert.setMessageText(&NSString::from_str(&format!("“{title}” didn’t close.")));
                 alert.setInformativeText(&NSString::from_str("Force quit it? Unsaved progress will be lost, and its other windows will close too."));
                 alert.addButtonWithTitle(&NSString::from_str("Cancel"));
                 alert.addButtonWithTitle(&NSString::from_str("Force Quit"));
@@ -1066,7 +1066,7 @@ define_class!(
         #[unsafe(method(showTelemetryNotice:))]
         fn show_telemetry_notice(&self, _sender: &AnyObject) {
             let alert = objc2_app_kit::NSAlert::new(self.mtm());
-            alert.setMessageText(&NSString::from_str("What Limen shares"));
+            alert.setMessageText(&NSString::from_str("What Limen Shares"));
             alert.setInformativeText(&NSString::from_str(limen_app::telemetry::PRIVACY_NOTICE));
             alert.addButtonWithTitle(&NSString::from_str("OK"));
             alert.runModal();
@@ -1310,7 +1310,7 @@ define_class!(
         #[unsafe(method(startSelectedGame:))]
         fn start_selected_game(&self, _sender: &AnyObject) {
             let result = self.queue_library_game(false);
-            let message = result.unwrap_or_else(|error| { eprintln!("Library launch: {error:#}"); "Couldn’t start the app. Choose Report a Problem for help.".into() });
+            let message = result.unwrap_or_else(|error| { eprintln!("Library launch: {error:#}"); "Couldn’t start the app. Choose Help → Report a Problem… for help.".into() });
             self.refresh_library();
             self.set_library_message(&message);
             self.poll_library_launch();
@@ -1547,9 +1547,9 @@ define_class!(
                 Err(error) => {
                     eprintln!("Add App: {error:#}");
                     self.set_library_message(if linking {
-                        "Couldn’t open Link App. Refresh the Library, then try again."
+                        "Choose App… didn’t open. Try again in a moment."
                     } else {
-                        "Couldn’t open Add App. Start Limen, then try again."
+                        "Add App… didn’t open. Start Limen, then try again."
                     });
                 }
             }
@@ -1950,7 +1950,7 @@ impl AppDelegate {
             return message.to_owned();
         }
         format!(
-            "{message}\nSome files couldn’t be cleaned up:\n{}\nAfter Limen shuts down, choose Retry Cleanup in Settings › General.",
+            "{message}\nSome files couldn’t be cleaned up:\n{}\nAfter Limen shuts down, choose Retry Cleanup in Settings → General → Storage.",
             maintenance.warnings.join("\n")
         )
     }
@@ -2115,7 +2115,7 @@ impl AppDelegate {
                     self.refresh("");
                     return;
                 }
-                alert.setMessageText(&NSString::from_str("Limen update available"));
+                alert.setMessageText(&NSString::from_str("Limen Update Available"));
                 alert.setInformativeText(&NSString::from_str(&format!(
                     "Limen {} is ready to download.",
                     offer.version
@@ -2139,7 +2139,7 @@ impl AppDelegate {
                 self.refresh("");
             }
             Ok(None) if explicit => {
-                alert.setMessageText(&NSString::from_str("Limen is up to date"));
+                alert.setMessageText(&NSString::from_str("Limen is up to date."));
                 alert.setInformativeText(&NSString::from_str(
                     "You’re using the latest version for your update channel.",
                 ));
@@ -2150,7 +2150,7 @@ impl AppDelegate {
             Err(error) => {
                 eprintln!("LIMEN_UPDATE_CHECK_FAILED:{error}");
                 if explicit {
-                    alert.setMessageText(&NSString::from_str("Couldn’t check for updates"));
+                    alert.setMessageText(&NSString::from_str("Couldn’t Check for Updates"));
                     alert.setInformativeText(&NSString::from_str("Try again in a few minutes."));
                     alert.addButtonWithTitle(&NSString::from_str("OK"));
                     alert.runModal();
@@ -2187,7 +2187,7 @@ impl AppDelegate {
             Err(error) => {
                 eprintln!("LIMEN_UPDATE_DOWNLOAD_FAILED:{error}");
                 let alert = objc2_app_kit::NSAlert::new(self.mtm());
-                alert.setMessageText(&NSString::from_str("Couldn’t download the update"));
+                alert.setMessageText(&NSString::from_str("Couldn’t Download the Update"));
                 alert.setInformativeText(&NSString::from_str(
                     "The download didn’t finish or didn’t match the release. Try again later.",
                 ));
@@ -2393,7 +2393,7 @@ impl AppDelegate {
         let alert = objc2_app_kit::NSAlert::new(self.mtm());
         alert.setMessageText(&NSString::from_str("Help improve Limen?"));
         alert.setInformativeText(&NSString::from_str(
-            "Share anonymous reports of how games run, so we know which ones need work. \
+            "Share anonymous summaries of how games run, so we know which ones need work. \
              You can change this anytime in Settings.",
         ));
         let share = alert.addButtonWithTitle(&NSString::from_str("Share"));
@@ -2565,10 +2565,7 @@ impl AppDelegate {
                 }
             }
             Ok((_, maintenance)) => {
-                self.refresh(&Self::with_storage_warnings(
-                    "Limen is ready.",
-                    &maintenance,
-                ));
+                self.refresh(&Self::with_storage_warnings("Limen is ready", &maintenance));
                 if let Some(home) = self.ivars().home_views.get() {
                     if cancelled {
                         home.setup.show_complete();
@@ -2895,7 +2892,7 @@ impl AppDelegate {
         item.setLabel(&label);
         item.setPaletteLabel(&label);
         // Lifecycle state, not selector existence, decides whether Start and
-        // Power are usable. AppKit's automatic validation otherwise undoes it.
+        // Shut Down are usable. AppKit's automatic validation otherwise undoes it.
         item.setAutovalidates(false);
         item.setToolTip(Some(&NSString::from_str(tool_tip)));
         if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
@@ -3747,7 +3744,7 @@ impl AppDelegate {
             content.addSubview(&summary);
             let explanation = NSTextField::wrappingLabelWithString(
                 &NSString::from_str(
-                    "Inspect reads the disk without changing it.\n\
+                    "Check Disk reads the disk without changing it.\n\
                      Full Backup saves a complete copy of the disk first.\n\
                      Recover repairs the disk in place, then checks it. It doesn’t make a backup.",
                 ),
@@ -3766,7 +3763,7 @@ impl AppDelegate {
                 button.setFont(Some(&NSFont::systemFontOfSize(13.0)));
                 button
             };
-            let inspect = button("Inspect", 14.0, 110.0, sel!(inspectDisk:));
+            let inspect = button("Check Disk", 14.0, 110.0, sel!(inspectDisk:));
             let preserve = button("Full Backup", 270.0, 120.0, sel!(preserveDisk:));
             let recover = button("Recover", 396.0, 110.0, sel!(recoverDisk:));
             RecoveryViews {
@@ -3849,7 +3846,7 @@ impl AppDelegate {
                 &group,
                 0,
                 "Internet access",
-                "For apps, downloads and browsing",
+                "Applies the next time Limen starts",
                 &SettingsModel::enabled_labels(),
                 1,
             ),
@@ -3860,7 +3857,7 @@ impl AppDelegate {
                 &group,
                 1,
                 "Sound",
-                "Plays through your Mac’s audio output",
+                "Applies the next time Limen starts",
                 &SettingsModel::enabled_labels(),
                 1,
             ),
@@ -3943,7 +3940,7 @@ impl AppDelegate {
                 &group,
                 1,
                 "Keep a backup before updates",
-                "Removed once the update starts cleanly",
+                "Removed after Limen next shuts down normally",
                 &["Off", "On"],
                 1,
             ),
@@ -4067,7 +4064,7 @@ impl AppDelegate {
         let telemetry_notice = general.buttons(
             &group,
             1,
-            "What is shared",
+            "What Limen shares",
             "The exact list, and what is never sent",
             &["Show Details…"],
         );
@@ -4231,7 +4228,7 @@ impl AppDelegate {
                 &group,
                 0,
                 "Desktop graphics",
-                "Changing it may reset choices above",
+                "Changing this may change the graphics settings above",
                 &self
                     .ivars()
                     .model
@@ -4354,7 +4351,7 @@ impl AppDelegate {
         }
         let remove_shared_folder = buttons[1].clone();
         sharing.note(
-            "Files stay on your Mac and aren't copied. Changes appear in Limen within a \
+            "Files stay on your Mac and aren’t copied. Changes appear in Limen within a \
              second. Choose Read Only to keep apps from changing a folder.",
             56.0,
         );
@@ -5123,7 +5120,7 @@ impl AppDelegate {
                 .map(|t| t.display_name),
             LibrarySnapshot::NotReported => None,
         }
-        .unwrap_or_else(|| "This App".into());
+        .unwrap_or_else(|| "This app".into());
         let open = self.unavailable_route_alert(&name).runModal() == 1000;
         prompt.answer(false)?;
         if open {
@@ -5270,14 +5267,14 @@ impl AppDelegate {
             let install = button("Install at Next Launch", NSRect::new(NSPoint::new(376.0, 160.0), NSSize::new(166.0, 28.0)), sel!(installComponent:));
             install.setKeyEquivalent(&NSString::from_str("\r"));
             text(
-                "Components can’t be removed one at a time. Reset Windows Setup gives the app a fresh setup and keeps a backup of the old one, including saves.",
+                "Components can’t be removed one at a time. Reset Windows Setup… gives the app a fresh setup and keeps a backup of the old one, including saves.",
                 NSRect::new(NSPoint::new(20.0, 104.0), NSSize::new(520.0, 34.0)),
                 11.0,
                 true,
             );
             let message = text("", NSRect::new(NSPoint::new(20.0, 60.0), NSSize::new(520.0, 34.0)), 12.0, true);
             button("Reset Windows Setup…", NSRect::new(NSPoint::new(14.0, 14.0), NSSize::new(190.0, 28.0)), sel!(resetGamePrefix:));
-            button("Cancel Request", NSRect::new(NSPoint::new(306.0, 14.0), NSSize::new(130.0, 28.0)), sel!(cancelDependencies:))
+            button("Cancel Scheduled Change", NSRect::new(NSPoint::new(246.0, 14.0), NSSize::new(190.0, 28.0)), sel!(cancelDependencies:))
                 .setToolTip(Some(&NSString::from_str("Cancel an install or reset that hasn’t started yet.")));
             button("Refresh", NSRect::new(NSPoint::new(440.0, 14.0), NSSize::new(106.0, 28.0)), sel!(refreshDependencies:));
             DependencyViews { window, summary, picker, message }
@@ -6003,11 +6000,11 @@ impl AppDelegate {
             .titles
             .iter()
             .find(|title| title.title_id == title_id)
-            .context("That app is no longer installed. Refresh the library.")?;
+            .context("That app is no longer installed.")?;
         self.check_title_launch_settings(title)?;
         anyhow::ensure!(
             title.graphics.is_ok(),
-            "This app’s settings couldn’t be read. Open Settings… and choose Reset to Limen Settings."
+            "This app’s settings couldn’t be read. Open App Settings… and choose Reset to Defaults."
         );
         if !title_id.starts_with("steam-") {
             // Other apps start directly; the guest reports the result.
@@ -6234,7 +6231,7 @@ impl AppDelegate {
                 self.refresh_library();
                 eprintln!("Library launch: {error:#}");
                 self.set_library_message(
-                    "Couldn’t start the app. Choose Report a Problem for help.",
+                    "Couldn’t start the app. Choose Help → Report a Problem… for help.",
                 );
             }
             Ok(None) => {}

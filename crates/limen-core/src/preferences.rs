@@ -1173,7 +1173,7 @@ pub enum PreferencesError {
         "shared folder name {0:?} must be 1-36 letters, digits, '-', '_' or '.', not starting with '.'"
     )]
     InvalidSharedFolderName(String),
-    #[error("{0:?} is reserved for Limen's own folders; choose another name")]
+    #[error("{0:?} is reserved for Limen’s own folders; choose another name")]
     ReservedSharedFolderName(String),
     #[error("two shared folders are named {0:?}; names must be unique")]
     DuplicateSharedFolder(String),

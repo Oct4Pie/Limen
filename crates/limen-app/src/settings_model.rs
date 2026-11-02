@@ -207,7 +207,7 @@ impl SettingsModel {
             return Some("not available in this version".to_owned());
         }
         if !self.api_choice_is_session_compatible(api, stack) {
-            return Some("needs a compatible desktop profile".to_owned());
+            return Some("needs different Desktop graphics".to_owned());
         }
         let Some(capabilities) = &self.capabilities else {
             // The catalogue and shipped-resource guards above are useful
@@ -307,7 +307,7 @@ impl SettingsModel {
     #[must_use]
     pub fn desktop_labels() -> [&'static str; 4] {
         [
-            "Choose a desktop profile",
+            "Choose Desktop graphics",
             "OpenGL 2.1 (Most compatible)",
             "OpenGL 4.1 · Apple OpenGL",
             "Vulkan · KosmicKrisp",
@@ -512,8 +512,7 @@ impl SettingsModel {
             .filter(|(api, id)| previous.graphics.api_stacks.get(api) != Some(id))
             .map(|(api, _)| api_display_name(*api))
             .collect();
-        (!apis.is_empty())
-            .then(|| format!("{} reset to match the desktop profile.", apis.join(", ")))
+        (!apis.is_empty()).then(|| format!("{} reset to match Desktop graphics.", apis.join(", ")))
     }
 
     #[must_use]
@@ -818,7 +817,7 @@ impl SettingsModel {
             .iter()
             .map(|(id, option)| {
                 let supported = stack.options.iter().any(|candidate| candidate == id);
-                let values = option_values(option);
+                let values = option_values(id, option);
                 let selected = resolved
                     .option_values
                     .get(id)
@@ -2058,9 +2057,18 @@ fn option_restart_required(option: &GraphicsOption) -> bool {
     }
 }
 
-pub(crate) fn option_values(option: &GraphicsOption) -> Vec<String> {
+/// Display text for an option's values, in catalogue order. Only the text
+/// changes; saved values stay the catalogue's own.
+pub(crate) fn option_values(id: &str, option: &GraphicsOption) -> Vec<String> {
     match option {
-        GraphicsOption::Integer { values, .. } => values.iter().map(ToString::to_string).collect(),
+        GraphicsOption::Integer { values, .. } => values
+            .iter()
+            .map(|value| match (id, value) {
+                ("drawable-count", 2) => "2 frames (more responsive)".to_owned(),
+                ("drawable-count", 3) => "3 frames (smoother)".to_owned(),
+                _ => value.to_string(),
+            })
+            .collect(),
         GraphicsOption::Boolean { .. } => vec!["Off".to_owned(), "On".to_owned()],
         GraphicsOption::Choice { values, .. } => values
             .iter()
@@ -2593,7 +2601,7 @@ mod tests {
         );
         assert_eq!(
             model.desktop_switch_summary(&before).unwrap(),
-            "OpenGL reset to match the desktop profile."
+            "OpenGL reset to match Desktop graphics."
         );
         let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
         assert_eq!(reopened.preferences(), model.preferences());
@@ -3884,7 +3892,10 @@ mod tests {
         assert_eq!(options[0].selected_index, 0);
         assert_eq!(options[1].values, ["Off", "On"]);
         assert_eq!(options[1].selected_index, 0);
-        assert_eq!(options[3].values, ["2", "3"]);
+        assert_eq!(
+            options[3].values,
+            ["2 frames (more responsive)", "3 frames (smoother)"]
+        );
         assert_eq!(options[3].selected_index, 1);
         // A named choice renders a readable label, defaulting to the
         // real adapter rather than any substituted identity.

@@ -180,7 +180,7 @@ impl VmController {
                     .any(|app| app.title_id == *title_id
                         && limen_protocol::valid_library_app(app)
                         && app.installation_state == limen_core::AppInstallationState::Installed),
-                "This app is missing or isn’t ready. Refresh the Library."
+                "This app is missing or isn’t ready. Check that it’s installed, then try again."
             );
             anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
             anyhow::ensure!(
@@ -224,7 +224,7 @@ impl VmController {
                     .iter()
                     .any(|app| &app.discovery_id == discovery_id
                         && limen_protocol::valid_unresolved_app(app)),
-                "This install changed. Refresh the Library and try again."
+                "This install changed. Restart Limen to update the Library, then try again."
             );
             anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
         }
@@ -1702,7 +1702,8 @@ impl VmController {
             report.app_launch_supported = false;
             report.app_add_supported = false;
             report.app_link_supported = false;
-            report.message = "Couldn’t read the app list. Refresh the Library.".into();
+            report.message =
+                "Couldn’t read the app list. If this keeps happening, restart Limen.".into();
             report.error = true;
         }
         let has_app_inventory = report.apps.is_some()

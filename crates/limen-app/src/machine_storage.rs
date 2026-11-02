@@ -100,7 +100,7 @@ pub(crate) fn ensure_update_backup(
         }
         let record_path = backup_path(disks).with_extension("json");
         let record_metadata = fs::symlink_metadata(&record_path).context(
-            "The update backup is incomplete. Delete it in Settings › Storage, then try again.",
+            "The update backup is incomplete. Delete it in Settings → General → Storage, then try again.",
         )?;
         if !record_metadata.is_file()
             || record_metadata.file_type().is_symlink()
@@ -111,7 +111,7 @@ pub(crate) fn ensure_update_backup(
         let record: serde_json::Value = serde_json::from_slice(&fs::read(record_path)?)?;
         if record["disk"].as_str() != disk.to_str() {
             bail!(
-                "The update backup belongs to a different disk. Delete it in Settings › Storage, then try again."
+                "The update backup belongs to a different disk. Delete it in Settings → General → Storage, then try again."
             );
         }
         return Ok(());
@@ -363,7 +363,7 @@ pub fn legacy_summary(disks: &DiskStore) -> Result<Option<String>> {
          update. Limen now updates in place, so these copies are no longer \
          needed.\n\n\
          Deleting them frees up to {}. Your games and saves aren’t affected, \
-         and you can do this later in Settings › Storage.",
+         and you can do this later in Settings → General → Storage.",
         human_bytes(allocated)
     )))
 }

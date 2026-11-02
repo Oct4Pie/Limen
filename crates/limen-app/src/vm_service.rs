@@ -171,7 +171,7 @@ fn prepare_direct_boot(
         let port = crate::developer_access::SSH_PORT;
         std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).with_context(|| {
             format!(
-                "SSH port 127.0.0.1:{port} is busy; close the other listener or turn Allow SSH Off before starting Linux"
+                "SSH port 127.0.0.1:{port} is busy; close the other listener or turn off SSH access in Settings → Advanced before starting Linux"
             )
         })?;
     }
@@ -261,7 +261,7 @@ fn validate_zink_desktop_manifest(source: &str) -> Result<()> {
     // code. This earlier capability check also rejects guests whose init predates
     // the required-desktop flag and would otherwise ignore it.
     let manifest = limen_core::RuntimeManifest::from_toml(source)
-        .context("The Zink desktop isn’t available in this version of Limen. Choose another desktop profile in Settings › Graphics.")?;
+        .context("The Zink desktop isn’t available in this version of Limen. Choose another Desktop graphics option in Settings → Graphics.")?;
     let desktop = manifest.components.get("zink-desktop");
     let complete = desktop.is_some_and(|component| {
         [
@@ -281,7 +281,7 @@ fn validate_zink_desktop_manifest(source: &str) -> Result<()> {
     });
     anyhow::ensure!(
         complete,
-        "The Zink desktop isn’t available in this version of Limen. Choose another desktop profile in Settings › Graphics."
+        "The Zink desktop isn’t available in this version of Limen. Choose another Desktop graphics option in Settings → Graphics."
     );
     Ok(())
 }
@@ -779,7 +779,7 @@ pub fn build_direct_boot_request_with_steam(
     preferences.validate()?;
     anyhow::ensure!(
         !preferences.vm.developer_ssh || preferences.vm.networking,
-        "Allow SSH needs Networking turned on. Turn it on in Settings, then restart Limen."
+        "SSH access needs Internet access turned on. Turn it on in Settings → General, then restart Limen."
     );
     let catalogue = GraphicsCatalogue::from_toml(include_str!(
         "../../../config/graphics-catalogue-product.toml"
@@ -1021,7 +1021,7 @@ pub(crate) fn validate_desktop_stack(
     );
     anyhow::ensure!(
         preferences.graphics.desktop != limen_core::DesktopProfile::Unselected,
-        "Choose a desktop profile in Settings › Graphics, then start Limen."
+        "Choose Desktop graphics in Settings → Graphics, then start Limen."
     );
     for route in std::iter::once(Ok((None, stack))).chain(
         preferences.graphics.api_stacks.iter().map(|(api, id)| {
@@ -1043,7 +1043,7 @@ pub(crate) fn validate_desktop_stack(
                 || desktop_route_compatible(preferences.graphics.desktop, route),
                 |api| desktop_api_route_compatible(preferences.graphics.desktop, api, route),
             ),
-            "{} needs a compatible desktop profile. Choose another graphics option or desktop profile in Settings.",
+            "{} doesn’t work with the selected Desktop graphics. Choose another option for either in Settings → Graphics.",
             route.label
         );
     }
@@ -1674,7 +1674,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(error.to_string().contains("Choose a desktop profile"));
+        assert!(error.to_string().contains("Choose Desktop graphics"));
     }
 
     #[test]
@@ -1893,7 +1893,7 @@ mod tests {
         let error = validate_start_settings(&preferences, stack).unwrap_err();
 
         assert!(
-            error.to_string().contains("Settings › Graphics"),
+            error.to_string().contains("Settings → Graphics"),
             "{error:#}"
         );
     }
@@ -1919,9 +1919,9 @@ mod tests {
         let error = validate_desktop_stack(&preferences, stack, &catalogue).unwrap_err();
 
         assert!(
-            error
-                .to_string()
-                .contains("WineD3D / VirGL / ANGLE needs a compatible desktop profile"),
+            error.to_string().contains(
+                "WineD3D / VirGL / ANGLE doesn’t work with the selected Desktop graphics"
+            ),
             "{error:#}"
         );
         assert_eq!(
@@ -2195,7 +2195,7 @@ mod tests {
             build_direct_boot_request(&preferences, catalogue.stacks.first().unwrap(), artifacts)
                 .unwrap_err()
                 .to_string()
-                .contains("Networking turned on")
+                .contains("Internet access turned on")
         );
     }
 

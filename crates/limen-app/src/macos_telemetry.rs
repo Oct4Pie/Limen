@@ -146,7 +146,7 @@ fn report_review(
     let review = alert(
         mtm,
         "Review Your Report",
-        "Check this report and any screenshot for personal information. Details shows the exact saved contents.",
+        "Check this report and any screenshot for personal information. Details… shows the exact saved contents.",
         &["Save Report…", "Cancel", "Details…"],
     );
     review.setAccessoryView(Some(&content));
@@ -409,7 +409,11 @@ impl AppDelegate {
                     let again = alert(
                         self.mtm(),
                         "Try Again",
-                        "Play with diagnostics to collect extra information for this launch, or change this app’s graphics first. Nothing is sent automatically.",
+                        if alternative {
+                            "Play with diagnostics to collect extra information for this launch, or change this app’s graphics first. Nothing is sent automatically."
+                        } else {
+                            "Play with diagnostics to collect extra information for this launch. Nothing is sent automatically."
+                        },
                         &choices,
                     );
                     match again.runModal() {

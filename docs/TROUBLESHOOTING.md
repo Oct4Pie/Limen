@@ -11,7 +11,7 @@ setting* are explained in [Using Limen](USER_GUIDE.md).
    "*game* quit unexpectedly." with **Play Again**, **Show Details** and
    **OK**. **Show Details** shows the end of its log, with a **Copy** button.
 2. Check [Games and compatibility](COMPATIBILITY.md) for known results.
-3. In Limen's Library, select the game, choose **Settings…** and then
+3. In Limen's Library, select the game, choose **App Settings…** and then
    **Reset to Defaults**. In Steam, remove old custom **Launch Options**.
 4. If the game still fails, change one thing at a time using
    [Fixing a game with its own settings](#fixing-a-game-with-its-own-settings).
@@ -70,7 +70,7 @@ version that is already installed keeps working.
 
 ### A game doesn't start or draws incorrectly
 
-Follow [First try this](#first-try-this). Then, in the game's **Settings…**,
+Follow [First try this](#first-try-this). Then, in the game's **App Settings…**,
 choose another option under **Graphics** for the kind of graphics the game
 uses, and restart it. A different option can help a game start without
 making all its effects work. Games that need graphics features your Mac
@@ -79,7 +79,7 @@ doesn't have, or kernel-level anti-cheat, may not work at all.
 ### Fixing a game with its own settings
 
 Most graphics problems can be tried one game at a time. In the Library,
-select the game and choose **Settings…**. Changes apply the next time it
+select the game and choose **App Settings…**. Changes apply the next time it
 starts, and **Reset to Defaults** undoes them. Change one thing, restart the
 game, and check before changing the next.
 
@@ -302,7 +302,7 @@ before playing.
 ### The whole desktop stops updating
 
 This can happen while Steam downloads a game, even with no game open.
-Downloads may continue behind the frozen picture. Choose **Power** in the
+Downloads may continue behind the frozen picture. Choose **Shut Down** in the
 toolbar to shut down normally, then open Limen again. Please report the
 freeze; there isn't a reliable fix yet.
 
@@ -344,7 +344,7 @@ hardware help. It's fine for reading and downloads, not for heavy web apps.
 ### No sound
 
 Check that Settings → General → **Sound** is on (it applies the next time
-Limen starts), Limen's volume in **Controls** → **Sound & Brightness**, and
+Limen starts), Limen's volume in **Sound & Brightness** in the toolbar, and
 the game's own sound settings. If sound stops in the middle of a session,
 restarting Limen has fixed it. Please report sound problems with the game
 and its graphics setting.
@@ -433,7 +433,7 @@ setting you chose and a diagnostics log.
 
 When your setting is known not to work for a game, Limen asks before the game
 starts; see [App settings](USER_GUIDE.md#app-settings) for
-the choices. To undo a game's choices, open its **Settings…** in the Library
+the choices. To undo a game's choices, open its **App Settings…** in the Library
 and choose **Reset to Defaults**. If a setting keeps failing,
 [report it](#reporting-a-problem).
 

@@ -34,7 +34,7 @@ class RunLogged(unittest.TestCase):
                 spawn.assert_called_once()
                 self.assertEqual(spawn.call_args.args[0][:3], ['notice', '--error', 'Steam could not start'])
                 self.assertNotIn(str(log), spawn.call_args.args[0][3])
-                self.assertIn('choose Report a Problem in Limen', spawn.call_args.args[0][3])
+                self.assertIn('choose Help → Report a Problem… in Limen', spawn.call_args.args[0][3])
                 self.assertEqual(spawn.call_args.kwargs, dict(stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  start_new_session=True))

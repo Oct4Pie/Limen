@@ -103,7 +103,7 @@ pub fn settings(
         row(
             OPTION_IDS[2],
             "Protect one-off effects",
-            "Wait for effects whose targets haven't appeared in two frames.",
+            "Wait for effects whose targets haven’t appeared in two frames.",
             ["Off", "On"].map(str::to_owned).to_vec(),
             usize::from(policy.repeated_targets_only),
         ),

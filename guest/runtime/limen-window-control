@@ -468,7 +468,7 @@ class AppChooser:
                 raise ValueError('App request identity was reused')
             return
         if discovery_id is not None and not self.catalogue.can_link(discovery_id):
-            raise ValueError('This install changed. Refresh the Library and try again.')
+            raise ValueError('This install changed. Restart Limen to update the Library, then try again.')
         if self.child is not None:
             raise ValueError('Finish choosing an app in Limen first.')
         self.result = dict(request_id=request_id, title_id=None, error=False,

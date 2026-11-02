@@ -35,7 +35,7 @@ finish_launch() {
         && test "$launch_status" -ne 143 && test -n "${DISPLAY:-}" \
         && test "${LIMEN_STEAM_DIALOG_OWNER:-steam}" != recording; then
         /usr/local/bin/limen-quick-settings --error "$failure_title" \
-            "Try again. If it keeps happening, choose Report a Problem in Limen." || true
+            "Try again. If it keeps happening, choose Help → Report a Problem… in Limen." || true
     fi
     exit "$launch_status"
 }

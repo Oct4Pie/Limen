@@ -75,7 +75,7 @@ impl LibraryPresentation {
     pub fn from_snapshot(snapshot: &LibrarySnapshot) -> Self {
         match snapshot {
             LibrarySnapshot::NotReported => Self {
-                summary: "Start Limen to see your apps, then choose Refresh Library.".to_owned(),
+                summary: "Start Limen to see your apps.".to_owned(),
                 graphics_stacks: Vec::new(),
                 titles: Vec::new(),
             },
@@ -174,7 +174,7 @@ fn title_line(title: &LibraryTitle) -> String {
     }
     if let Err(error) = &title.graphics {
         return format!(
-            "{} · {} · {}. Choose Use App Default to reset this app.",
+            "{} · {} · {}. Open App Settings… and choose Reset to Defaults.",
             title.display_name,
             byte_count_label(title.installed_bytes),
             error
@@ -205,7 +205,7 @@ pub fn title_route_details(title: &LibraryTitle) -> String {
         );
     }
     if let Err(error) = &title.graphics {
-        return format!("{error}\nChoose Use App Default to reset this app.");
+        return format!("{error}\nOpen App Settings… and choose Reset to Defaults.");
     }
     let mut lines = vec![
         title_line(title),
@@ -444,7 +444,7 @@ pub fn library_detail(title: &LibraryTitle, live: &LibraryLive<'_>) -> LibraryDe
         (
             LibraryPrimary::Unavailable,
             Some(
-                "This app’s settings can’t be read. Open Settings and choose Reset to Defaults."
+                "This app’s settings can’t be read. Open App Settings… and choose Reset to Defaults."
                     .into(),
             ),
         )
@@ -452,9 +452,7 @@ pub fn library_detail(title: &LibraryTitle, live: &LibraryLive<'_>) -> LibraryDe
         let why = match title.installation_state {
             State::Downloading => "This app is still downloading in Steam.",
             State::NeedsUpdate => "Update this app in Steam first.",
-            State::Missing => {
-                "This app’s files are missing. Reinstall it, or remove it from the Library."
-            }
+            State::Missing => "This app’s files are missing. Reinstall it to play.",
             _ => "This app isn’t ready yet.",
         };
         (LibraryPrimary::Unavailable, Some(why.into()))
@@ -601,7 +599,7 @@ mod tests {
     fn reports_guest_readiness_instead_of_claiming_an_unreported_library_is_empty() {
         assert_eq!(
             LibraryPresentation::from_snapshot(&LibrarySnapshot::NotReported).summary,
-            "Start Limen to see your apps, then choose Refresh Library."
+            "Start Limen to see your apps."
         );
     }
 

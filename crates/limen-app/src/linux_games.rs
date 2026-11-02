@@ -20,7 +20,7 @@ use std::{
 };
 
 pub const DESCRIPTION: &str = "Lets games with a Linux version run it instead of the Windows one.";
-pub const DOWNLOAD_HINT: &str = "Download Linux Games in Settings → Storage to use this.";
+pub const DOWNLOAD_HINT: &str = "Download Linux Games in Settings → General → Storage to use this.";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

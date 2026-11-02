@@ -311,7 +311,7 @@ class RouteNotificationMonitor:
         # the dialog says what happened in plain words.
         title = 'Graphics Setting Unavailable'
         message = (f"{item['program']} couldn’t use the graphics setting you chose. "
-                   "Choose Report a Problem in Limen for help.")
+                   "Choose Help → Report a Problem… in Limen for help.")
         return subprocess.Popen(['/usr/local/bin/limen-quick-settings',
                           '--error' if rejected else '--info', title, message],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

@@ -840,7 +840,7 @@ def itch_caves(database):
         for suffix in ('-wal', '-journal'):
             sidecar = database.with_name(database.name + suffix)
             if sidecar.exists() and sidecar.stat().st_size:
-                raise ValueError('Close itch and refresh the Library to read its database')
+                raise ValueError('Close itch, then restart Limen to read its database')
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECORD_BYTES:
@@ -929,7 +929,7 @@ def prefix_itch_programs(pfx):
             continue
         except (OSError, ValueError, ImportError):
             unresolved.append(dict(name='itch installed apps', source='itch',
-                                   reason='Close itch and refresh the Library to read its install records'))
+                                   reason='Close itch, then restart Limen to read its install records'))
             continue
         try:
             client = itch_client(user_data)
@@ -1211,7 +1211,7 @@ def link_program(home, discovery_id, program):
     if not matches or any(
             any(record.get(key) != matches[0].get(key) for key in ('source', 'compat_data', 'launcher', 'steam_game_id'))
             for record in matches[1:]):
-        raise ValueError('This install changed. Refresh the Library and try again.')
+        raise ValueError('This install changed. Restart Limen to update the Library, then try again.')
     install = matches[0]
     record = added_program_record(program, install.get('compat_data'))
     target = Path(record['program'])
@@ -1362,7 +1362,7 @@ class Catalogue:
             found = next((dict(record, sources=list(record['sources'])) for record in self.entries
                           if record['title_id'] == title_id), None)
         if found is None or not Path(found['program']).is_file():
-            raise ValueError('This app is missing. Refresh the Library.')
+            raise ValueError('This app is missing. Check that it’s installed, then try again.')
         return found
 
     def can_link(self, discovery_id):

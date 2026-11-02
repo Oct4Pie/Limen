@@ -2,7 +2,7 @@
 use serde::Deserialize;
 
 pub const NOTE: &str =
-    "Online multiplayer isn't available for this game. Single-player and offline modes work.";
+    "Online multiplayer isn’t available for this game. Single-player and offline modes work.";
 
 #[must_use]
 /// # Panics

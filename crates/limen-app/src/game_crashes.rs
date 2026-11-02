@@ -14,7 +14,7 @@ const MAX_CRASH_BYTES: u64 = 128 * 1024;
 /// Crash records read from the Control share per check.
 const MAX_CRASH_RECORDS: usize = 256;
 
-pub const BODY: &str = "Try playing it again. If this keeps happening, choose a different graphics option in the game's Settings.";
+pub const BODY: &str = "Try playing it again. If this keeps happening, choose a different graphics option in the game’s App Settings.";
 
 /// Request only a guest-held launch recipe; no host-provided command or path.
 /// # Errors

@@ -166,7 +166,7 @@ fn title_route(
             }
             if let Some(state) = states.get_mut(&key) {
                 state.state = "unavailable";
-                state.reason = Some("Choose a setting for this desktop profile.".into());
+                state.reason = Some("Choose a setting that works with Desktop graphics.".into());
             }
         }
     }

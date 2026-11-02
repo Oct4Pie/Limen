@@ -1,3 +1,4 @@
+//! `AppKit` actions for the optional Linux Games controls.
 use super::{
     AppDelegate, DefinedClass, LinuxGamesWorker, NSString, SetupControl, SetupProgress,
     TryRecvError, sync_channel, thread,

@@ -139,7 +139,7 @@ class AppChooserTests(unittest.TestCase):
         with patch.object(CONTROL.os, 'getuid', return_value=1000), \
              patch.object(CONTROL.subprocess, 'Popen', return_value=child) as spawn:
             catalogue.can_link.return_value = False
-            with self.assertRaisesRegex(ValueError, 'Refresh'):
+            with self.assertRaisesRegex(ValueError, 'Restart Limen'):
                 chooser.choose(request)
             spawn.assert_not_called()
             catalogue.can_link.return_value = True
