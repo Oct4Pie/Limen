@@ -32,6 +32,11 @@ use crate::virgl::{
 
 #[path = "gpu_budget.rs"]
 mod budget;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+#[path = "gpu_reset.rs"]
+mod reset;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use reset::BlobMapping;
 
 const DEVICE_ID: u32 = 16;
 
@@ -638,6 +643,11 @@ struct GraphicsState {
     resources: BTreeMap<u32, BlobResource>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     classic_resources: BTreeMap<u32, ClassicResource>,
+    /// Budget charges for host mappings a reset could not release. The
+    /// renderer reset frees the resource without unmapping, so the bytes stay
+    /// charged for the rest of the VMM process instead of disappearing.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    leaked_mappings: Vec<budget::Reservation>,
 }
 
 struct GraphicsCapset {
@@ -667,15 +677,19 @@ impl BlobResource {
         memory: &mut impl GuestAddressSpace,
         unmap_renderer: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        if let Some(mapping) = self.mapping {
-            memory.unmap_external(mapping.guest_address, mapping.length)?;
-            self.mapping = None;
-        }
-        if self.renderer_mapped {
-            unmap_renderer()?;
-            self.renderer_mapped = false;
-        }
-        Ok(())
+        reset::release_mapping(
+            &mut self.mapping,
+            &mut self.renderer_mapped,
+            |mapping| memory.unmap_external(mapping.guest_address, mapping.length),
+            unmap_renderer,
+        )
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+impl reset::MappedResource for BlobResource {
+    fn mapping_owners(&mut self) -> (&mut Option<BlobMapping>, &mut bool) {
+        (&mut self.mapping, &mut self.renderer_mapped)
     }
 }
 
@@ -704,13 +718,6 @@ impl ClassicResource {
                 .checked_add(rectangle.height)
                 .is_some_and(|bottom| bottom <= self.height)
     }
-}
-
-#[cfg(all(target_os = "macos", feature = "venus"))]
-#[derive(Debug, Clone, Copy)]
-struct BlobMapping {
-    guest_address: u64,
-    length: usize,
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -1005,6 +1012,7 @@ impl GpuDevice {
             lost_contexts: BTreeSet::new(),
             resources: BTreeMap::new(),
             classic_resources: BTreeMap::new(),
+            leaked_mappings: Vec::new(),
         });
         Ok(device)
     }
@@ -2307,6 +2315,15 @@ impl GpuDevice {
         crate::virgl::trace_context_fence("destroy_dispatch", context_id, 0, 0, 0);
         graphics.renderer.destroy_context(context_id);
         crate::virgl::trace_context_fence("destroy_joined", context_id, 0, 0, 0);
+        let usage = self.budget.context_usage(context_id);
+        if usage.resources != 0 {
+            // Blobs may outlive their creating context; name what remains so a
+            // leaked allocation is visible rather than silently unattributed.
+            eprintln!(
+                "virtio-gpu context {context_id} destroyed with {} live blobs holding {} host bytes (peak {})",
+                usage.resources, usage.bytes, usage.peak_bytes
+            );
+        }
         emit_renderer_activity(
             context_id,
             limen_core::RendererActivityKind::Destroyed,
@@ -2431,9 +2448,21 @@ impl GpuDevice {
         {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        // Native texture storage is opaque here; the live resource ID still
-        // consumes the same device-wide object budget as 2D and blob resources.
-        let Some(reservation) = self.budget.resource(0) else {
+        // Native texture storage is private to the renderer. Charge a lower
+        // bound of its size so classic textures cannot grow host memory
+        // without limit; the ID also consumes the device-wide object budget.
+        let Some(storage_bytes) = budget::classic_storage_lower_bound(
+            target, width, height, depth, array_size, last_level, samples,
+        ) else {
+            return RESP_ERR_OUT_OF_MEMORY;
+        };
+        let Some(reservation) = self.budget.resource(storage_bytes) else {
+            if let Some(count) = self.budget.note_refusal() {
+                eprintln!(
+                    "virtio-gpu refused classic 3D resource {resource_id} (refusal {count}): estimated_bytes={storage_bytes}: GPU memory limit reached; {}",
+                    self.budget.report(None)
+                );
+            }
             return RESP_ERR_OUT_OF_MEMORY;
         };
         let info = RendererResource3d {
@@ -2656,7 +2685,18 @@ impl GpuDevice {
         } else {
             size
         };
-        let Some(reservation) = self.budget.resource(host_bytes) else {
+        let reservation = if blob_memory == BLOB_MEMORY_GUEST {
+            self.budget.resource(0)
+        } else {
+            self.budget.context_resource(context_id, host_bytes)
+        };
+        let Some(reservation) = reservation else {
+            if let Some(count) = self.budget.note_refusal() {
+                eprintln!(
+                    "virtio-gpu refused blob {resource_id} (refusal {count}): context={context_id}, bytes={host_bytes}: GPU memory limit reached; {}",
+                    self.budget.report(Some(context_id))
+                );
+            }
             return RESP_ERR_OUT_OF_MEMORY;
         };
         let Some(backing_reservation) = self.budget.backing(entry_count) else {
@@ -3097,6 +3137,13 @@ impl GpuDevice {
         if resource.blob_memory != BLOB_MEMORY_GUEST
             && !self.budget.grow(&mut resource.allocation, mapping.length)
         {
+            if let Some(count) = self.budget.note_refusal() {
+                eprintln!(
+                    "virtio-gpu refused mapping of blob {resource_id} (refusal {count}): bytes={}: GPU memory limit reached; {}",
+                    mapping.length,
+                    self.budget.report(Some(resource.producer))
+                );
+            }
             let _ = Self::release_blob_mapping(graphics, memory, resource_id);
             return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
         }
@@ -3607,14 +3654,33 @@ impl GpuDevice {
         let Some(graphics) = self.graphics.as_mut() else {
             return Ok(());
         };
-        // Renderer context cancellation precedes unmapping guest-visible host
-        // storage. Reset/shutdown never acknowledge the cancelled responses.
-        graphics.renderer.reset();
-        for resource in graphics.resources.values_mut() {
-            if let Some(mapping) = resource.mapping.take() {
-                memory.unmap_external(mapping.guest_address, mapping.length)?;
+        // Revoke every guest alias, then release renderer mappings while the
+        // native resources still own them. Native reset destroys contexts and
+        // resources without unmapping, so it must come last. Reset/shutdown
+        // never acknowledge the cancelled responses.
+        let renderer = &graphics.renderer;
+        let release = reset::release_for_reset(
+            &mut graphics.resources,
+            |mapping| memory.unmap_external(mapping.guest_address, mapping.length),
+            |resource_id| renderer.unmap_resource(resource_id),
+        );
+        if !release.native_reset_is_safe() {
+            // Fail closed: keep every record, charge and native resource so the
+            // guest-reachable backing stays valid and teardown can retry.
+            bail!(
+                "virtio-gpu reset could not revoke guest mappings ({release}); renderer reset withheld"
+            );
+        }
+        for resource_id in &release.renderer_retained {
+            if let Some(resource) = graphics.resources.remove(resource_id) {
+                eprintln!(
+                    "virtio-gpu reset leaves renderer mapping of resource {resource_id} live; keeping {} host bytes charged",
+                    resource.allocation.bytes()
+                );
+                graphics.leaked_mappings.push(resource.allocation);
             }
         }
+        graphics.renderer.reset();
         graphics.resources.clear();
         graphics.classic_resources.clear();
         graphics.contexts.clear();
@@ -3624,6 +3690,16 @@ impl GpuDevice {
         );
         graphics.lost_contexts.clear();
         graphics.gfxstream_contexts.clear();
+        let leaked_bytes: u64 = graphics
+            .leaked_mappings
+            .iter()
+            .map(budget::Reservation::bytes)
+            .sum();
+        eprintln!(
+            "virtio-gpu renderer reset: {release}, leaked_mappings={} ({leaked_bytes} bytes); {}",
+            graphics.leaked_mappings.len(),
+            self.budget.report(None)
+        );
         Ok(())
     }
 
