@@ -201,7 +201,8 @@ pub(crate) mod tests {
         let _guard = LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = rustix::process::umask(rustix::fs::Mode::from_raw_mode(mask as _));
+        let previous =
+            rustix::process::umask(rustix::fs::Mode::from_raw_mode(mask.try_into().unwrap()));
         let result = f();
         rustix::process::umask(previous);
         result

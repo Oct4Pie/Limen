@@ -384,7 +384,8 @@ fn sparse_copy(
 fn seed_header(size: u64) -> [u8; 512] {
     let mut header = [0_u8; 512];
     header[..17].copy_from_slice(b"runtime-root.ext4");
-    header[100..108].copy_from_slice(b"0000644\0");
+    // Mode 0600, as tools/runtime_seed.py writes it since policy v2.
+    header[100..108].copy_from_slice(b"0000600\0");
     for range in [108..116, 116..124] {
         header[range].copy_from_slice(b"0000000\0");
     }
@@ -550,7 +551,7 @@ mod tests {
     fn canonical_header_matches_python_for_small_and_32_gib_seeds() {
         for size in [1024_u64.pow(2), 32 * 1024_u64.pow(3)] {
             let output=Command::new("python3").args(["-c",
-                "import sys,tarfile; h=tarfile.TarInfo('runtime-root.ext4'); h.mode=0o644; h.size=int(sys.argv[1]); sys.stdout.buffer.write(h.tobuf(tarfile.GNU_FORMAT))"])
+                "import sys,tarfile; h=tarfile.TarInfo('runtime-root.ext4'); h.mode=0o600; h.size=int(sys.argv[1]); sys.stdout.buffer.write(h.tobuf(tarfile.GNU_FORMAT))"])
                 .arg(size.to_string()).env_remove("DISPLAY").output().unwrap();
             assert!(output.status.success());
             assert_eq!(output.stdout, seed_header(size));
