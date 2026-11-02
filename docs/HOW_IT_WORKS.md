@@ -83,7 +83,7 @@ A **route** is one combination of these, written like
 route, so different games can use different routes at the same time. A game
 that uses several Direct3D versions must use routes that work together, so
 Limen may ask before changing one (see
-[Settings for one app](USER_GUIDE.md#settings-for-one-app)). History records
+[App settings](USER_GUIDE.md#app-settings)). History records
 what each program actually used.
 
 A shorter route isn't automatically faster or more compatible. Which route is
@@ -111,11 +111,13 @@ earlier stay as they are.
 | DXVK / Venus / KosmicKrisp | Direct3D 8–11 | Experimental | The default for older Direct3D, and the most-tested path |
 | DXVK / Venus / MoltenVK | Direct3D 11 | Experimental | The same translator on MoltenVK, which can't run Direct3D 8, 9 or 10 |
 | VKD3D-Proton / Venus / KosmicKrisp | Direct3D 12 | Experimental | The default for Direct3D 12; reports feature level 11_1 |
+| VKD3D-Proton / Venus / MoltenVK | Direct3D 12 | Experimental | The same Direct3D 12 translator on MoltenVK |
 | Wine vkd3d / Venus / KosmicKrisp or MoltenVK | Direct3D 12 | Experimental | Wine's own, simpler Direct3D 12 translator |
 | WineD3D / Zink / KosmicKrisp | OpenGL, Direct3D 8–10 | Experimental | The default for OpenGL games |
 | Neptune / DXMT | Direct3D 11 | Experimental · Not recommended | Some scenes may draw incorrectly. Needs the default desktop graphics |
 | WineD3D / Zink | Direct3D 11 | Experimental · Not recommended | Slow in recent tests |
-| Venus / KosmicKrisp, Venus / MoltenVK | Vulkan | Experimental | For Vulkan games; KosmicKrisp is the default |
+| Venus / KosmicKrisp, Venus / MoltenVK | Vulkan | Experimental | For Vulkan games; KosmicKrisp is the default, and Settings marks MoltenVK as the fallback |
+| WineD3D / VirGL / Apple OpenGL | OpenGL, Direct3D 8–11 | Experimental | Needs **OpenGL 4.1 · Apple OpenGL** desktop graphics |
 | WineD3D / VirGL / ANGLE | OpenGL, Direct3D 8, 9 and 11 | Troubleshooting | Older OpenGL games; needs **OpenGL 2.1 (Most compatible)** desktop graphics. Choose DXVK for newer Direct3D games |
 
 What the status words mean:

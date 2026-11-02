@@ -13,8 +13,8 @@ This page takes you from download to your first game in about five steps.
   a small game. You can make it bigger in Settings before installing larger
   games. It only uses the Mac space that's actually filled, but updates need
   extra room, so keep plenty free.
-- Enough memory for macOS and your games. Limen always leaves at least 4 GB,
-  or a quarter of your Mac's memory, for macOS.
+- Enough memory for macOS and your games. Limen always leaves some for macOS;
+  see **Memory** in [Settings explained](USER_GUIDE.md#general).
 
 Limen is a pre-release and has mostly been tested on recent high-end Macs.
 Reports from other models are especially welcome.
@@ -35,12 +35,13 @@ protections to run a copy from somewhere else.
 The first time Limen opens, it asks **Help improve Limen?**: whether to share
 anonymous reports of how games run. Choose **Share** or **Don't Share**. You
 can change your answer later in Settings (see
-[Session records and privacy](USER_GUIDE.md#session-records-and-privacy-in-the-next-pre-release)).
+[Sharing anonymous summaries](USER_GUIDE.md#sharing-anonymous-summaries)).
 
 Next, Limen downloads and checks the software it needs to run your games.
 This can be several gigabytes. Progress shows how much has arrived. If your
-connection drops, Limen keeps what it already has: choose **Resume** or
-**Try Again**. **Details…** has more information if you need help.
+connection drops, Limen keeps what it already has: choose **Try Again** (or
+**Resume**, if you paused setup). **Details…** shows what went wrong if you
+need help.
 
 When the window says **Limen is ready**, choose **Start**. The Linux desktop
 opens inside the Limen window.
@@ -61,7 +62,8 @@ been tried.
 
 While you play, Limen keeps the mouse and keyboard. Press
 **Command–Escape** to give them back to your Mac. Click inside the Limen
-window to return to the game.
+window to return to the game. [Keyboard and mouse](USER_GUIDE.md#keyboard-and-mouse)
+lists every shortcut.
 
 ## 5. Finish safely
 
@@ -72,7 +74,8 @@ window to return to the game.
    turn off your Mac.
 
 Quitting this way keeps your game disk healthy. If Limen is stopped suddenly,
-it asks you to check the disk before you can play again.
+it asks you to check the disk before you can play again; see
+[Shutting down safely](USER_GUIDE.md#shutting-down-safely).
 
 ## What next
 

@@ -12,21 +12,16 @@ separate virtual machine app.
 
 ## Requirements
 
-- A Mac with Apple silicon (M1 or later) and macOS 26 or later.
-- An internet connection for setup, Steam and game downloads.
-- Free storage for games and updates. Limen's game disk starts at about
-  34 GB and can grow in Settings.
-- Enough memory for macOS and your games.
+Limen needs a Mac with Apple silicon running macOS 26 or later, an internet
+connection, and room for your games. [What you need](docs/GETTING_STARTED.md#what-you-need)
+has the details.
 
 ## Get started
 
 Public downloads aren't available yet. When an official pre-release is out,
-open its disk image, drag **Limen** to **Applications** and open it. Setup
-downloads what Limen needs; then choose **Start**, open **Steam** from the
-dock, sign in and play. [Getting started](docs/GETTING_STARTED.md) walks
-through each step.
-
-To compile Limen yourself, see [Building](docs/BUILDING.md).
+[Getting started](docs/GETTING_STARTED.md) takes you from download to your
+first game. To compile Limen yourself, see
+[Building from source](docs/BUILDING.md).
 
 ## Documentation
 
@@ -40,7 +35,7 @@ To compile Limen yourself, see [Building](docs/BUILDING.md).
   how to report a new one.
 - [How it works](docs/HOW_IT_WORKS.md): the Linux system, Proton and the
   graphics routes, for the curious.
-- [Building](docs/BUILDING.md), [Contributing](CONTRIBUTING.md),
+- [Building from source](docs/BUILDING.md), [Contributing](CONTRIBUTING.md),
   [Security](SECURITY.md) and the [Changelog](CHANGELOG.md).
 
 ## Licence and credits

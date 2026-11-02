@@ -1,4 +1,4 @@
-# Building Limen from source
+# Building from source
 
 Building Limen is a developer task. To play games, use a release instead; see
 [Getting started](GETTING_STARTED.md).
@@ -56,7 +56,9 @@ points are:
 - `scripts/build-dmg`: the installation disk image.
 
 Read each recipe's input checks; some need separately prepared dependencies.
-Builders refuse to overwrite an existing output.
+The app, disk-image and export builders refuse to overwrite an existing
+output; some component builders, such as the MoltenVK and Proton ones, update
+their `build/runtime/` output in place.
 
 ## Metal Shader Converter SDK
 
@@ -153,9 +155,29 @@ scripts/build-docs-site serve
 ```
 
 The site is written to `build/docs-site/`, and `serve` shows it in a
-browser on this Mac. `scripts/build-docs-site check` checks the sidebar,
-links and privacy rules without Node.js. The sidebar is
-`docs/site/SUMMARY.md`: add new pages there.
+browser. `scripts/build-docs-site check` checks the sidebar, links and
+privacy rules without Node.js. The full build also checks the rendered links
+and runs the privacy scan over the built site.
+
+Each page is written once, in Markdown, and the builder (`tools/docs_site.py`)
+adapts it:
+
+- The sidebar is `docs/site/SUMMARY.md`: add new pages there, labelled with
+  the page's title.
+- `README.md` becomes the home page. Its first paragraph is the hero text and
+  the site description, and its Documentation list becomes the cards.
+- Each page's first paragraph becomes its search and link-preview
+  description.
+- A quote that starts with a bold label, such as `> **Note.**`,
+  `> **Tip.**`, `> **Warning.**` or `> **Pre-release.**`, becomes a callout.
+  The README's pre-release callout also becomes a banner on every other page.
+- Key combinations such as Command–Q are shown as keys.
+
+`LIMEN_DOCS_BASE` sets the path the site is served from (for example
+`/limen/`), `LIMEN_DOCS_SITE` its origin, which also adds a sitemap, and
+`LIMEN_DOCS_EDIT_BASE` the public repository's edit URL prefix (such as
+`https://github.com/OWNER/REPO/edit/main/`), which adds an "Edit this page"
+link to each page's source.
 
 ## Distribution builds
 

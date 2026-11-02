@@ -1,4 +1,4 @@
-# Release procedure
+# Releasing
 
 This procedure applies to the public source export. It prepares GitHub release
 drafts; publication is a separate maintainer action.

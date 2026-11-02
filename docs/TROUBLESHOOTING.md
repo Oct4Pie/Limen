@@ -30,9 +30,10 @@ setting* are explained in [Using Limen](USER_GUIDE.md).
 
 ### Setup or a download stops
 
-Check your internet connection and free storage, then choose **Resume** or
-**Try Again**. Limen keeps the part you've already downloaded and continues
-from there; if it can't, it starts a new download by itself. You don't need
+Check your internet connection and free storage, then choose **Try Again**
+(or **Resume**, if you paused setup). Limen keeps the part you've already
+downloaded and continues from there; if it can't, it starts a new download by
+itself. You don't need
 to remove your games or start over. Keep Limen open while it checks the
 download, and open **Details…** if the same problem returns.
 
@@ -55,9 +56,9 @@ may not have any updates available yet.
 
 ### An update takes a long time
 
-Updating refreshes your game disk in place and keeps your files and games.
-On a large disk this can take several minutes. Don't quit Limen during an
-update.
+On a large game disk an update can take several minutes. Don't quit Limen
+during an update; your files and games stay in place. See
+[Updating Limen](USER_GUIDE.md#updating-limen).
 
 ### A Linux Games download is interrupted
 
@@ -84,7 +85,7 @@ game, and check before changing the next.
 
 | What you see | Try |
 | --- | --- |
-| An effect, light or object appears a moment late in a new area | This is normal with **Cold-scene effects** set to **Skip until ready** (the default). Choose **Wait briefly then skip**, or **Off** to wait for every effect |
+| An effect, light or object appears a moment late in a new area | This is normal with **Cold-scene effects** set to **Skip until ready** (the default). Choose **Wait briefly, then skip**, or **Off** to wait for every effect |
 | Explosions or other short effects never show | Turn on **Protect one-off effects** (Advanced), or set **Cold-scene effects** to **Off** |
 | Objects blink out while you look around | Turn off **Skip visibility-tested effects** (Advanced) |
 | The game freezes for a moment in every new area | Keep **Cold-scene effects** on **Skip until ready** and **Faster shader preparation** on |
@@ -132,8 +133,7 @@ high count doesn't mean every item caused a pause. Missing counts stay
   times slower. Remove them, and use
   [diagnostics mode](USER_GUIDE.md#diagnostics-mode-for-one-game) when you need
   logs.
-- Check that Settings → Advanced → **Detailed app logs** is set to
-  **Minimal (Recommended)**.
+- Check that Settings → Advanced → **Detailed app logs** is off.
 - Lower the game's resolution and graphics quality, close other demanding Mac
   apps, and make sure your Mac has free storage.
 
@@ -181,8 +181,9 @@ VKD3D_FEATURE_LEVEL=12_1 VKD3D_SHADER_MODEL=6_6 %command%
 ```
 
 Settings → Advanced also has **Direct3D 12 feature level** and
-**Direct3D 12 shader model 6.6**, but those apply to **every** game. Prefer
-launch options, which also win over Settings. A shader that really uses
+**Direct3D 12 shader model 6.6**, but those apply to **every** game; the
+game's **App Settings** has the same choices under **Advanced** for that
+game only. Launch options win over Settings. A shader that really uses
 64-bit atomic operations still fails, because Metal doesn't support them.
 Feature level 12_2 (ray tracing, mesh shaders) isn't offered.
 
@@ -191,7 +192,7 @@ Feature level 12_2 (ray tracing, mesh shaders) isn't offered.
 Some games check who made the graphics card. Settings → Advanced →
 **Report a different GPU** can show them a common PC card (AMD Radeon RX 6800,
 NVIDIA GeForce RTX 3070 or Intel Arc A770). This applies to every game, so set
-it back to **This Mac** when you're done. The game's own settings sheet also
+it back to **This Mac** when you're done. The game's **App Settings** also
 has this choice under **Advanced**, for that game only.
 
 If you set `DXVK_CONFIG` in a game's launch options yourself, its keys take
@@ -206,14 +207,9 @@ allows it.
 
 ### Games with anti-cheat
 
-Online games protected by anti-cheat (Easy Anti-Cheat, BattlEye and others)
-are not expected to work. A game's Linux or Steam Deck support doesn't cover
-the way Limen runs it. Don't use Limen for protected online play; you risk
-being flagged.
-
-For a few reviewed games, currently Team Fortress 2, Limen starts the Windows
-version in a mode that allows offline practice and private servers but can't
-join official secure (VAC) servers. Your own Launch Options are kept.
+Online games protected by anti-cheat are not expected to work, and some
+reviewed games start in an offline-practice mode. See
+[Games that are unlikely to work](COMPATIBILITY.md#games-that-are-unlikely-to-work).
 
 ### Windows installers and components
 
@@ -228,9 +224,10 @@ that fail, with their logs.
 
 ### Java games
 
-Java games are currently too slow to play. For Drag Racing 3D: Streets 2,
-Limen applies a startup fix automatically; your own Java launch options take
-priority.
+Java games are currently too slow to play
+([Games and compatibility](COMPATIBILITY.md#games-that-are-unlikely-to-work)).
+For Drag Racing 3D: Streets 2, Limen applies a startup fix automatically; your
+own Java launch options take priority.
 
 ### Full-screen games pause for about a second at a time
 
@@ -265,17 +262,16 @@ the dock, choose **Quit Steam**, then open it again.
 ### Steam keeps running after I close its window
 
 Closing the window leaves Steam running in the background. Save and close your
-game, then let Steam finish syncing. Right-click Steam in the dock and choose
-**Quit Steam**, or choose **Quit Steam** in the desktop's **Apps** menu. Limen
-asks Steam to close, then stops any stuck Steam processes after a short wait.
-Steam's own **Exit** menu can leave it open; use **Quit Steam** instead.
+game, let Steam finish syncing, then right-click Steam in the dock and choose
+**Quit Steam**. See [Playing games with Steam](USER_GUIDE.md#playing-games-with-steam).
 
 ### Steam lists Proton versions that don't work
 
-Valve's own Proton versions need software that Limen doesn't include. In the
+Valve's own Proton versions need software that Limen doesn't include. If an
+unsupported tool is used, Limen shows "Choose Another Proton Version". In the
 game's **Properties** → **Compatibility**, choose **Limen Proton 11** or an
-entry marked `(ARM64)`. If an unsupported tool is used, Limen shows
-"Choose Another Proton Version".
+entry marked `(ARM64)`; see
+[Playing games with Steam](USER_GUIDE.md#playing-games-with-steam).
 
 ### Steam's "Processing Vulkan shaders" is extremely slow or stuck at 0%
 
@@ -356,15 +352,14 @@ and its graphics setting.
 ### My game controller doesn't work
 
 Connect the controller to your Mac first, then bring Limen's window to the
-front. Check Steam → **Settings** → **Controller**. If it doesn't appear,
-disconnect it and connect it again. Up to four Xbox, DualSense or MFi
-controllers can connect. Vibration isn't supported yet.
+front. If it still doesn't appear, disconnect it and connect it again. See
+[What to expect](USER_GUIDE.md#what-to-expect) for which controllers work.
 
 ### Copy and paste doesn't work
 
-The clipboard is **Off** by default. Turn it on in Settings → General →
-**Clipboard**. Only plain text is shared. Paste with **Command–V** or
-Ctrl+Shift+V in the desktop, and copy again after changing the setting.
+The clipboard is **Off** by default. In Settings → General → **Clipboard**,
+choose a direction, then copy the text again. Only plain text is shared. See
+[Shared folders and clipboard](USER_GUIDE.md#shared-folders-and-clipboard).
 
 ## Storage
 
@@ -372,15 +367,14 @@ Ctrl+Shift+V in the desktop, and copy again after changing the setting.
 
 When your Mac gets down to about 5 GB free, Limen pauses before your Mac's
 storage fills up, without losing data. Free some space, then choose **Resume**
-(Limen also resumes by itself once about 6 GB is free). Limen warns you when
-less than about 20 GB is free.
+(Limen also resumes by itself once about 6 GB is free). See
+[Disk space](USER_GUIDE.md#disk-space).
 
 ### The game disk is full
 
 Make it bigger in Settings → General → **Disk size**; the new size applies the
-next time Limen starts. The disk file only takes the space that's actually
-used, and growing it needs just 1 GB free on your Mac. It can be as large as
-your Mac's drive, and it can't be made smaller later.
+next time Limen starts. It can be as large as your Mac's drive, and it can't
+be made smaller later. See [Disk space](USER_GUIDE.md#disk-space).
 
 ### Limen asks to check or recover the disk
 
@@ -407,10 +401,11 @@ saved one, choose another option before starting your game.
 
 Two options for Direct3D 11 are labelled **Not recommended**: DXMT may draw
 some scenes incorrectly, and WineD3D on Zink is slow. Limen never picks them
-by default; choose the default DXVK option unless you want to try one. With
-**OpenGL 2.1 (Most compatible)** desktop graphics, DXMT and WineD3D for
-Direct3D 10 aren't offered, and WineD3D supports only older graphics
-features.
+by default; choose the default DXVK option unless you want to try one. DXMT
+is offered only with the default **Vulkan · KosmicKrisp** desktop graphics.
+With **OpenGL 2.1 (Most compatible)**, the WineD3D / VirGL option can't run
+Direct3D 10 and supports only older graphics features. See
+[All routes](HOW_IT_WORKS.md#all-routes).
 
 ### Route selection and Library limitations
 
@@ -437,68 +432,51 @@ setting you chose and a diagnostics log.
 ### Limen asks before changing a graphics setting
 
 When your setting is known not to work for a game, Limen asks before the game
-starts, for example "*Game* May Not Run with DXMT". Choose **Use** the
-suggested setting, or **Keep** yours. **Remember for this app** saves that
-answer for this game only. If you keep a setting that can't run the program,
-the launch stops; choose **Report a Problem…** for help. To undo a game's
-choices, open its **Settings…** in the Library and choose
-**Reset to Defaults**.
+starts; see [App settings](USER_GUIDE.md#app-settings) for
+the choices. To undo a game's choices, open its **Settings…** in the Library
+and choose **Reset to Defaults**. If a setting keeps failing,
+[report it](#reporting-a-problem).
 
 ## Reporting a problem
 
 ### 1. Look at the session in History
 
-Choose **View → History…** to see past sessions, or select a game in the
-Library and choose **…** → **History…**. A session that crashed, stopped
-responding or couldn't start offers **Try Again…**: choose
-**Play with Diagnostics** to collect extra information for one launch, or
-**Change Graphics…** when another option is available. Close the game first
-if it's still open. A game can be recorded as crashed even if it closed
-before showing a window.
+Choose **View → History…**, or select a game in the Library and choose
+**…** → **History…**. A session that didn't end normally offers
+**Try Again…** → **Play with Diagnostics**, which collects extra information
+for one launch. See [History](USER_GUIDE.md#history).
 
 ### 2. Collect logs
 
-Limen keeps game logs short during normal play, because detailed logs slow
-games down. To collect detailed logs, run just that game in diagnostics mode
-while you make the problem happen:
-
-- **Steam games:** right-click the game → **Properties** → **Compatibility**,
-  tick "Force the use of a specific Steam Play compatibility tool" and choose
-  **Limen Proton 11 (Diagnostics)**. Afterwards, switch back to
-  **Limen Proton 11**.
-- **`.exe` and `.msi` files:** right-click the program and choose
-  **Open With** → **Run with Diagnostics**.
-- **Steam game icons on the desktop** start the game through Steam, so they
-  use the tool chosen in the game's Compatibility properties.
-- If neither entry is there after an update, quit and reopen Steam once. As a
-  last resort, set Settings → Advanced → **Detailed app logs** to
-  **Detailed for Every App (Slower)**, and set it back afterwards.
-
-The logs are saved on your Mac in:
+Run just that game in [diagnostics mode](USER_GUIDE.md#diagnostics-mode-for-one-game)
+while you make the problem happen. Detailed logs slow games down, so switch
+back afterwards. The logs are saved on your Mac in:
 
 ```text
 ~/Library/Application Support/Limen/machines/default/game-logs/
 ```
 
-In Finder, choose **Go → Go to Folder…** and paste that path. The `proton`
-folder has game logs and `launcher` has Limen's launch records. Crash records
-are kept even with short logs. Limen's own logs are in
-`~/Library/Application Support/Limen/Logs/`; Settings → Advanced →
-**Saved logs** → **Show in Finder** opens them.
+In Finder, choose **Go → Go to Folder…** and paste that path.
+[Where Limen keeps its data](USER_GUIDE.md#where-limen-keeps-its-data) says
+what each folder holds, including Limen's own logs.
 
-**Check logs before you share them.** They can contain your Mac user name,
-folder names and Steam account or player names. Remove anything you don't
-want to share.
+> **Warning.** Check logs before you share them. They can contain your Mac
+> user name, folder names and Steam account or player names. Remove anything
+> you don't want to share.
 
 ### 3. Make a report
 
 Choose **Help → Report a Problem…**, or select a game in the Library and
 choose **…** → **Report a Problem…**. Add a description and, if useful, an
-image with **Include a Screenshot** (Limen doesn't take one for you). Limen
-removes common personal details from the text and shows you the report.
-Check the whole report and image, then choose **Save Report…**. **Details…**
-shows exactly what's saved. Nothing is sent: the report stays on your Mac
-until you share it yourself.
+image with **Include a Screenshot** (Limen doesn't take one for you), then
+choose **Preview Report**. Limen removes common personal details from the
+text and shows **Review Your Report**. Recent logs may include activity from
+other games, and a screenshot's contents aren't scrubbed, so check the whole
+report and image. **Details…** shows exactly what's saved; then choose
+**Save Report…**.
+
+Saving works without sharing permission or an internet connection. There is
+no **Send** button: the report stays on your Mac until you share it yourself.
 
 ### 4. Send it
 

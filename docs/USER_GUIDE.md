@@ -21,8 +21,9 @@ A few words used throughout:
 - [The Linux desktop](#the-linux-desktop)
 - [Playing games with Steam](#playing-games-with-steam)
 - [Library](#library)
-- [Settings for one app](#settings-for-one-app)
+- [App settings](#app-settings)
 - [Running a Windows program without Steam](#running-a-windows-program-without-steam)
+- [History, reports and privacy](#history-reports-and-privacy)
 - [Shared folders and clipboard](#shared-folders-and-clipboard)
 - [Display, full screen and Retina](#display-full-screen-and-retina)
 - [Keyboard and mouse](#keyboard-and-mouse)
@@ -39,11 +40,11 @@ The toolbar at the top of the Limen window has:
 
 | Button | What it does |
 | --- | --- |
-| **Start** | Starts the desktop when it isn't running |
-| **Library** | Opens your list of games and apps |
 | **Desktop** | Shows the Linux desktop |
 | **Windows** | Switches to another open window |
-| **Close Window** | Closes the front window. If it doesn't close, Limen offers **Force Quit** for that window |
+| **Close Window** | Closes the front window. If it doesn't close, Limen offers **Force Quit**, which also closes that app's other windows |
+| **Library** | Opens your list of games and apps |
+| **Start** | Starts the desktop when it isn't running |
 | **Mouse Capture** | Keeps the mouse and keyboard inside Limen. Press **Command–Escape** to get them back |
 | **Controls** | Opens **Sound & Brightness** for Limen's volume and brightness (not your Mac's) |
 | **Full Screen** | Fills the screen |
@@ -88,11 +89,15 @@ Steam's own window can feel a little slow, because it's drawn without the
 graphics card. Games are not affected.
 
 When you're done, save and close the game and let Steam finish syncing. Then
-right-click Steam in the dock and choose **Quit Steam**. Closing Steam's
-window leaves it running in the background. If Steam gets stuck while
-closing, Limen stops it after a short wait. When a game quits, Limen also
-closes known publisher launchers that the game started, after a short wait.
-Steam stays open.
+right-click Steam in the dock and choose **Quit Steam** (it's also in the menu
+you get by right-clicking the desktop). Closing Steam's window leaves it
+running in the background. If Steam gets stuck while closing, Limen stops it
+after a short wait. Steam's own **Exit** menu can leave it open; use
+**Quit Steam** instead. When a game quits, Limen also closes known publisher
+launchers that the game started, after a short wait. Steam stays open.
+
+If you change a game's compatibility tool and Steam picks one Limen can't use,
+Limen shows "Choose Another Proton Version".
 
 ### What to expect
 
@@ -108,12 +113,14 @@ Steam stays open.
   **Launch Options** box, for example `VKD3D_FEATURE_LEVEL=12_1 %command%`
   (see [Troubleshooting](TROUBLESHOOTING.md#gpu-not-supported-or-direct3d-12-feature-level-12_1-required)).
   Options that would switch a game's graphics setting are ignored; use the
-  game's [settings in Limen](#settings-for-one-app) instead.
-- **Anti-cheat games are not expected to work.** Don't use Limen for online
-  games protected by anti-cheat; you risk being flagged.
+  game's [App settings](#app-settings) in Limen.
+- **Anti-cheat games are not expected to work.** See
+  [Games that are unlikely to work](COMPATIBILITY.md#games-that-are-unlikely-to-work).
 - **Controllers.** Connect an Xbox, DualSense or MFi controller to your Mac
-  with Bluetooth or USB. Limen passes up to four controllers to Steam and
-  games while its window is active. Vibration isn't supported yet.
+  with Bluetooth or USB, then bring Limen's window to the front. Limen passes
+  up to four controllers to Steam and games while its window is active; check
+  Steam → **Settings** → **Controller**. If one doesn't appear, disconnect it
+  and connect it again. Vibration isn't supported yet.
 - **Linux versions of games (optional).** Settings → General → **Linux Games**
   → **Download** adds support for running a game's Linux version instead. In
   that game's settings, **Version** then offers **Linux**. **Windows
@@ -121,30 +128,40 @@ Steam stays open.
 
 ### Wait for graphics preparation before a game starts
 
-You can ask Limen to finish preparing a game's known graphics before the game
-starts. In Steam, add this to the game's **Launch Options**:
+With **Faster shader preparation** on (the default), Limen already prepares
+graphics recorded from your own earlier sessions of a game before it starts.
+To also use Steam's downloaded graphics, add this to the game's
+**Launch Options** in Steam:
 
 ```text
 LIMEN_SHADER_PRECOMPILE=available %command%
 ```
 
 `available` uses both your own recordings and Steam's downloads. `recorded`
-uses only your own recordings. If neither exists, the game starts as usual.
-New areas can still pause during play. Remove the option to go back to
-normal.
+uses only your own recordings, and `off` prepares nothing before the game
+starts. If there's nothing to prepare, the game starts as usual. New areas can
+still pause during play. Remove the option to go back to normal.
 
 ### Diagnostics mode for one game
 
 Limen keeps game logs short by default, because detailed logs can slow a game
-down. To collect detailed logs for one Steam game:
+down. To collect detailed logs, run just that game in diagnostics mode while
+you make the problem happen:
 
-1. In Steam, open the game's **Properties** → **Compatibility**.
-2. Choose **Limen Proton 11 (Diagnostics)** instead of **Limen Proton 11**.
-3. Play until the problem happens, then switch back.
+- **Steam games:** right-click the game → **Properties** → **Compatibility**,
+  tick "Force the use of a specific Steam Play compatibility tool" and choose
+  **Limen Proton 11 (Diagnostics)** instead of **Limen Proton 11**. Play until
+  the problem happens, then switch back.
+- **`.exe` and `.msi` files:** right-click the program and choose
+  **Open With** → **Run with Diagnostics**. A double-click still runs it
+  normally.
+- **Steam game icons on the desktop** start the game through Steam, so they
+  use the tool chosen in the game's Compatibility properties.
 
 Only that game is affected, and it uses the same graphics settings as normal.
-If the Diagnostics entry is missing after an update, quit and reopen Steam
-once. The logs are saved on your Mac (see
+If neither Diagnostics entry is there after an update, quit and reopen Steam
+once. As a last resort, turn on Settings → Advanced → **Detailed app logs**
+for every app, and turn it off afterwards. The logs are saved on your Mac (see
 [Where Limen keeps its data](#where-limen-keeps-its-data)).
 [Reporting a problem](TROUBLESHOOTING.md#reporting-a-problem) says what to
 send.
@@ -172,10 +189,11 @@ open outside Steam also appear once Limen has seen them run.
 - **Missing**: the program is no longer where it was. Moving a program creates
   a new entry; updating it in place keeps its settings.
 
-## Settings for one app
+## App settings
 
-Select a game in the Library and choose **Settings…**. Changes apply the next
-time the game starts. If it's running, the sheet says so.
+Select a game in the Library and choose **Settings…** to open its
+**App Settings**. Changes apply the next time the game starts. If it's
+running, the window says so.
 
 - **Graphics** lists the kinds of graphics the game was seen using. Each menu
   starts on **Default**, which names what the game uses now, for example
@@ -194,12 +212,14 @@ Steam, and they survive Limen updates. The desktop, browser, Files and Steam
 itself don't use them.
 
 If a graphics setting is known not to work for a game, or failed for it
-before, Limen asks before the game starts: **Use** the suggested setting, or
-**Keep** yours. Tick **Remember for this app** to save the answer for this
-game; otherwise it applies to this launch only. Keeping a setting that can't
-work stops the launch, and Limen offers to help you report it. Some games use
-more than one version of Direct3D, so a setting such as DXMT can stop a game
-that also needs Direct3D 12.
+before, Limen asks before the game starts, for example
+"*Game* May Not Run with DXMT": choose **Use …** to switch to the suggested
+setting, or **Keep …** to keep yours. Tick **Remember for this app** to save the answer for this game;
+otherwise it applies to this launch only. If a setting can't run the program
+at all, Limen says "*Game* Needs Another Setting": choose **Open Settings…**
+to change it, or **Keep Settings** to cancel this launch. Some games use more
+than one version of Direct3D, so a setting such as DXMT can stop a game that
+also needs Direct3D 12.
 
 **History…** shows the graphics each program in a past session actually used.
 The Settings sheet shows what the next launch will use.
@@ -212,13 +232,13 @@ be drawn. **Cold-scene effects** decides what happens meanwhile:
 | Choice | What happens |
 | --- | --- |
 | **Skip until ready** (default) | The game keeps going; a new effect may appear a moment late |
-| **Wait briefly then skip** | Waits up to the **Wait limit** (10 ms at first) before skipping the effect |
+| **Wait briefly, then skip** | Waits up to the **Wait limit** (10 ms at first) before skipping the effect |
 | **Off** | Waits for every effect, so you may see short freezes instead |
 
 **Protect one-off effects** (Advanced) waits for effects that appear only
 briefly, such as explosions; it can keep some stutter. **Skip visibility-tested
-effects** (Advanced, off by default) can reduce more pauses, but objects may
-briefly disappear. Restart the game after changing these. History shows which
+effects** (Advanced, off by default except for Warframe) can reduce more
+pauses, but objects may briefly disappear. Restart the game after changing these. History shows which
 choice a session used. Only games use these settings; the desktop, browser,
 Files and Steam's own window always draw everything. For symptoms and what to
 change, see [Fixing a game with its own settings](TROUBLESHOOTING.md#fixing-a-game-with-its-own-settings).
@@ -235,58 +255,58 @@ Only run programs from sources you trust.
   game's folder uses that game's setup.
 - Limen detects which kind of graphics the program uses and applies your
   settings for it.
-- If the program fails, a window titled "*program* Quit Unexpectedly" stays
-  open with the end of its log.
+- If the program quits unexpectedly, Limen shows "*program* quit
+  unexpectedly." with **Play Again**, **Show Details** and **OK**.
 
-To collect detailed logs for one program, right-click it and choose
-**Open With** → **Run with Diagnostics**. A double-click still runs it
-normally.
+To collect detailed logs for one program, use
+[diagnostics mode](#diagnostics-mode-for-one-game).
 
-## Session records and privacy in the next pre-release
+## History, reports and privacy
 
-Automatic summaries require an explicit Yes or No choice before the first VM
-start; neither answer is selected for you. If you choose Share, each game
-session's summary is sent after the game ends. Summaries carry no account, file
-names, logs or anything that identifies you or your Mac, and the service keeps
-no addresses. To limit misuse, it turns your internet address into an anonymous
-code that changes every day. Totals for each game, such as which settings work
-and how often it crashes, are public once at least five sessions from at least
-three senders used the same settings. Individual summaries are deleted after 30
-days; daily totals after two years. Builds without an upload destination never
-send anything. Report text and log tails are separate from automatic summaries
-and require review before export.
+### Sharing anonymous summaries
 
 The first time Limen starts, before it prepares anything, it asks "Help
 improve Limen?": "Share anonymous reports of how games run, so we know which
-ones need work. You can change this anytime in Settings. Choose **Share** or
+ones need work. You can change this anytime in Settings." Choose **Share** or
 **Don't Share**; pressing Return or Escape picks neither. Change the answer
-later in Settings › General › **Share anonymous summaries**. **What is
-shared** → **Show Details…** lists exactly what is and isn't sent.
+later in Settings → General → **Share anonymous summaries**.
+**What is shared** → **Show Details…** lists exactly what is and isn't sent.
+
+If you choose Share, each game session's summary is sent after the game
+ends. Summaries carry no account, file names, logs or anything that
+identifies you or your Mac, and the service keeps no addresses. To limit
+misuse, it turns your internet address into an anonymous code that changes
+every day. Totals for each game, such as which settings work and how often it
+crashes, are public once at least five sessions from at least three senders
+used the same settings. Individual summaries are deleted after 30 days; daily
+totals after two years. Builds without an upload destination never send
+anything. Problem reports are separate from these summaries, and nothing in a
+report is sent automatically.
+
+### History
 
 Choose **View → History…** to see past sessions, even with the desktop
-closed. In **Library**, select an app and choose **…** → **History…** to see just
-its sessions. Each entry shows when it ran, how long it lasted,
-and what happened. Frame rate appears when available, with its measurement
-source. Desktop redraws never count as game frames.
-A game can be recorded as crashed even if it closed before showing a window.
+closed. In **Library**, select an app and choose **…** → **History…** to see
+just its sessions. Each entry shows when it ran, how long it lasted, what
+happened and the graphics each program actually used. Frame rate appears when
+available, with its measurement source. Desktop redraws never count as game
+frames. A game can be recorded as crashed even if it closed before showing a
+window.
 
-After a crash, a stall or a failed start, open the session to choose **Try Again
-with Diagnostics**. It collects extra information for one launch of that game;
-the request expires after five minutes. Close the game first if it's still
-running. **Try Another Graphics Setting** appears when another supported choice
-is available. You choose the setting before playing again.
+When a session didn't end normally, for example after a crash, a stall or a
+failed start, open it and choose **Try Again…**. **Play with Diagnostics**
+collects extra information for one launch of that game; the request expires
+after five minutes. **Change Graphics…** appears when another supported
+choice is available; you choose the setting before playing again. Close the
+game first if it's still running. **Try Again…** needs the game to be listed
+in Library.
+
+### Problem reports
 
 Choose **Help → Report a Problem…**, or **…** → **Report a Problem…** for the
-selected app in Library. Add a description if you like. **Include a Screenshot** lets
-you choose an image; Limen doesn't take a screenshot of your screen. Review
-the scrubbed text and any image, then choose **Save Report…**. **Details…**
-shows the exact saved contents. Recent logs may include activity from other
-games, so check the whole report for anything private. A screenshot's contents
-aren't scrubbed; choose one you're comfortable sharing.
-
-Saving works without sharing permission or an internet connection. There is
-currently no report destination, so there is no **Send** button and the report
-stays on your Mac. Saving or cancelling a report never sends it.
+selected app in Library, to make a report that stays on your Mac until you
+share it yourself. [Make a report](TROUBLESHOOTING.md#3-make-a-report) walks
+through it.
 
 ## Shared folders and clipboard
 
@@ -313,8 +333,8 @@ program.
 
 - **Resizing**: with **Window resizing** set to **Match Window Size** (the
   default), drag the edge of the Limen window and the desktop changes to match
-  when you let go. **Fixed Resolution** keeps the **Resolution** you chose and
-  scales the picture instead.
+  when you let go. With **Fixed Resolution**, the desktop keeps the
+  **Resolution** you chose and the window can't be resized.
 - **Full-screen games**: resizing the Mac window scales the picture while the
   game keeps its own display mode. When a game changes mode, your window keeps
   its size and black bars keep the picture's shape. The desktop follows the
@@ -378,8 +398,8 @@ Shut down Limen before you turn off, restart or log out of your Mac:
 If shutdown takes longer than about 30 seconds, Limen offers **Force Stop**.
 When you quit Limen, it waits up to 45 seconds and then stops by itself.
 Waiting is safer: a forced stop can interrupt files being saved, and Limen
-then asks you to **Check Disk** or **Recover** before you can play again (also
-in the Limen menu → **Disk Recovery…**).
+then asks you to check the disk before you can play again (see
+[Limen asks to check or recover the disk](TROUBLESHOOTING.md#limen-asks-to-check-or-recover-the-disk)).
 
 ## Updating Limen
 
@@ -429,9 +449,10 @@ Everything is in `~/Library/Application Support/Limen`. To open it, choose
 | `games/` | Settings for each game |
 | `runtime/` | Limen's installed supporting software |
 | `machines/default/` | Your game disk, the optional update backup, and the folders below |
-| `machines/default/game-logs/` | Game logs and crash records |
+| `machines/default/game-logs/` | Game logs and crash records: `proton` has game logs and `launcher` has Limen's launch records. Crash records are kept even with short logs |
 | `machines/default/dependency-downloads/` | Windows components downloaded for your games |
-| `Logs/` | Limen's own logs |
+| `app-updates/` | Downloaded Limen updates |
+| `Logs/` | Limen's own logs. Settings → Advanced → **Saved logs** → **Show in Finder** opens them |
 | `DeveloperAccess/` | Developer access files, if turned on |
 
 Downloads in progress are in `~/Library/Caches/Limen`.
@@ -475,16 +496,16 @@ Privacy. Hover over an unavailable control for a short explanation.
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **CPU cores** | Processor cores Limen can use. Two always stay with macOS. | Lower it if macOS feels slow while playing; raise it for demanding games. |
-| **Memory** | Memory Limen can use. At least 4 GB, or a quarter of your Mac's memory, always stays with macOS. | Raise it if games run out of memory; lower it if your Mac slows down. |
+| **Memory** | Memory Limen can use. 4 GB or a quarter of your Mac's memory, whichever is more, always stays with macOS. | Raise it if games run out of memory; lower it if your Mac slows down. |
 | **Internet access** | Network access for games, downloads and the browser. On by default. | Turn off to play offline. |
 | **Sound** | Plays the desktop's sound through your Mac. On by default. | Turn off to rule out sound problems. |
-| **Clipboard** | Shares copied text: **Off** (default), **Mac → Limen**, **Limen → Mac** or **Both Directions**. Applies right away. | Turn on to copy and paste between your Mac and the desktop. |
+| **Clipboard** | Shares copied text; see [Shared folders and clipboard](#shared-folders-and-clipboard). **Off** by default. | To copy and paste between your Mac and the desktop. |
 | **Disk size** | The largest size the game disk can grow to. Type a size in GB or TB, or use the arrows. | When games need more room. You can't make it smaller later. |
 | **Keep a backup before updates** | Keeps one copy of the game disk during an update. Off by default. | If you want an extra copy while updating. |
 | **Free up space** | **Delete Backup** removes the update backup; **Free Up Space…** removes older versions of the disk. | To get Mac space back after an update. |
 | **Cleanup** | **Retry Cleanup** runs storage cleanup again. | Only if cleanup reported a problem. |
 | **Linux Games** | **Download** adds support for games' Linux versions. | If you want to try a game's Linux version. |
-| **Update channel**, **Check at startup**, **Check for Updates…** | See [Updating Limen](#updating-limen). | |
+| **Update channel**, **Check at startup**, **Check now** | See [Updating Limen](#updating-limen). | |
 | **Share anonymous summaries** | Your answer to the question Limen asks at first start. **What is shared** → **Show Details…** lists exactly what is and isn't sent. | Whenever you change your mind. |
 
 ### Display
@@ -504,7 +525,7 @@ One menu for each kind of graphics a game can use: **Direct3D 8**,
 and **Vulkan**. Each lists the options that work with your current desktop.
 Changes apply to programs you open next; running programs keep their
 setting. Leave these alone unless a game has a problem. To change one game
-only, use its [own settings](#settings-for-one-app). The options are explained
+only, use its [App settings](#app-settings). The options are explained
 in [How it works](HOW_IT_WORKS.md#graphics-routes).
 
 **Desktop graphics** (under **Limen desktop**) chooses how the desktop itself
@@ -523,26 +544,27 @@ you if it does.
 ### Advanced
 
 **Compatibility** options apply to **every game**, not just one, and need a
-restart. To change something for one game, use its Steam **Launch Options**
-instead, for example `VKD3D_FEATURE_LEVEL=12_1 %command%`; launch options win
-over these settings.
+restart. To change one game only, use the same choices under **Advanced** in
+that game's [App settings](#app-settings), or its Steam
+**Launch Options**, for example `VKD3D_FEATURE_LEVEL=12_1 %command%`; launch
+options win over these settings.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **Frame buffering** | 3 (default) or 2 frames waiting to be shown. | 2 can make controls feel more responsive, with some risk of stutter. |
-| **Graphics debug logs** | Extra graphics logging. Off by default. | Only when asked for graphics logs; it slows things down. |
-| **Direct3D 12 compatibility** | Stricter memory handling so Direct3D 12 games can see feature level 12_0. | For a Direct3D 12 game that needs 12_0. Try this before claiming a level. |
 | **Report a different GPU** | Makes games see an AMD Radeon RX 6800, NVIDIA GeForce RTX 3070 or Intel Arc A770 instead of your Mac's graphics. | For games that refuse to start on an unknown or Apple graphics card. |
+| **Direct3D 12 compatibility** | Stricter memory handling so Direct3D 12 games can see feature level 12_0. | For a Direct3D 12 game that needs 12_0. Try this before claiming a level. |
 | **Direct3D 12 shader model 6.6** | Tells games shader model 6.6 is available, although some of it isn't. | For Direct3D 12 games that refuse to start without it. |
 | **Direct3D 12 feature level** | Claims 12.0 or 12.1 whatever the Mac supports. Effects it can't do may be missing or fail. | Last resort for a game that refuses to start. For one game, prefer launch options. |
+| **Graphics debug logs** | Extra graphics logging. Off by default. | Only when asked for graphics logs; it slows things down. |
 
 **Diagnostics** has logging and cache controls. **Saved logs** →
 **Show in Finder** opens Limen's logs.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
-| **Translation cache** | Keeps translated game code: **Off (Recommended)**, the default, or **On (256 MB, Cleared at Restart)**. Next start. | Leave it off unless you're comparing performance. |
-| **Detailed app logs** | **Minimal (Recommended)**, the default, keeps only crash records; **Detailed for Every App (Slower)** logs every program. | Prefer [diagnostics mode](#diagnostics-mode-for-one-game) for one game, and switch back afterwards: detailed logs slow games down. |
+| **Translation cache** | Keeps translated game code until Limen restarts, up to 256 MB. Off by default. Next start. | Leave it off unless you're comparing performance. |
+| **Detailed app logs** | Logs every program in detail. Off by default, when only crash records are kept. Applies the next time an app starts. | Prefer [diagnostics mode](#diagnostics-mode-for-one-game) for one game, and turn this off afterwards: detailed logs slow games down. |
 
 ### Developer tools
 

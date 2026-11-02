@@ -13,7 +13,7 @@ public results and explains what they mean.
 | Warframe | Sign-in screen shown; gameplay not checked | 0.1.0 pre-release |
 | Grand Theft Auto IV | Starts, then asks you to choose between local and cloud saves; gameplay not checked | 0.1.0 pre-release |
 
-Exact game versions weren't recorded for these checks, so a game update can
+Exact game versions weren't recorded for every check, so a game update can
 change the result. Games that aren't in this table have no public result yet.
 
 ## What a result means
@@ -27,8 +27,12 @@ change the result. Games that aren't in this table have no public result yet.
 ## Games that are unlikely to work
 
 - **Online games with kernel-level anti-cheat** (Easy Anti-Cheat, BattlEye and
-  others) are not expected to work. Don't use Limen for protected online
-  play; you risk being flagged.
+  others) are not expected to work. A game's Linux or Steam Deck support
+  doesn't cover the way Limen runs it. Don't use Limen for protected online
+  play; you risk being flagged. For a few reviewed games, currently Team
+  Fortress 2, Limen starts the Windows version in a mode that allows offline
+  practice and private servers but can't join official secure (VAC) servers.
+  Your own Launch Options are kept.
 - **Games that need graphics features your Mac lacks**, such as Direct3D 12
   feature level 12_2 (ray tracing, mesh shaders).
 - **Java games** are currently too slow to play.
