@@ -17,6 +17,10 @@ use anyhow::{Context, Result, bail};
 use limen_disk_lease::{
     DiskAccess, DiskRecoverySession, DiskReuseState, DiskSession, disk_reuse_state,
 };
+use limen_host_tools::{
+    debugfs::{self, InodeKind, quote},
+    env::parser_command,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -26,7 +30,6 @@ use std::{
     io::{Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::Command,
 };
 use tempfile::NamedTempFile;
 
@@ -536,19 +539,11 @@ struct Inspection {
     owners: BTreeMap<String, Owner>,
 }
 
-fn owner_of(stat: &str) -> Result<Owner> {
-    let field = |name: &str| -> Result<u32> {
-        Ok(stat
-            .split(name)
-            .nth(1)
-            .and_then(|rest| rest.split_whitespace().next())
-            .with_context(|| format!("missing runtime {name} field"))?
-            .parse()?)
-    };
-    Ok(Owner {
-        uid: field("User:")?,
-        gid: field("Group:")?,
-    })
+fn owner_of(stat: &debugfs::Stat) -> Owner {
+    Owner {
+        uid: stat.uid,
+        gid: stat.gid,
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -571,17 +566,6 @@ struct UpdateIntent {
     original_owners: BTreeMap<String, Owner>,
     #[serde(default)]
     replacement_owners: BTreeMap<String, Owner>,
-}
-
-fn quote(path: &Path) -> Result<String> {
-    let text = path.to_str().context("migration path isn't UTF-8")?;
-    if text
-        .chars()
-        .any(|c| c.is_control() || c == '"' || c == '\\')
-    {
-        bail!("unsupported character in migration path");
-    }
-    Ok(format!("\"{text}\""))
 }
 
 pub(crate) fn digest(path: &Path, control: &SetupControl) -> Result<String> {
@@ -618,8 +602,7 @@ fn hash_phase(path: &Path, control: &SetupControl, phase: &'static str) -> Resul
 
 fn check(tools: &MigrationTools, disk: &Path, control: &SetupControl) -> Result<()> {
     let output = control.run(
-        Command::new(&tools.e2fsck)
-            .env("LC_ALL", "C")
+        parser_command(&tools.e2fsck)
             .args(["-f", "-n", "-E", "no_optimize_extents"])
             .arg(disk),
         None,
@@ -664,39 +647,23 @@ fn inspect_batch(
         }
         batch.flush()?;
         let output = control.run(
-            Command::new(&tools.debugfs)
+            parser_command(&tools.debugfs)
                 .arg("-f")
                 .arg(batch.path())
-                .arg(disk)
-                .env("LC_ALL", "C"),
+                .arg(disk),
             None,
         )?;
         if !output.status.success() {
             bail!("runtime image inspection failed");
         }
-        let text = String::from_utf8(output.stdout)?;
-        let sections: Vec<_> = text.split("debugfs: ").skip(1).collect();
-        if sections.len() != chunk.len() {
-            bail!("incomplete debugfs inspection");
-        }
-        for (section, request) in sections.iter().zip(chunk) {
-            let (echo, body) = section
-                .split_once('\n')
-                .context("missing debugfs response")?;
-            if echo != request {
-                bail!("unexpected debugfs response");
-            }
-            results.push(body.to_owned());
-        }
-        // Missing paths are expected for optional roots/ancestors, all other
-        // failures are real (debugfs often exits zero on command errors).
-        for line in String::from_utf8_lossy(&output.stderr).lines() {
-            if !line.starts_with("debugfs ")
-                && !line.contains("File not found by ext2_lookup")
-                && !line.trim().is_empty()
-            {
-                bail!("runtime inspection: {line}");
-            }
+        // The guest wrote these names and inodes: parse them with the bounded
+        // parsers, which reject a reply that doesn't match its requests.
+        results.extend(debugfs::split_responses(
+            &String::from_utf8(output.stdout)?,
+            chunk,
+        )?);
+        if let Some(line) = debugfs::unexpected_stderr(&String::from_utf8_lossy(&output.stderr)) {
+            bail!("runtime inspection: {line}");
         }
     }
     Ok(results)
@@ -724,12 +691,12 @@ fn inspect_ancestors(
         .iter()
         .zip(inspect_batch(tools, disk, &requests, tree, control)?)
     {
-        if stat.contains("Inode:") {
-            if !stat.contains("Type: directory") {
+        if let Some(stat) = debugfs::parse_stat(&stat)? {
+            if stat.kind != InodeKind::Directory {
                 bail!("migration ancestor isn't a directory: {}", path.display());
             }
             let name = path.to_string_lossy().into_owned();
-            output.owners.insert(name.clone(), owner_of(&stat)?);
+            output.owners.insert(name.clone(), owner_of(&stat));
             output.entries.insert(name, Entry::Directory);
         }
     }
@@ -747,6 +714,7 @@ fn inspect(
     let mut output = inspect_ancestors(tools, disk, tree, control)?;
     let mut payload_bytes = 0_u64;
     let mut pending: Vec<String> = ROOTS.iter().map(|s| (*s).into()).collect();
+    let mut queued = pending.len();
     while !pending.is_empty() {
         control.advance(output.entries.len() as u64);
         let requests = pending
@@ -757,64 +725,46 @@ fn inspect(
         let mut directories = Vec::new();
         let mut files = Vec::new();
         for (name, stat) in pending.iter().zip(stats) {
-            if !stat.contains("Inode:") {
+            let Some(stat) = debugfs::parse_stat(&stat)? else {
                 if ROOTS.contains(&name.as_str()) {
                     continue;
                 }
                 bail!("missing runtime inode {name}");
-            }
+            };
             // Include host allocation rounding, inode/directory entries and
             // manifest overhead in the staging bound, even for empty files.
             payload_bytes = payload_bytes
-                .checked_add(16 * 1024)
+                .checked_add(ENTRY_OVERHEAD_BYTES)
                 .context("runtime metadata overflow")?;
             if payload_bytes > MAX_PAYLOAD_BYTES {
                 bail!("runtime staging exceeds its 8 GiB limit");
             }
-            let entry = if stat.contains("Type: directory") {
-                directories.push(name.clone());
-                Entry::Directory
-            } else if stat.contains("Type: symlink") || stat.contains("Type: symbolic link") {
-                let target = if let Some(target) = stat
-                    .lines()
-                    .find_map(|s| s.trim().strip_prefix("Fast link dest: "))
-                {
-                    PathBuf::from(target.trim_matches('"'))
-                } else {
-                    let request = format!(
-                        "dump {} {}",
-                        quote(Path::new(name))?,
-                        quote(&payload(tree, name))?
-                    );
-                    inspect_batch(tools, disk, &[request], tree, control)?;
-                    PathBuf::from(fs::read_to_string(payload(tree, name))?)
-                };
-                Entry::Symlink(target)
-            } else if stat.contains("Type: regular") {
-                let size: u64 = stat
-                    .split("Size:")
-                    .nth(1)
-                    .and_then(|s| s.split_whitespace().next())
-                    .context("missing runtime size")?
-                    .parse()?;
-                payload_bytes = payload_bytes
-                    .checked_add(size)
-                    .context("runtime size overflow")?;
-                if payload_bytes > MAX_PAYLOAD_BYTES {
-                    bail!("runtime files exceed the 8 GiB staging limit; no update can start");
+            let entry = match stat.kind {
+                InodeKind::Directory => {
+                    directories.push(name.clone());
+                    Entry::Directory
                 }
-                let mode = stat
-                    .split("Mode:")
-                    .nth(1)
-                    .and_then(|s| s.split_whitespace().next())
-                    .context("missing runtime mode")?;
-                files.push((name.clone(), u32::from_str_radix(mode, 8)?));
-                output.owners.insert(name.clone(), owner_of(&stat)?);
-                continue;
-            } else {
-                bail!("unsupported runtime inode {name}");
+                InodeKind::Symlink => Entry::Symlink(PathBuf::from(
+                    if let Some(target) = stat.fast_link.clone() {
+                        target
+                    } else {
+                        slow_link(tools, disk, tree, name, stat.size, control)?
+                    },
+                )),
+                InodeKind::Regular => {
+                    payload_bytes = payload_bytes
+                        .checked_add(stat.size)
+                        .context("runtime size overflow")?;
+                    if payload_bytes > MAX_PAYLOAD_BYTES {
+                        bail!("runtime files exceed the 8 GiB staging limit; no update can start");
+                    }
+                    files.push((name.clone(), stat.mode));
+                    output.owners.insert(name.clone(), owner_of(&stat));
+                    continue;
+                }
+                InodeKind::Other(kind) => bail!("unsupported runtime inode {name} ({kind})"),
             };
-            output.owners.insert(name.clone(), owner_of(&stat)?);
+            output.owners.insert(name.clone(), owner_of(&stat));
             output.entries.insert(name.clone(), entry);
         }
         let requests = files
@@ -846,25 +796,44 @@ fn inspect(
             .iter()
             .zip(inspect_batch(tools, disk, &requests, tree, control)?)
         {
-            for line in listing.lines().filter(|s| !s.is_empty()) {
-                let fields: Vec<_> = line.split('/').collect();
-                if fields.len() != 8 {
-                    bail!("unsupported runtime directory entry: {line}");
+            for entry in debugfs::parse_listing(&listing)? {
+                // Stop before stat-ing a listing that can only exceed the
+                // staging bound; depth and path length are bounded per path.
+                queued += 1;
+                if queued > MAX_ENTRIES {
+                    bail!("runtime tree has more than {MAX_ENTRIES} entries");
                 }
-                let name = fields[5];
-                if name == "." || name == ".." || fields[1] == "0" {
-                    continue;
-                }
-                if name.is_empty() {
-                    bail!("empty runtime filename");
-                }
-                let path = format!("{directory}/{name}");
-                quote(Path::new(&path))?;
-                pending.push(path);
+                pending.push(debugfs::child_path(directory, &entry.name)?);
             }
         }
     }
     Ok(output)
+}
+
+/// Read a symlink target stored in a data block, bounded before and after the
+/// dump: the inode's size is guest-written and the dump trusts it.
+fn slow_link(
+    tools: &MigrationTools,
+    disk: &Path,
+    tree: &Path,
+    name: &str,
+    size: u64,
+    control: &SetupControl,
+) -> Result<String> {
+    if size == 0 || size > debugfs::MAX_LINK_BYTES {
+        bail!("runtime symlink target length is unsupported at {name}");
+    }
+    let request = format!(
+        "dump {} {}",
+        quote(Path::new(name))?,
+        quote(&payload(tree, name))?
+    );
+    inspect_batch(tools, disk, &[request], tree, control)?;
+    let mut bytes = Vec::new();
+    fs::File::open(payload(tree, name))?
+        .take(debugfs::MAX_LINK_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    debugfs::link_target(&bytes).with_context(|| format!("runtime symlink {name}"))
 }
 
 fn owned(name: &str) -> bool {
@@ -994,12 +963,12 @@ fn apply(
             }
             // Verify every scaffolding ancestor inside the image, rather than
             // trusting host directories produced by rdump.
-            let stat = &directory_stats[name];
-            if stat.contains("Inode:") && !stat.contains("Type: directory") {
-                bail!("migration ancestor isn't a directory: {name}");
-            }
-            if !stat.contains("Inode:") {
-                writeln!(commands, "mkdir {guest}")?;
+            match debugfs::parse_stat(&directory_stats[name])? {
+                Some(stat) if stat.kind != InodeKind::Directory => {
+                    bail!("migration ancestor isn't a directory: {name}");
+                }
+                Some(_) => {}
+                None => writeln!(commands, "mkdir {guest}")?,
             }
             continue;
         }
@@ -1105,7 +1074,7 @@ fn write_batch(
     batch.write_all(text.as_bytes())?;
     batch.flush()?;
     let output = control.run(
-        Command::new(&tools.debugfs)
+        parser_command(&tools.debugfs)
             .args(["-w", "-f"])
             .arg(batch.path())
             .arg(disk),
@@ -1198,6 +1167,11 @@ fn journal_dir(disks: &DiskStore) -> PathBuf {
 // Fixed limits make the storage estimate a maximum rather than a guess based
 // on APFS clone sharing. Inspection rejects oversized runtime payloads.
 const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Staging charge for every inode, whatever its size.
+const ENTRY_OVERHEAD_BYTES: u64 = 16 * 1024;
+/// The most inodes one walk can stage within [`MAX_PAYLOAD_BYTES`].
+#[allow(clippy::cast_possible_truncation)] // 524 288 fits every usize Limen targets.
+const MAX_ENTRIES: usize = (MAX_PAYLOAD_BYTES / ENTRY_OVERHEAD_BYTES) as usize;
 
 enum UpdateLease {
     New(DiskSession),
@@ -1673,6 +1647,7 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     // A disk without the codec packages lacks these paths.
     const CODEC_FILES: &[&str] = &[
@@ -2011,7 +1986,11 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(
-            owner_of(&String::from_utf8_lossy(&output.stdout)).unwrap(),
+            owner_of(
+                &debugfs::parse_stat(&String::from_utf8_lossy(&output.stdout))
+                    .unwrap()
+                    .unwrap()
+            ),
             Owner { uid: 501, gid: 0 }
         );
         // A seed inspected before owners were recorded disables the pass.

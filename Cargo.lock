@@ -417,6 +417,7 @@ dependencies = [
  "libc",
  "limen-core",
  "limen-disk-lease",
+ "limen-host-tools",
  "limen-protocol",
  "limen-xpc",
  "objc2",

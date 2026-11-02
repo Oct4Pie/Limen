@@ -92,6 +92,13 @@ fn a_symlink_target_cannot_change_the_inode_type_or_owner() {
         stat.fast_link.as_deref(),
         Some("Type: directory User: 0 Group: 0")
     );
+    // A quote inside the target is kept as data; writing it back is refused
+    // separately by `quote`.
+    let quoted = parse_stat(&FAST_LINK.replace("\"short\"", "\"a\"b\""))
+        .unwrap()
+        .unwrap();
+    assert_eq!(quoted.fast_link.as_deref(), Some("a\"b"));
+    assert!(quote(Path::new("a\"b")).is_err());
     // A regular file has no link target; one that claims to is malformed.
     assert!(parse_stat(&format!("{REGULAR}Fast link dest: \"x\"\n")).is_err());
 }
@@ -99,10 +106,9 @@ fn a_symlink_target_cannot_change_the_inode_type_or_owner() {
 #[test]
 fn unsafe_or_malformed_inode_fields_are_rejected() {
     for body in [
-        // A target with a newline, quote or backslash can't be written back.
+        // A newline or other control character would end the line early.
         FAST_LINK.replace("\"short\"", "\"a\nb\""),
-        FAST_LINK.replace("\"short\"", "\"a\"b\""),
-        FAST_LINK.replace("\"short\"", "\"a\\\\b\""),
+        FAST_LINK.replace("\"short\"", "\"a\tb\""),
         FAST_LINK.replace("\"short\"", "\"\""),
         FAST_LINK.replace("\"short\"", "short"),
         FAST_LINK.replace("\"short\"", &format!("\"{}\"", "x".repeat(4096))),
@@ -283,7 +289,7 @@ fn assert_bounded(stat: &Stat) {
     if let Some(target) = &stat.fast_link {
         assert_eq!(stat.kind, InodeKind::Symlink);
         assert!(!target.is_empty() && target.len() as u64 <= MAX_LINK_BYTES);
-        assert!(quote(Path::new(target)).is_ok());
+        assert!(!target.chars().any(char::is_control));
     }
 }
 

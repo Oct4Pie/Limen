@@ -209,15 +209,20 @@ pub fn parse_stat(body: &str) -> Result<Option<Stat>> {
 
 /// Validate a symlink target read from the image.
 ///
+/// A target is only compared here; writing one back goes through [`quote`],
+/// which also refuses quotes and backslashes. Control characters are refused
+/// now, because a newline would end the `Fast link dest:` line early.
+///
 /// # Errors
-/// Rejects empty, over-long, non-UTF-8 targets and any character
-/// [`quote`] would refuse when the link is written back.
+/// Rejects empty, over-long or non-UTF-8 targets and control characters.
 pub fn link_target(bytes: &[u8]) -> Result<String> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_LINK_BYTES {
         bail!("runtime symlink target length is unsupported");
     }
     let text = std::str::from_utf8(bytes).context("runtime symlink target isn't UTF-8")?;
-    quote(Path::new(text)).context("unsupported runtime symlink target")?;
+    if text.chars().any(char::is_control) {
+        bail!("unsupported character in runtime symlink target");
+    }
     Ok(text.to_owned())
 }
 

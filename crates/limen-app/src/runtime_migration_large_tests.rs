@@ -1,6 +1,7 @@
 //! Real sparse geometry regressions; offline only, no VM or personal disk.
 use super::*;
 use std::os::unix::fs::FileExt;
+use std::process::Command;
 
 fn run(command: &mut Command) {
     let output = command.output().unwrap();

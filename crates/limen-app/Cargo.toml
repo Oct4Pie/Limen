@@ -19,6 +19,7 @@ anyhow.workspace = true
 rustix = { workspace = true, features = ["process"] }
 limen-core = { path = "../limen-core" }
 limen-disk-lease = { path = "../limen-disk-lease" }
+limen-host-tools = { path = "../limen-host-tools" }
 limen-xpc = { path = "../limen-xpc" }
 limen-protocol = { path = "../limen-protocol" }
 tempfile.workspace = true
