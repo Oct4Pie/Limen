@@ -1,5 +1,4 @@
-// Limen session-summary service. Replace database_id after
-// `wrangler d1 create limen-telemetry`.
+// Limen session-summary service.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "limen-telemetry",
@@ -7,10 +6,11 @@
   "compatibility_date": "2026-10-15",
   "workers_dev": true,
   "send_metrics": false,
+  "preview_urls": false,
   // No request logs, traces or Logpush: nothing about callers is kept.
   "observability": { "enabled": false },
   "d1_databases": [
-    { "binding": "DB", "database_name": "limen-telemetry", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "limen-telemetry", "database_id": "f6b72c40-ec24-4864-a63d-0409ece18fae", "migrations_dir": "migrations" }
   ],
   "r2_buckets": [
     { "binding": "RAW", "bucket_name": "limen-telemetry-raw" }
