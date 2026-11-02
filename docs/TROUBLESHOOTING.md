@@ -6,8 +6,9 @@ that wait. App exit or a lost connection still requests guest shutdown. The
 app stays active while the VM runs, while your Mac's sleep settings still
 apply.
 
-If Preparing graphics remains over a rendered menu, use **Hide**. This was observed
-in Detroit; hiding the overlay doesn't stop the game.
+The Preparing graphics card is now a developer diagnostic, hidden unless turned on
+([Developer tools](USER_GUIDE.md#settings-explained)). When shown and it remains
+over a rendered menu, use **Hide**; hiding it doesn't stop the game.
 
 When a game quits unexpectedly, try **Play Again** or use **Show Details →
 Copy** to keep the crash text. Normal quits don't show the sheet. If failures

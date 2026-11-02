@@ -755,6 +755,13 @@ To hide them again, use `defaults delete dev.limen.vm LimenDeveloperMode`
 and reopen Limen. This only reveals the controls; access stays off until
 you turn it on. Commands and file paths never appear in the window.
 
+The **Preparing graphics** card, which shows shader preparation over the
+game, is also off. Turn it on with
+`defaults write dev.limen.vm LimenGraphicsPreparationNotices -bool true`
+and off with `defaults delete dev.limen.vm LimenGraphicsPreparationNotices`.
+Debug builds show it by default. History still
+records preparation either way.
+
 | Developer setting | What it does | When to change it |
 | --- | --- | --- |
 | **SSH access** | Lets you `ssh` into Linux from this Mac only (127.0.0.1, port 38722), with a key Limen creates. Off by default. Next VM start. Needs Internet access on. | Developers and detailed bug hunting. **Connect with SSH → Copy Command** gives the exact command. |

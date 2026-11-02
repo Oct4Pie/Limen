@@ -97,6 +97,18 @@ const TELEMETRY_CHOICES: [&str; 3] = ["Not chosen", "Don’t Share", "Share"];
 fn developer_mode() -> bool {
     NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str("LimenDeveloperMode"))
 }
+
+/// The Preparing graphics card and subtitle are a diagnostic. Debug builds
+/// show them; other builds only when `LimenGraphicsPreparationNotices` is set.
+fn graphics_preparation_notices() -> bool {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str("LimenGraphicsPreparationNotices");
+    if defaults.objectForKey(&key).is_some() {
+        defaults.boolForKey(&key)
+    } else {
+        cfg!(debug_assertions)
+    }
+}
 const SETTINGS_PANES: [(&str, &str, &str); 5] = [
     ("limen.settings.general", "General", "slider.horizontal.3"),
     ("limen.settings.display", "Display", "display"),
@@ -2756,7 +2768,9 @@ impl AppDelegate {
                 if let Some(error) = controller.developer_access_error() {
                     return Ok(error.to_owned());
                 }
-                if let Some(notice) = controller.shader_activity_notice() {
+                if graphics_preparation_notices()
+                    && let Some(notice) = controller.shader_activity_notice()
+                {
                     return Ok(notice);
                 }
                 if matches!(
@@ -5848,7 +5862,7 @@ impl AppDelegate {
     }
 
     fn running_shader_notice(&self, owns_process: bool) -> Option<String> {
-        owns_process
+        (owns_process && graphics_preparation_notices())
             .then(|| {
                 self.ivars()
                     .controller
