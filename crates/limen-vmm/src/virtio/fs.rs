@@ -608,7 +608,7 @@ impl Attr {
             dev: stat.st_dev as u64,
             ino: stat.st_ino as u64,
             mode: u32::from(stat.st_mode),
-            nlink: stat.st_nlink as u64,
+            nlink: u64::from(stat.st_nlink),
             rdev: stat.st_rdev as u64,
             size: stat.st_size as u64,
             blocks: stat.st_blocks as u64,
@@ -3414,13 +3414,13 @@ mod tests {
 
     #[test]
     fn repointing_a_share_does_not_restore_an_old_handles_write_permission() {
-        let (directory, mut server, share, root) = server(false);
+        let (_directory, mut server, share, root) = server(false);
         let (_, handle) = create(&mut server, share, "open.dat");
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),
             Share::open(root.clone(), true).unwrap(),
         )]));
-        let other = directory.path().join("other");
+        let other = root.with_file_name("other");
         fs::create_dir(&other).unwrap();
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),

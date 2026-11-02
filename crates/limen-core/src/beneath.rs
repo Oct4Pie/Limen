@@ -11,8 +11,8 @@
 //!   tree starts at. Host symlinks above it (for example macOS `/var`) are the
 //!   host's business; the root itself must be a directory.
 //! - [`open_dir`]/[`open_dirs`] step into guest-controlled directories. Each
-//!   step is `openat(parent, name, O_DIRECTORY | O_NOFOLLOW)`, plus
-//!   `O_NOFOLLOW_ANY` on macOS, so a symlink anywhere fails with `ELOOP`.
+//!   step is `openat(parent, name, O_DIRECTORY | O_NOFOLLOW)`, with
+//!   `O_NOFOLLOW_ANY` instead on macOS, so a symlink anywhere fails with `ELOOP`.
 //!   Names must be single components: no `.`/`..`, separators or NUL.
 //! - [`read_file`] opens one regular file without following it, without
 //!   blocking on a FIFO, validates the descriptor and reads at most
@@ -36,14 +36,16 @@ use std::{
 use rustix::fs::{AtFlags, Mode, OFlags};
 
 /// Flags every guest-controlled open carries: never follow, never adopt a
-/// controlling terminal, close on exec. macOS also refuses a symlink in any
-/// component (`O_NOFOLLOW_ANY`), which backs up the component-wise walk.
+/// controlling terminal, close on exec. macOS refuses a symlink in any
+/// component (`O_NOFOLLOW_ANY`), which backs up the component-wise walk; it
+/// rejects `O_NOFOLLOW` combined with `O_NOFOLLOW_ANY` with `EINVAL`.
 #[must_use]
 pub fn no_follow() -> OFlags {
-    let flags = OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::CLOEXEC;
     #[cfg(target_vendor = "apple")]
-    let flags = flags | OFlags::NOFOLLOW_ANY;
-    flags
+    let follow = OFlags::NOFOLLOW_ANY;
+    #[cfg(not(target_vendor = "apple"))]
+    let follow = OFlags::NOFOLLOW;
+    follow | OFlags::NOCTTY | OFlags::CLOEXEC
 }
 
 /// True for one ordinary path component the guest may name.
