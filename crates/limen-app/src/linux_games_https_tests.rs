@@ -145,8 +145,9 @@ fn https_redirect_resume_restart_and_rejection() {
             .env_remove("DISPLAY");
         command
     };
-    // SIGTERM to the process group models app/process loss, without leaving
-    // curl running and writing the partial file behind the second launch.
+    // SIGTERM to the worker's group models app/process loss. curl runs in its
+    // own group (setup helpers are killed as a group), so stop it too rather
+    // than leave it writing the partial file behind the second launch.
     let mut child = worker().process_group(0).spawn().unwrap();
     wait_for(|| fs::metadata(partial(&linux)).is_ok_and(|m| m.len() >= 32768));
     assert!(
@@ -157,6 +158,17 @@ fn https_redirect_resume_restart_and_rejection() {
             .success()
     );
     child.wait().unwrap();
+    let part = partial(&linux).display().to_string();
+    let _ = Command::new("/usr/bin/pkill")
+        .args(["-TERM", "-f", &part])
+        .status();
+    wait_for(|| {
+        !Command::new("/usr/bin/pgrep")
+            .args(["-f", &part])
+            .status()
+            .unwrap()
+            .success()
+    });
     let received = fs::metadata(partial(&linux)).unwrap().len();
     assert!(received < requirement.download_bytes);
     assert!(!linux.installed().unwrap());

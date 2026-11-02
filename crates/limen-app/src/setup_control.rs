@@ -537,10 +537,12 @@ impl SetupControl {
         file_progress: Option<(&Path, u64)>,
         parallel_progress: Option<ParallelDownloadProgress<'_>>,
     ) -> Result<Output> {
+        use std::os::unix::process::CommandExt;
         self.check_cancelled()?;
         let mut stdout = tempfile::tempfile().context("could not allocate setup stdout")?;
         let mut stderr = tempfile::tempfile().context("could not allocate setup stderr")?;
-        command.stdin(Stdio::null());
+        // Its own group, so descendants (a shell's `yes`, say) stop with it.
+        command.stdin(Stdio::null()).process_group(0);
         if let Some(lease) = self
             .0
             .child_lease
@@ -597,6 +599,8 @@ impl SetupControl {
                 .context("setup child was released before completion")?
                 .try_wait()?
             {
+                // Descendants must not keep writing into the capture files.
+                owned.stop_group();
                 owned.0.take();
                 break status;
             }
@@ -644,10 +648,26 @@ fn filtered_capture(input: impl Read, ignore: fn(&str) -> bool) -> Result<Vec<u8
     }
 }
 
+fn kill_group(child: &Child) {
+    if let Ok(pid) = i32::try_from(child.id())
+        && let Some(pid) = rustix::process::Pid::from_raw(pid)
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
 struct SetupChild(Option<Child>);
+impl SetupChild {
+    fn stop_group(&self) {
+        if let Some(child) = &self.0 {
+            kill_group(child);
+        }
+    }
+}
 impl Drop for SetupChild {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
+            kill_group(&child);
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -657,11 +677,7 @@ impl Drop for SetupChild {
 struct StreamChild(Child);
 impl StreamChild {
     fn stop_group(&self) {
-        if let Ok(pid) = i32::try_from(self.0.id())
-            && let Some(pid) = rustix::process::Pid::from_raw(pid)
-        {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
+        kill_group(&self.0);
     }
 }
 impl Drop for StreamChild {
@@ -1012,6 +1028,37 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(error.to_string(), EXCESSIVE_OUTPUT);
+    }
+
+    #[test]
+    fn stopping_a_helper_also_stops_its_descendants() {
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("writer.pid");
+        let script = format!(
+            "yes diagnostic >&2 & echo $! > '{}'; wait",
+            pid_file.display()
+        );
+        let control = SetupControl::default();
+        let worker = control.clone();
+        let error = finishes_promptly(&control, move || {
+            worker.run(Command::new("/bin/sh").args(["-c", &script]), None)
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), EXCESSIVE_OUTPUT);
+        let pid: i32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let pid = rustix::process::Pid::from_raw(pid).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while rustix::process::test_kill_process(pid).is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "the helper's writer kept running"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
