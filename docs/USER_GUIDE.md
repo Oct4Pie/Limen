@@ -289,7 +289,7 @@ Choose **View → History…** to see past sessions, even with the desktop
 closed. In **Library**, select an app and choose **…** → **History…** to see
 just its sessions. Each entry shows when it ran, how long it lasted, what
 happened and the graphics each program actually used. Frame rate appears when
-available, with its measurement source. Desktop redraws never count as game
+available. Desktop redraws never count as game
 frames. A game can be recorded as crashed even if it closed before showing a
 window.
 
@@ -452,6 +452,9 @@ Everything is in `~/Library/Application Support/Limen`. To open it, choose
 | `machines/default/game-logs/` | Game logs and crash records: `proton` has game logs and `launcher` has Limen's launch records. Crash records are kept even with short logs |
 | `machines/default/dependency-downloads/` | Windows components downloaded for your games |
 | `app-updates/` | Downloaded Limen updates |
+| `Sessions/` | Past sessions shown in History |
+| `TelemetryPending/` | Anonymous summaries waiting to be sent; removed after 7 days or when you stop sharing |
+| `telemetry-consent.json` | Your sharing choice |
 | `Logs/` | Limen's own logs. Settings → Advanced → **Saved logs** → **Show in Finder** opens them |
 | `DeveloperAccess/` | Developer access files, if turned on |
 
