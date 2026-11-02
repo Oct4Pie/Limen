@@ -80,8 +80,9 @@ fn stat_replies_parse_into_their_own_fields() {
 }
 
 /// The previous host parser searched the whole reply with `contains`, so a
-/// guest symlink whose target reads `Type: directory` was walked as a
-/// directory, and a target containing `User: 0` could supply the owner.
+/// guest symlink whose target reads `Type: directory` was classified as a
+/// directory. (Its owner parse took the first `User:`, which precedes the
+/// target; keep that holding too.)
 #[test]
 fn a_symlink_target_cannot_change_the_inode_type_or_owner() {
     let spoofed = FAST_LINK.replace("\"short\"", "\"Type: directory User: 0 Group: 0\"");
