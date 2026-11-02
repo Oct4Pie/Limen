@@ -263,18 +263,19 @@ Stable (default), Beta or Alpha; early channels also accept later stable
 versions according to SemVer. Check at startup defaults Off. Feeds are immutable
 per-release `stable.json`, `beta.json` or `alpha.json` assets with detached
 Ed25519 signatures. The checker discovers published releases and verifies the
-selected feed. It records the highest verified version per selected channel in
-`app-updates/history.json` under Application Support and refuses any later
-signed offer below it, so a release list that hides newer releases cannot steer
-the app back to an older one. Hiding all newer releases is not detected. Never
-withdraw a published release without publishing a higher version: apps that saw
-it refuse lower offers. When the player chooses Download, the app fetches the
-DMG itself into the private (0700) `app-updates/` folder, checks the signed size
-and SHA-256, and only then reveals it in Finder; a mismatch deletes the file and
-shows an error. It never opens or installs the image. Feeds expire after 180
-days (`FEED_LIFETIME_DAYS` in `tools/github_release.py`): publish at least one
-new tag per channel within that time (the quarterly security refresh release
-does this), or apps behind the latest release cannot update from the app.
+selected feed. It records the highest verified version per selected channel
+in `app-updates/history.json` under Application Support and refuses any later
+signed offer below it, so a release list that hides newer releases cannot
+steer the app back to an older one. Hiding all newer releases is not detected.
+Never withdraw a published release without publishing a higher version: apps
+that saw it refuse lower offers. When someone chooses Download, the app
+fetches the DMG itself into the private (0700) `app-updates/` folder, checks
+the signed size and SHA-256, and only then reveals it in Finder; a mismatch
+deletes the file and shows an error. It never opens or installs the image.
+Feeds expire after 180 days (`FEED_LIFETIME_DAYS` in `tools/github_release.py`):
+publish at least one new tag per channel within that time (the quarterly
+security refresh release does this), or apps behind the latest release cannot
+update from the app.
 
 
 | Resource | Current documented allowance |
