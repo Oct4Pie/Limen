@@ -2374,8 +2374,8 @@ impl AppDelegate {
         Ok(())
     }
 
-    /// report consent policy: ask once, before the first boot, with neither answer
-    /// preselected. Return and Escape choose nothing; only a click decides.
+    /// report consent policy: ask once, before the first boot. Share is the
+    /// default button; the player can decline here or later in Settings.
     fn ensure_telemetry_decision(&self) -> Result<()> {
         let store =
             limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root())?;
@@ -2396,11 +2396,9 @@ impl AppDelegate {
             "Share anonymous summaries of how games run, so we know which ones need work. \
              You can change this anytime in Settings.",
         ));
-        let share = alert.addButtonWithTitle(&NSString::from_str("Share"));
+        alert.addButtonWithTitle(&NSString::from_str("Share"));
         let decline = alert.addButtonWithTitle(&NSString::from_str("Don’t Share"));
-        for button in [&share, &decline] {
-            button.setKeyEquivalent(&NSString::from_str(""));
-        }
+        decline.setKeyEquivalent(&NSString::from_str("\u{1b}"));
         let choice = if alert.runModal() == 1000 {
             ConsentChoice::Granted
         } else {
