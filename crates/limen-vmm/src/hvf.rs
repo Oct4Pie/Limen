@@ -1861,6 +1861,7 @@ fn run_vcpus(
             let mut completion = None;
             let mut inputs_injected = false;
             let mut host_input = VecDeque::<HostInputEvent>::new();
+            let mut was_storage_paused = false;
             // Every host-originated stop, including renderer/presentation
             // failure, flows through this coordinator. A dead renderer still
             // leaves the guest a bounded chance to flush and power off.
@@ -1881,10 +1882,14 @@ fn run_vcpus(
                     )?;
                     set_block_irq(block.interrupt_asserted())?;
                 }
-                shutdown.set_storage_paused(
-                    block.as_ref().is_some_and(BlockDevice::storage_paused),
-                    Instant::now(),
-                );
+                let storage_paused = block.as_ref().is_some_and(BlockDevice::storage_paused);
+                if storage_paused && !was_storage_paused {
+                    // The guest is about to stall on storage while the player
+                    // sees a pause prompt: nothing they held should stay down.
+                    host_input.push_back(HostInputEvent::ReleaseAll);
+                }
+                was_storage_paused = storage_paused;
+                shutdown.set_storage_paused(storage_paused, Instant::now());
                 if let Some(reason) = serial.guest_failure.failure.as_ref() {
                     let error = format!("guest startup/runtime failed: {reason}");
                     if !guest_failure_reported {

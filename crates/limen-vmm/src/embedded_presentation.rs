@@ -698,13 +698,25 @@ impl FrameSink for EmbeddedPresentationSink {
                     }
                 }),
                 VmmEvent::FocusChanged {
-                    pointer_captured, ..
+                    focused,
+                    pointer_captured,
                 } => {
+                    // Home releases what it knows is held before reporting
+                    // focus loss. Releasing again here is the authoritative
+                    // backstop if any of those releases were lost (VM-07).
+                    if !focused {
+                        input.push_back(HostInputEvent::ReleaseAll);
+                    }
                     input.push_back(HostInputEvent::PointerMode {
                         captured: pointer_captured,
                     });
                 }
-                VmmEvent::VisibilityChanged { visible } => self.visible = visible,
+                VmmEvent::VisibilityChanged { visible } => {
+                    if !visible {
+                        input.push_back(HostInputEvent::ReleaseAll);
+                    }
+                    self.visible = visible;
+                }
                 VmmEvent::SlotReleased { slot } => self.observe_slot_release(slot)?,
                 VmmEvent::Resize { width, height } => resize = Some((width, height)),
                 VmmEvent::RefreshRate { hz } => refresh_rate = Some(hz),

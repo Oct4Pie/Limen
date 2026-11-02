@@ -1,8 +1,11 @@
-use std::{collections::VecDeque, sync::OnceLock};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 
 use super::{DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
+use crate::input_state::{
+    EV_ABS, EV_KEY, EV_REL, EV_SYN, InputEvent, InputQueue, Overflow, SYN_REPORT,
+};
 
 const DEVICE_ID: u32 = 18;
 const EVENT_QUEUE: u16 = 0;
@@ -17,11 +20,6 @@ const CFG_PROP_BITS: u8 = 0x10;
 const CFG_EV_BITS: u8 = 0x11;
 const CFG_ABS_INFO: u8 = 0x12;
 
-const EV_SYN: u16 = 0;
-const EV_KEY: u16 = 1;
-const EV_REL: u16 = 2;
-const EV_ABS: u16 = 3;
-const SYN_REPORT: u16 = 0;
 const KEY_A: u16 = 30;
 const BTN_LEFT: u16 = 0x110;
 const BTN_RIGHT: u16 = 0x111;
@@ -36,6 +34,9 @@ const REL_HWHEEL: u16 = 6;
 const REL_WHEEL: u16 = 8;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
+/// The keyboard advertises Linux key codes 1..=126 (through `KEY_RIGHTMETA`);
+/// evdev drops any other code, so the host never queues or holds one.
+const KEYBOARD_MAX_CODE: u16 = 126;
 
 static TRACE_INPUT: OnceLock<bool> = OnceLock::new();
 
@@ -53,12 +54,32 @@ pub(crate) enum InputKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HostInputEvent {
-    Key { code: u16, value: i32 },
-    PointerMotion { dx: i32, dy: i32 },
-    PointerAbsolute { x: u16, y: u16 },
-    PointerMode { captured: bool },
-    PointerButton { button: u8, pressed: bool },
-    PointerWheel { value: i32, horizontal: i32 },
+    Key {
+        code: u16,
+        value: i32,
+    },
+    PointerMotion {
+        dx: i32,
+        dy: i32,
+    },
+    PointerAbsolute {
+        x: u16,
+        y: u16,
+    },
+    PointerMode {
+        captured: bool,
+    },
+    PointerButton {
+        button: u8,
+        pressed: bool,
+    },
+    PointerWheel {
+        value: i32,
+        horizontal: i32,
+    },
+    /// Release every key and button this device holds: focus moved away,
+    /// the window was hidden or the VM paused. Safe to repeat.
+    ReleaseAll,
 }
 
 impl InputKind {
@@ -81,59 +102,16 @@ impl InputKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InputEvent {
-    event_type: u16,
-    code: u16,
-    value: i32,
-}
-
-impl InputEvent {
-    pub(crate) const fn new(event_type: u16, code: u16, value: i32) -> Self {
-        Self {
-            event_type,
-            code,
-            value,
-        }
-    }
-
-    fn bytes(self) -> [u8; 8] {
-        let mut bytes = [0_u8; 8];
-        bytes[0..2].copy_from_slice(&self.event_type.to_le_bytes());
-        bytes[2..4].copy_from_slice(&self.code.to_le_bytes());
-        bytes[4..8].copy_from_slice(&self.value.to_le_bytes());
-        bytes
-    }
-}
-
-pub(crate) trait InputSource {
-    fn drain(&mut self, output: &mut VecDeque<InputEvent>);
-}
-
-#[derive(Default)]
-struct QueuedInputSource {
-    events: VecDeque<InputEvent>,
-}
-
-impl QueuedInputSource {
-    fn push(&mut self, event: InputEvent) {
-        self.events.push_back(event);
-    }
-}
-
-impl InputSource for QueuedInputSource {
-    fn drain(&mut self, output: &mut VecDeque<InputEvent>) {
-        output.append(&mut self.events);
-    }
-}
-
 pub(crate) struct InputDevice {
     kind: InputKind,
     transport: MmioTransport,
     config_select: u8,
     config_subsel: u8,
-    source: QueuedInputSource,
-    pending: VecDeque<InputEvent>,
+    /// Bounded backlog plus the held state the guest has acknowledged.
+    pending: InputQueue,
+    /// Set while the guest is not draining and the backlog had to be
+    /// coalesced or reconciled; logged once per stall.
+    stalled: Option<Overflow>,
     scripted: bool,
     pointer_captured: bool,
 }
@@ -156,8 +134,8 @@ impl InputDevice {
             transport: MmioTransport::new(DEVICE_ID, 0, &[QUEUE_SIZE, QUEUE_SIZE]),
             config_select: 0,
             config_subsel: 0,
-            source: QueuedInputSource::default(),
-            pending: VecDeque::new(),
+            pending: InputQueue::default(),
+            stalled: None,
             scripted: false,
             // The standalone diagnostics window uses relative input. Home
             // explicitly selects desktop mode as soon as its session attaches.
@@ -188,7 +166,10 @@ impl InputDevice {
         match self.transport.write(offset, size, value)? {
             MmioAction::None => {}
             MmioAction::Reset => {
-                self.pending.clear();
+                // The guest driver forgot every key it saw; nothing queued
+                // or held survives a reset, so no key stays down after it.
+                self.pending.reset();
+                self.stalled = None;
                 self.scripted = false;
             }
             MmioAction::Notify(EVENT_QUEUE) => self.flush_events(memory)?,
@@ -203,7 +184,37 @@ impl InputDevice {
     }
 
     pub(crate) fn queue_event(&mut self, event: InputEvent) {
-        self.source.push(event);
+        let overflow = self.pending.push(event);
+        self.note_overflow(overflow);
+    }
+
+    fn note_overflow(&mut self, overflow: Option<Overflow>) {
+        let Some(overflow) = overflow else {
+            return;
+        };
+        // Log the first overflow of a stall and its escalation to
+        // reconciliation, never once per event.
+        if self.stalled != Some(overflow) && self.stalled != Some(Overflow::Reconciled) {
+            eprintln!(
+                "virtio-input: {} is not draining its event queue; host input was {}",
+                self.kind.name(),
+                match overflow {
+                    Overflow::Coalesced => "coalesced",
+                    Overflow::Reconciled => "reconciled to the current key state",
+                }
+            );
+            self.stalled = Some(overflow);
+        }
+    }
+
+    /// Release everything this device holds and deliver it if possible.
+    pub(crate) fn release_all(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        let (queued, overflow) = self.pending.release_all();
+        self.note_overflow(overflow);
+        if queued {
+            self.flush_events(memory)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn inject_scripted_events(
@@ -227,7 +238,19 @@ impl InputDevice {
     ) -> Result<()> {
         let mut queued = false;
         match (self.kind, event) {
+            (_, HostInputEvent::ReleaseAll) => return self.release_all(memory),
             (_, HostInputEvent::PointerMode { captured }) => {
+                if self.pointer_captured != captured
+                    && matches!(
+                        self.kind,
+                        InputKind::RelativePointer | InputKind::AbsolutePointer
+                    )
+                {
+                    // Buttons are routed by capture mode. Release them on the
+                    // pointer that is losing the route, so a release sent
+                    // after the switch can never strand a press here.
+                    self.release_all(memory)?;
+                }
                 self.pointer_captured = captured;
             }
             (InputKind::AbsolutePointer, HostInputEvent::PointerAbsolute { x, y })
@@ -237,7 +260,9 @@ impl InputDevice {
                 self.queue_event(InputEvent::new(EV_ABS, ABS_Y, i32::from(y)));
                 queued = true;
             }
-            (InputKind::Keyboard, HostInputEvent::Key { code, value }) if code != 0 => {
+            (InputKind::Keyboard, HostInputEvent::Key { code, value })
+                if (1..=KEYBOARD_MAX_CODE).contains(&code) =>
+            {
                 self.queue_event(InputEvent::new(EV_KEY, code, value));
                 queued = true;
             }
@@ -335,7 +360,6 @@ impl InputDevice {
     }
 
     fn flush_events(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
-        self.source.drain(&mut self.pending);
         // AppKit can deliver mouse/key events as soon as the host window is
         // created, before Linux has configured virtio-input. Buffer those
         // events until the guest marks the event queue ready; a later guest
@@ -343,7 +367,7 @@ impl InputDevice {
         if !self.transport.queue_ready(EVENT_QUEUE)? {
             return Ok(());
         }
-        while let Some(event) = self.pending.front().copied() {
+        while let Some(event) = self.pending.front() {
             let chain = self
                 .transport
                 .queue_mut(EVENT_QUEUE)?
@@ -352,7 +376,7 @@ impl InputDevice {
                 break;
             };
             write_event(memory, &chain, event)?;
-            self.pending.pop_front();
+            self.pending.pop_delivered();
             let notify = self
                 .transport
                 .queue_mut(EVENT_QUEUE)?
@@ -369,6 +393,9 @@ impl InputDevice {
             if notify {
                 self.transport.raise_used_interrupt();
             }
+        }
+        if self.pending.is_empty() {
+            self.stalled = None;
         }
         Ok(())
     }
@@ -406,13 +433,13 @@ fn event_bitmap(kind: InputKind, event_type: u8, target: &mut [u8]) -> usize {
         // below. Advertising the whole conventional range keeps evdev/XKB from
         // discarding a translated key simply because it was not used by the
         // deterministic input smoke.
-        for code in 1_u16..=126 {
+        for code in 1_u16..=KEYBOARD_MAX_CODE {
             let byte = usize::from(code / 8);
             if let Some(value) = target.get_mut(byte) {
                 *value |= 1 << (code % 8);
             }
         }
-        return usize::from(126_u16 / 8) + 1;
+        return usize::from(KEYBOARD_MAX_CODE / 8) + 1;
     }
 
     let codes: &[u16] = match (kind, u16::from(event_type)) {
@@ -735,5 +762,92 @@ mod tests {
                 assert_eq!(device.pending.len(), if active { 4 } else { 0 });
             }
         }
+    }
+
+    fn pending_events(device: &InputDevice) -> Vec<(u16, u16, i32)> {
+        device
+            .pending
+            .iter()
+            .map(|e| (e.event_type, e.code, e.value))
+            .collect()
+    }
+
+    #[test]
+    fn capture_switch_releases_a_button_held_on_the_old_pointer() {
+        let mut device = InputDevice::new(InputKind::RelativePointer);
+        let mut memory = NoAccessMemory;
+        device
+            .inject_host_event(
+                HostInputEvent::PointerButton {
+                    button: 0,
+                    pressed: true,
+                },
+                &mut memory,
+            )
+            .unwrap();
+        // Capture ends; the matching release would now route to the
+        // absolute pointer, so this device must release on its own.
+        device
+            .inject_host_event(HostInputEvent::PointerMode { captured: false }, &mut memory)
+            .unwrap();
+        assert_eq!(
+            pending_events(&device),
+            [
+                (EV_KEY, BTN_LEFT, 1),
+                (EV_SYN, SYN_REPORT, 0),
+                (EV_KEY, BTN_LEFT, 0),
+                (EV_SYN, SYN_REPORT, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn release_all_releases_held_keys_once() {
+        let mut device = InputDevice::new(InputKind::Keyboard);
+        let mut memory = NoAccessMemory;
+        for event in [
+            HostInputEvent::Key {
+                code: KEY_A,
+                value: 1,
+            },
+            HostInputEvent::ReleaseAll,
+            HostInputEvent::ReleaseAll,
+        ] {
+            device.inject_host_event(event, &mut memory).unwrap();
+        }
+        assert_eq!(
+            pending_events(&device),
+            [
+                (EV_KEY, KEY_A, 1),
+                (EV_SYN, SYN_REPORT, 0),
+                (EV_KEY, KEY_A, 0),
+                (EV_SYN, SYN_REPORT, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn keyboard_ignores_codes_it_does_not_advertise() {
+        let mut device = InputDevice::new(InputKind::Keyboard);
+        let mut memory = NoAccessMemory;
+        for code in [0, KEYBOARD_MAX_CODE + 1, u16::MAX] {
+            device
+                .inject_host_event(HostInputEvent::Key { code, value: 1 }, &mut memory)
+                .unwrap();
+        }
+        assert!(pending_events(&device).is_empty());
+    }
+
+    #[test]
+    fn stalled_guest_cannot_grow_the_backlog_without_limit() {
+        let mut device = InputDevice::new(InputKind::RelativePointer);
+        let mut memory = NoAccessMemory;
+        for _ in 0..50_000 {
+            device
+                .inject_host_event(HostInputEvent::PointerMotion { dx: 1, dy: -1 }, &mut memory)
+                .unwrap();
+        }
+        assert!(device.pending.len() <= crate::input_state::MAX_PENDING_EVENTS);
+        assert!(device.stalled.is_some());
     }
 }
