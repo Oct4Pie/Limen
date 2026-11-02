@@ -12,8 +12,8 @@ to sensitive files.
 ## Reporting a vulnerability
 
 Do not post exploit details, credentials or personal logs in a public issue.
-When public hosting is available, use its private vulnerability reporting
-channel if enabled.
+Report vulnerabilities privately to <security contact>. When public hosting
+is available, use its private vulnerability reporting channel if enabled.
 
 An initial report should identify the affected version, the affected component,
 and a minimal reproduction. Include the expected security boundary and what
