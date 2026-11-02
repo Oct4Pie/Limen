@@ -109,5 +109,5 @@ jobs:
       - name: Check source export and release policy
         run: |
           unset DISPLAY
-          PYTHONPATH=tools:. python3 -m unittest tools.tests.test_github_builds tools.tests.test_public_hygiene
+          PYTHONPATH=tools:. python3 -m unittest tools.tests.test_github_builds tools.tests.test_public_hygiene tools.tests.test_docs_site
           python3 tools/export_public_tree.py --output "$RUNNER_TEMP/public-source"

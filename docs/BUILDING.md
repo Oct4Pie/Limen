@@ -29,7 +29,7 @@ export LIMEN_RUNTIME_MANIFEST_KEY_ID=development
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-python3 -m unittest tools.tests.test_public_hygiene
+python3 -m unittest tools.tests.test_public_hygiene tools.tests.test_docs_site
 ```
 
 The guest-control builder creates local signing inputs for development, and
@@ -139,6 +139,20 @@ Use an unused diagnostic output name. The builder records the SDK manifest/verif
 manifest identity in the MSC compiler input identity. This step prepares
 source and build inputs only; bundling, compiler defaults and game testing are
 separate steps.
+
+## Documentation site
+
+The pages in this repository are also published as a website. To build it,
+install mdBook once and run the builder:
+
+```sh
+cargo install mdbook --version 0.5.4 --locked
+scripts/build-docs-site
+```
+
+The site is written to `build/docs-site/`; open `index.html` in a browser.
+`scripts/build-docs-site check` checks the sidebar, links and privacy rules
+without mdBook. The sidebar is `docs/site/SUMMARY.md`: add new pages there.
 
 ## Distribution builds
 

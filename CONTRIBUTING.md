@@ -10,8 +10,11 @@ machine disks while testing.
 
 ## Documentation
 
-User-facing pages are `README.md` and the Markdown files in `docs/`. Keep
-links relative. Write for someone who
+User-facing pages are `README.md` and the Markdown files in `docs/`. They are
+also published as a website; `docs/site/SUMMARY.md` is its sidebar, so add new
+pages there. Keep links relative so they work on both. Run
+`scripts/build-docs-site check` (or `scripts/build-docs-site` with mdBook
+installed) before submitting a documentation change. Write for someone who
 knows Steam but not Linux or graphics drivers, and keep technical detail in
 [How it works](docs/HOW_IT_WORKS.md).
 
