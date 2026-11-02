@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ ROOT = TOOLS.parent
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
+import build_ext4_tools  # noqa: E402
 import ext4_image  # noqa: E402
 import ext4_tools  # noqa: E402
 
@@ -132,6 +134,29 @@ class Ext4ToolsIntegrityTests(unittest.TestCase):
                 ext4_tools.load_artifact_checksums(root)
 
 
+class Ext4ToolsLockTests(unittest.TestCase):
+    def test_lock_shipping_list_matches_app_bundle(self):
+        script = (ROOT / "scripts/build-macos-app").read_text(encoding="utf-8")
+        bundled = re.findall(r'^cp "\$\w+" "\$resources/ext4-tools/bin/([\w-]+)"$', script, re.M)
+        self.assertIn("e2fsck", bundled)
+        lock = build_ext4_tools.load_lock()
+        self.assertEqual(sorted(bundled), sorted(lock["tools"]["shipping"]))
+
+    def test_provenance_classification_follows_lock(self):
+        lock = build_ext4_tools.load_lock()
+        classes = build_ext4_tools.tool_classification(lock)
+        self.assertEqual(sorted(name for name, kind in classes.items() if kind == "shipping"),
+                         sorted(lock["tools"]["shipping"]))
+        self.assertEqual(sorted(classes), sorted(path.name for path in build_ext4_tools.STAGED_TOOLS))
+
+    def test_lock_must_list_each_staged_tool_once(self):
+        for tools in ({"shipping": ["e2fsck", "e2image"], "development": ["mke2fs", "resize2fs"]},
+                      {"shipping": ["e2fsck", "e2image", "debugfs"],
+                       "development": ["mke2fs", "debugfs", "resize2fs"]}):
+            with self.assertRaises(build_ext4_tools.BuildError):
+                build_ext4_tools.tool_classification({"tools": tools})
+
+
 BUNDLED = ext4_tools.DEFAULT_RUNTIME_ROOT
 BUNDLED_E2FSCK = BUNDLED / "bin/e2fsck"
 BUNDLED_MKE2FS = BUNDLED / "dev-bin/mke2fs"
@@ -165,7 +190,8 @@ class Ext4ToolsBuiltRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(data["app_bundle_resource"], "Contents/Resources/ext4-tools")
         shipping = [entry for entry in data["files"] if entry["classification"] == "shipping"]
-        self.assertEqual([entry["path"] for entry in shipping], ["bin/e2fsck", "bin/e2image"])
+        self.assertEqual([entry["path"] for entry in shipping],
+                         ["bin/e2fsck", "bin/e2image", "dev-bin/debugfs"])
 
     def test_relocated_runtime_checks_disposable_ext4(self):
         with tempfile.TemporaryDirectory() as directory:

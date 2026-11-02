@@ -60,6 +60,25 @@ def load_lock() -> dict[str, object]:
     return lock
 
 
+STAGED_TOOLS = (
+    Path("bin/e2fsck"),
+    Path("bin/e2image"),
+    Path("dev-bin/mke2fs"),
+    Path("dev-bin/debugfs"),
+    Path("dev-bin/resize2fs"),
+)
+
+
+def tool_classification(lock: dict[str, object]) -> dict[str, str]:
+    """Map each staged tool name to the lock's shipping/development class."""
+    tools = lock["tools"]
+    shipping, development = list(tools["shipping"]), list(tools["development"])
+    staged = sorted(path.name for path in STAGED_TOOLS)
+    if set(shipping) & set(development) or sorted(shipping + development) != staged:
+        raise BuildError(f"{LOCK_FILE} [tools] must list each staged tool once: {', '.join(staged)}")
+    return {**{name: "shipping" for name in shipping}, **{name: "development" for name in development}}
+
+
 def require_command(path: str) -> None:
     if not Path(path).is_file():
         raise BuildError(f"missing required host build command: {path}")
@@ -173,15 +192,10 @@ def write_metadata(
     environment: dict[str, str],
 ) -> None:
     shutil.copy2(LOCK_FILE, stage / "build.lock")
+    classification = tool_classification(lock)
     files: list[dict[str, object]] = []
     checksum_lines: list[str] = []
-    for relative in [
-        Path("bin/e2fsck"),
-        Path("bin/e2image"),
-        Path("dev-bin/mke2fs"),
-        Path("dev-bin/debugfs"),
-        Path("dev-bin/resize2fs"),
-    ]:
+    for relative in STAGED_TOOLS:
         artifact = stage / relative
         digest = ext4_tools.sha256_file(artifact)
         dependencies = list(ext4_tools.macho_dependencies(artifact))
@@ -192,7 +206,7 @@ def write_metadata(
                 "sha256": digest,
                 "architecture": list(ext4_tools.macho_architectures(artifact)),
                 "dynamic_dependencies": dependencies,
-                "classification": "shipping" if relative.parent == Path("bin") else "development",
+                "classification": classification[relative.name],
             }
         )
     (stage / "artifacts.sha256").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
@@ -260,6 +274,7 @@ def build(output: Path, jobs: int) -> None:
         require_command(command)
 
     lock = load_lock()
+    tool_classification(lock)
     upstream = lock["upstream"]
     build_config = lock["build"]
     version = str(upstream["version"])
@@ -339,8 +354,9 @@ def build(output: Path, jobs: int) -> None:
             raise
 
     print(f"staged Limen ext4-tools runtime: {output}")
-    print(f"shipping recovery tool: {output / 'bin/e2fsck'}")
-    print("development tools: mke2fs, debugfs, resize2fs")
+    classes = tool_classification(lock)
+    print("shipping tools: " + ", ".join(name for name, kind in classes.items() if kind == "shipping"))
+    print("development tools: " + ", ".join(name for name, kind in classes.items() if kind == "development"))
 
 
 def main(argv: list[str] | None = None) -> int:

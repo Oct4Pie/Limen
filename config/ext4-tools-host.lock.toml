@@ -25,8 +25,11 @@ configure_args = [
 ]
 
 [tools]
-shipping = ["e2fsck", "e2image"]
-development = ["mke2fs", "debugfs", "resize2fs"]
+# Shipping tools run on user disks from the app bundle. debugfs stays staged
+# in dev-bin/, but scripts/build-macos-app bundles it at bin/debugfs for
+# offline runtime-file updates.
+shipping = ["e2fsck", "e2image", "debugfs"]
+development = ["mke2fs", "resize2fs"]
 
 [layout]
 runtime = "build/runtime/ext4-tools"
