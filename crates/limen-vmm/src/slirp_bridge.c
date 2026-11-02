@@ -129,7 +129,10 @@ struct LimenSlirp *limen_slirp_new(limen_send_packet_cb send_packet,
     state->opaque = opaque;
 
     /*
-     * libslirp's restricted mode would cut off the Internet too. Keep the
+     * libslirp's restricted mode would cut off the Internet too. The
+     * destination policy (Mac loopback, LAN, link-local and metadata blocked,
+     * local network opt-in) runs on every guest frame before slirp_input in
+     * src/virtio/slirp.rs; see limen_core::guest_network. Keep the
      * addresses below in step with the NAT_* constants there.
      */
     state->config.version = 6;

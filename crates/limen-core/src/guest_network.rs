@@ -1,7 +1,10 @@
-//! Destination policy for guest traffic leaving through the userspace NAT.
+//! Destination policy for guest traffic leaving through Limen's user-mode NAT.
 //!
 //! The guest's Internet path is libslirp: every guest socket becomes an
-//! ordinary socket of the Limen VMM process on the Mac.
+//! ordinary socket of the Limen VMM process on the Mac. Without a filter the
+//! guest can therefore reach anything the Mac can: the Mac's own services,
+//! other devices on the player's network, routed private networks and VPNs.
+//! The guest network policy is:
 //!
 //! - Internet destinations are allowed; games, Steam and updates need them.
 //! - The Mac's loopback and "this host" addresses, cloud metadata addresses

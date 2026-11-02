@@ -112,7 +112,8 @@ pub struct VmPreferences {
     pub networking: bool,
     /// Let the guest reach devices on the Mac's local network (LAN games,
     /// local servers). Off by default; the Mac's loopback, cloud metadata
-    /// and reserved addresses stay blocked either way.
+    /// and reserved addresses stay blocked either way. See
+    /// `crate::guest_network`.
     #[serde(default)]
     pub local_network: bool,
     #[serde(default)]
