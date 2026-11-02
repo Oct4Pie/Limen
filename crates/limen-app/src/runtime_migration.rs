@@ -1352,7 +1352,7 @@ fn update_runtime5(
             bail!("unknown update staging was preserved; inspect it before retrying");
         }
     }
-    fs::create_dir(&stage)?;
+    crate::private_storage::private_dir(&stage)?;
     fs::write(stage.join(".limen-update-staging"), b"1\n")?;
     let preparation = (|| -> Result<UpdateIntent> {
         let seed_store = DiskStore::new(stage.join("seed"))?;

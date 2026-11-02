@@ -182,6 +182,7 @@ impl DiskStore {
     /// cannot complete.
     pub fn prepare_default_disk(&self, seed: &Path) -> Result<PreparedDisk> {
         validate_disk(seed, "immutable guest seed")?;
+        self.secure_storage()?;
         let destination = self.default_disk_path();
         if let Some(existing) = existing_disk(&destination)? {
             return Ok(PreparedDisk::Existing(existing));
@@ -189,8 +190,6 @@ impl DiskStore {
         let parent = destination
             .parent()
             .context("the app-owned default disk path has no parent")?;
-        fs::create_dir_all(parent)
-            .with_context(|| format!("could not create disk directory {}", parent.display()))?;
         let temporary = NamedTempFile::new_in(parent).with_context(|| {
             format!(
                 "could not allocate a temporary disk in {}",
@@ -251,6 +250,7 @@ impl DiskStore {
         control.check_cancelled()?;
         validate_archive(archive)?;
         validate_runtime_version(runtime_version)?;
+        self.secure_storage()?;
         let destination = self.default_disk_path();
         if let Some(existing) = existing_disk(&destination)? {
             if runtime_version == "5" && self.recorded_runtime_version()?.as_deref() == Some("4") {
@@ -286,8 +286,6 @@ impl DiskStore {
         let parent = destination
             .parent()
             .context("the app-owned default disk path has no parent")?;
-        fs::create_dir_all(parent)
-            .with_context(|| format!("could not create disk directory {}", parent.display()))?;
         let machine_size = guest_seed_logical_size(archive, control)?;
         let required = machine_size
             .checked_add(MACHINE_MARGIN_BYTES)
@@ -331,6 +329,9 @@ impl DiskStore {
             bail!("guest-seed archive member runtime-root.ext4 is not a regular file");
         }
         validate_disk(&extracted, "extracted guest seed")?;
+        // tar applies the member mode and umask; the published hard link
+        // shares this inode, so the personal disk is 0600 from the start.
+        crate::private_storage::private_file(&extracted)?;
         compact_seed_zero_extents(&extracted, control)?;
         fs::File::open(&extracted)?
             .sync_all()
@@ -366,6 +367,50 @@ impl DiskStore {
                 )
             }),
         }
+    }
+
+    /// Make the data root and machine folder private, and repair the modes
+    /// of personal files left by older builds without touching their bytes.
+    ///
+    /// The data root may be a chosen location; it must belong to this account
+    /// and must not carry an ACL that grants other accounts access.
+    ///
+    /// # Errors Refuses an unsafe root or machine folder.
+    pub fn secure_storage(&self) -> Result<()> {
+        crate::private_storage::validate_private_root(&self.root)?;
+        let machine = self
+            .default_machine_record_path()
+            .parent()
+            .context("the app-owned machine record has no parent")?
+            .to_owned();
+        crate::private_storage::private_dir(&machine)?;
+        // Disks, records, backups and share roots sit directly in the machine
+        // folder; the update journal is one level below. Guest-owned content
+        // inside the shares keeps its modes and is protected by these folders.
+        let mut pending = vec![machine];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(&directory)? {
+                let path = entry?.path();
+                let metadata = fs::symlink_metadata(&path)?;
+                let result = if metadata.is_dir() {
+                    if path
+                        .file_name()
+                        .is_some_and(|name| name == "runtime-update")
+                    {
+                        pending.push(path.clone());
+                    }
+                    crate::private_storage::private_dir(&path)
+                } else if metadata.is_file() {
+                    crate::private_storage::private_file(&path)
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = result {
+                    eprintln!("Limen could not make {} private: {error:#}", path.display());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn verify_interrupted_creation(
@@ -960,16 +1005,16 @@ pub(crate) fn clone_or_copy(source: &Path, destination: &Path) -> Result<()> {
         .arg(destination)
         .output()
         .context("could not request an APFS copy-on-write guest-disk clone")?;
-    if output.status.success() {
-        return Ok(());
+    if !output.status.success() {
+        fs::copy(source, destination).with_context(|| {
+            format!(
+                "APFS clone failed ({}) and regular guest-disk copy also failed",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+        })?;
     }
-    fs::copy(source, destination).with_context(|| {
-        format!(
-            "APFS clone failed ({}) and regular guest-disk copy also failed",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )
-    })?;
-    Ok(())
+    // Both a clone and `fs::copy` carry the source's mode bits.
+    crate::private_storage::private_file(destination)
 }
 
 /// What [`grow_disk`] did to the Linux disk.
@@ -1276,6 +1321,103 @@ mod tests {
                 .success()
         );
         archive
+    }
+
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(path).unwrap().mode() & 0o777
+    }
+
+    #[test]
+    fn new_machine_state_is_private_under_any_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        for mask in [0o022, 0o000] {
+            crate::private_storage::tests::with_umask(mask, || {
+                let directory = tempdir().unwrap();
+                // The seed archive member is world-readable, like older seeds.
+                let archive = archive_fixture(directory.path());
+                let store = DiskStore::new(directory.path().join("support")).unwrap();
+                store
+                    .prepare_default_disk_from_archive(&archive, "runtime-1")
+                    .unwrap();
+                let disk = store.default_disk_path();
+                assert_eq!(mode(&disk), 0o600, "umask {mask:o}");
+                assert_eq!(mode(&store.default_machine_record_path()), 0o600);
+                for folder in ["", "machines", "machines/default"] {
+                    assert_eq!(mode(&store.data_root().join(folder)), 0o700, "{folder}");
+                }
+                // The clone/copy path must not inherit a public seed mode.
+                let seed = directory.path().join("seed.ext4");
+                write_disk(&seed, 7);
+                fs::set_permissions(&seed, fs::Permissions::from_mode(0o644)).unwrap();
+                let other = DiskStore::new(directory.path().join("other")).unwrap();
+                other.prepare_default_disk(&seed).unwrap();
+                assert_eq!(mode(&other.default_disk_path()), 0o600, "umask {mask:o}");
+            });
+        }
+    }
+
+    #[test]
+    fn upgrade_repairs_modes_without_touching_disk_bytes() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempdir().unwrap();
+        let archive = archive_fixture(directory.path());
+        let store = DiskStore::new(directory.path().join("support")).unwrap();
+        store
+            .prepare_default_disk_from_archive(&archive, "runtime-1")
+            .unwrap();
+        let disk = store.default_disk_path();
+        let parent = disk.parent().unwrap().to_owned();
+        write_disk(&disk, 9);
+        let backup = parent.join("update-backup.ext4");
+        let journal = parent.join("runtime-update");
+        fs::create_dir(&journal).unwrap();
+        fs::write(journal.join("intent.json"), b"{}").unwrap();
+        fs::write(&backup, vec![3; 512]).unwrap();
+        for path in [&disk, &backup, &journal.join("intent.json")] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        for path in [store.data_root(), &parent, &journal] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(
+            store
+                .prepare_default_disk_from_archive(&archive, "runtime-1")
+                .unwrap(),
+            PreparedDisk::Existing(disk.clone())
+        );
+        for path in [&disk, &backup, &journal.join("intent.json")] {
+            assert_eq!(mode(path), 0o600, "{}", path.display());
+        }
+        for path in [store.data_root(), &parent, &journal] {
+            assert_eq!(mode(path), 0o700, "{}", path.display());
+        }
+        assert_eq!(fs::read(&disk).unwrap(), vec![9; 512]);
+        assert_eq!(fs::read(&backup).unwrap(), vec![3; 512]);
+    }
+
+    #[test]
+    fn data_root_owned_by_another_account_is_refused() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("chosen");
+        fs::create_dir(&root).unwrap();
+        if rustix::process::getuid().is_root() {
+            std::os::unix::fs::chown(&root, Some(4242), None).unwrap();
+            let store = DiskStore::new(root.clone()).unwrap();
+            let error = store.secure_storage().unwrap_err();
+            assert!(
+                format!("{error:#}").contains("another account"),
+                "{error:#}"
+            );
+        }
+        let link = directory.path().join("alias");
+        std::os::unix::fs::symlink(directory.path(), &link).unwrap();
+        assert!(
+            DiskStore::new(link.join("x"))
+                .unwrap()
+                .secure_storage()
+                .is_err()
+        );
     }
 
     #[test]

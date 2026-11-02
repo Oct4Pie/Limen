@@ -17,6 +17,7 @@ pub mod library_presentation;
 pub mod linux_games;
 pub mod machine_storage;
 mod metadata_undo;
+mod private_storage;
 pub mod qualification_persistence;
 pub mod runtime_migration;
 pub mod runtime_store;

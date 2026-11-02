@@ -79,8 +79,7 @@ pub(crate) fn redact(line: &str) -> String {
 
 impl SessionLog {
     pub(crate) fn create(root: &Path) -> Result<Self> {
-        crate::storage_retention::real_path(root)?;
-        fs::create_dir_all(root)?;
+        crate::private_storage::private_dir(root)?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let path = root.join(format!("session-{stamp:020}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
@@ -290,11 +289,7 @@ fn is_marker(line: &str) -> bool {
         || limen_core::GuestSessionFailure::from_log_line(line).is_some()
 }
 fn private_file(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    crate::private_storage::create_private_file(path)
 }
 
 #[cfg(test)]

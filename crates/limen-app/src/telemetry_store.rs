@@ -9,7 +9,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{Read, Seek, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -568,18 +568,7 @@ fn validate_endpoint(endpoint: &str) -> Result<()> {
 pub(crate) fn valid_id(id: &str) -> bool {
     (32..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
-pub(crate) fn private_dir(path: &Path) -> Result<()> {
-    crate::storage_retention::real_path(path)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
-    ensure!(
-        fs::symlink_metadata(path)?.is_dir(),
-        "telemetry path is not a directory"
-    );
-    Ok(())
-}
+pub(crate) use crate::private_storage::private_dir;
 pub(crate) fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
     atomic_json_with_durability(path, value, true)
 }

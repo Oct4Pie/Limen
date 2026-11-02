@@ -45,7 +45,7 @@ pub fn keeps_update_backup(disks: &DiskStore) -> Result<bool> {
 /// Returns a persistence error. This changes only the next update's policy.
 pub fn set_update_backup(disks: &DiskStore, enabled: bool) -> Result<()> {
     let path = policy_path(disks);
-    fs::create_dir_all(path.parent().context("policy has no parent")?)?;
+    crate::private_storage::private_dir(path.parent().context("policy has no parent")?)?;
     write_json(
         &path,
         &StoragePolicy {
@@ -157,6 +157,8 @@ pub(crate) fn clone_backup(
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    // An APFS clone keeps the source's mode; force the backup private.
+    crate::private_storage::private_file(destination)?;
     fs::File::open(destination)?.sync_all()?;
     fs::File::open(destination.parent().context("backup has no parent")?)?.sync_all()?;
     Ok(())

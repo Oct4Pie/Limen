@@ -1399,7 +1399,7 @@ pub fn served_shared_folders(
         read_only: true,
     });
     let dependencies = disk.with_file_name("dependency-downloads");
-    std::fs::create_dir_all(&dependencies).with_context(|| {
+    crate::private_storage::private_dir(&dependencies).with_context(|| {
         format!(
             "could not create dependency download cache {}",
             dependencies.display()
@@ -1413,13 +1413,14 @@ pub fn served_shared_folders(
     let logs = game_logs_dir(disk);
     crate::game_crashes::prune_diagnostics(&logs);
     let control = guest_control_dir(disk);
-    std::fs::create_dir_all(&control)?;
+    crate::private_storage::private_dir(&control)?;
     folders.push(limen_core::SharedFolder {
         name: limen_core::CONTROL_SHARE.to_owned(),
         path: control,
         read_only: false,
     });
-    std::fs::create_dir_all(&logs)
+    // Crash cores and Proton logs can hold account data (SAFE-03).
+    crate::private_storage::private_dir(&logs)
         .with_context(|| format!("could not create game log folder {}", logs.display()))?;
     folders.push(limen_core::SharedFolder {
         name: limen_core::GAME_LOGS_SHARE.to_owned(),

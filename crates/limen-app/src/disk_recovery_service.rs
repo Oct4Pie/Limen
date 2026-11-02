@@ -704,7 +704,7 @@ impl DiskRecoveryService {
                 .context("backup size overflow")?,
             "back up the disk before repairing it",
         )?;
-        fs::create_dir_all(
+        crate::private_storage::private_dir(
             destination
                 .parent()
                 .context("recovery copy path has no parent")?,
@@ -735,6 +735,8 @@ impl DiskRecoveryService {
                 destination.display()
             );
         }
+        // A clone keeps the source's mode; the full disk copy stays private.
+        crate::private_storage::private_file(destination)?;
         Ok(destination.to_owned())
     }
 
@@ -744,7 +746,7 @@ impl DiskRecoveryService {
         source: &Path,
     ) -> Result<AttemptPaths> {
         let directory = self.destinations.directory_for(source);
-        fs::create_dir_all(&directory).with_context(|| {
+        crate::private_storage::private_dir(&directory).with_context(|| {
             format!(
                 "could not create recovery directory {}",
                 directory.display()
@@ -1068,7 +1070,7 @@ fn write_record(path: &Path, record: &RecoveryRecord) -> Result<()> {
     let parent = path
         .parent()
         .context("recovery record path has no parent")?;
-    fs::create_dir_all(parent)?;
+    crate::private_storage::private_dir(parent)?;
     let temporary = parent.join(format!(
         ".{}.{}.tmp",
         path.file_name()

@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+#[path = "../src/private_storage.rs"]
+mod private_storage;
 #[path = "../src/session_log.rs"]
 mod session_log;
 #[path = "../src/shader_activity.rs"]
