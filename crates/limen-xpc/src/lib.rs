@@ -1237,7 +1237,7 @@ impl PresentationClient {
             };
         }
         let session = c_string(session_id, "session id")?;
-        let mut raw = std::ptr::null_mut();
+        let mut raw: *mut c_void = std::ptr::null_mut();
         let mut width = 0_u32;
         let mut height = 0_u32;
         #[cfg(target_os = "macos")]
@@ -1452,6 +1452,7 @@ impl PresentationClient {
     /// # Errors
     /// Reports an invalid session or broker/relay failure.
     pub fn clear_presentation(&self, session_id: &str) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
         if self.relay_raw().is_some() {
             let (response, surface) = self.relay_request(&RelayRequest::Clear {
                 session_id: session_id.to_owned(),
