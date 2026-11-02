@@ -8,6 +8,7 @@ mod capabilities;
 mod catalogue;
 mod disk_space;
 mod display_telemetry;
+pub mod guest_network;
 mod launch;
 mod manifest;
 mod manifest_signature;
