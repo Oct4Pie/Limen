@@ -11,7 +11,7 @@ use anyhow::{Result, ensure};
 use limen_core::beneath;
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::OsStr,
     io,
     os::fd::OwnedFd,
@@ -21,6 +21,14 @@ use std::{
 
 /// Entries read from the guest session directory per poll.
 const MAX_HANDOFF_ENTRIES: usize = 4096;
+
+/// Guest sessions tracked at once; a further new session ID is refused
+/// until one ends. Real launches are a handful at a time.
+const MAX_ACTIVE_SESSIONS: usize = 64;
+/// Finished session IDs remembered so a late update cannot reopen them.
+/// The oldest are forgotten first; this is far above one app session's
+/// real launches but keeps a guest minting IDs from growing it forever.
+const MAX_FINISHED_SESSIONS: usize = 4 * MAX_HANDOFF_ENTRIES;
 
 /// The opened guest session directory and its candidate handoff files.
 type HandoffFiles = (OwnedFd, Vec<(String, beneath::EntryInfo)>);
@@ -133,6 +141,7 @@ pub struct SessionTelemetry {
     game_logs: PathBuf,
     active: BTreeMap<String, Active>,
     finished: BTreeSet<String>,
+    finished_order: VecDeque<String>,
     seen: BTreeMap<String, (u64, SystemTime)>,
     versions: BTreeMap<String, String>,
     requested: RouteSummary,
@@ -276,6 +285,7 @@ impl SessionTelemetry {
             game_logs: game_logs.to_owned(),
             active: BTreeMap::new(),
             finished: BTreeSet::new(),
+            finished_order: VecDeque::new(),
             seen: BTreeMap::new(),
             versions: BTreeMap::from([
                 ("limen".into(), env!("CARGO_PKG_VERSION").into()),
@@ -496,11 +506,33 @@ impl SessionTelemetry {
         Ok(())
     }
 
+    /// Refuse a new session ID once `MAX_ACTIVE_SESSIONS` are open.
+    fn admit(&self, name: &str) -> Result<()> {
+        ensure!(
+            self.active.contains_key(name) || self.active.len() < MAX_ACTIVE_SESSIONS,
+            "too many concurrent guest sessions; ignoring {name}"
+        );
+        Ok(())
+    }
+
+    /// Remember a finished ID, forgetting the oldest past the cap.
+    fn remember_finished(&mut self, name: &str) {
+        if self.finished.insert(name.to_owned()) {
+            self.finished_order.push_back(name.to_owned());
+        }
+        while self.finished_order.len() > MAX_FINISHED_SESSIONS {
+            if let Some(oldest) = self.finished_order.pop_front() {
+                self.finished.remove(&oldest);
+            }
+        }
+    }
+
     fn observe_guest(&mut self, name: &str, event: GuestSession, now: Instant) -> Result<()> {
         event.validate(name)?;
         if self.finished.contains(name) {
             return Ok(());
         }
+        self.admit(name)?;
         let active = self.active.entry(name.to_owned()).or_insert_with(|| {
             let mut route = self.requested.clone();
             record_cold_draw_policy(&mut route, &event);
@@ -591,7 +623,7 @@ impl SessionTelemetry {
                 wakeup.notify();
             }
             self.active.remove(name);
-            self.finished.insert(name.to_owned());
+            self.remember_finished(name);
         } else {
             self.store
                 .save_session(&active.record, false, unix_seconds())?;
@@ -925,6 +957,62 @@ mod tests {
         runtime.last_poll = None;
         assert!(runtime.poll().is_err());
         assert!(runtime.seen.is_empty());
+    }
+
+    #[test]
+    fn a_guest_minting_session_ids_cannot_grow_active_or_finished_records_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let logs = dir.path().join("logs");
+        let source = logs.join("sessions");
+        fs::create_dir_all(&source).unwrap();
+        let mut runtime =
+            SessionTelemetry::new(store, &logs, "test", RouteSummary::default()).unwrap();
+        let handoff = |id: &str| {
+            serde_json::json!({
+                "schema_version":1,"session_id":id,"started_unix_seconds":100,
+                "duration_ms":1000,"steam_app_id":12210,"executable_name":"Game.exe",
+                "process_role":"game","requested_route":"composed","status":null
+            })
+        };
+        for index in 0..MAX_ACTIVE_SESSIONS + 6 {
+            let id = format!("{:032x}", index + 1);
+            fs::write(
+                source.join(format!("{id}.json")),
+                serde_json::to_vec(&handoff(&id)).unwrap(),
+            )
+            .unwrap();
+        }
+        runtime.poll().unwrap();
+        assert_eq!(runtime.active_records().len(), MAX_ACTIVE_SESSIONS);
+        assert!(
+            runtime
+                .last_error
+                .as_ref()
+                .is_some_and(|error| error.contains("too many concurrent guest sessions"))
+        );
+
+        // Pretend many earlier sessions already ended (IDs unlike the active ones).
+        for index in 0..MAX_FINISHED_SESSIONS + 3 {
+            let id = format!("f{index:031x}");
+            if runtime.finished.insert(id.clone()) {
+                runtime.finished_order.push_back(id);
+            }
+        }
+        let mut ended = handoff(&format!("{:032x}", 1));
+        ended["game_exited"] = true.into();
+        runtime
+            .observe_guest(
+                &format!("{:032x}", 1),
+                serde_json::from_value(ended).unwrap(),
+                Instant::now(),
+            )
+            .unwrap();
+        assert_eq!(runtime.finished.len(), MAX_FINISHED_SESSIONS);
+        assert_eq!(runtime.finished_order.len(), MAX_FINISHED_SESSIONS);
+        assert!(runtime.finished.contains(&format!("{:032x}", 1)));
+        assert!(!runtime.finished.contains(&format!("f{:031x}", 0)));
+        assert_eq!(runtime.active_records().len(), MAX_ACTIVE_SESSIONS - 1);
     }
 
     #[test]
