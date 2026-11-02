@@ -354,6 +354,99 @@ const RELAY_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 const RELAY_STATUS_STOPPED: i32 = 4;
 
 #[cfg(all(test, target_os = "macos"))]
+mod broker_queue_tests {
+    use super::RawVmmEvent;
+
+    unsafe extern "C" {
+        fn limen_xpc_test_event_queue(
+            events: *const RawVmmEvent,
+            count: usize,
+            accepted: *mut i32,
+            drained: *mut RawVmmEvent,
+            capacity: usize,
+            drained_count: *mut usize,
+        ) -> i32;
+    }
+
+    const KEY: u32 = 1;
+    const BUTTON: u32 = 3;
+    const FOCUS: u32 = 5;
+    const CLOSE: u32 = 7;
+
+    fn event(kind: u32, a: i32, b: i32) -> RawVmmEvent {
+        RawVmmEvent { kind, a, b, c: 0 }
+    }
+
+    /// Run events through the production broker queue on local state.
+    fn run(events: &[RawVmmEvent]) -> (Vec<bool>, Vec<(u32, i32, i32)>) {
+        let mut accepted = vec![0_i32; events.len()];
+        let mut drained: Vec<RawVmmEvent> = (0..1024).map(|_| RawVmmEvent::default()).collect();
+        let mut count = 0_usize;
+        // SAFETY: Every pointer names a live buffer of the stated length.
+        let status = unsafe {
+            limen_xpc_test_event_queue(
+                events.as_ptr(),
+                events.len(),
+                accepted.as_mut_ptr(),
+                drained.as_mut_ptr(),
+                drained.len(),
+                &raw mut count,
+            )
+        };
+        assert_eq!(status, 0);
+        drained.truncate(count);
+        (
+            accepted.into_iter().map(|value| value != 0).collect(),
+            drained.iter().map(|e| (e.kind, e.a, e.b)).collect(),
+        )
+    }
+
+    #[test]
+    fn releases_focus_and_close_survive_a_full_queue() {
+        // Hold A and the left button, then flood presses of other keys
+        // while the VMM is not polling.
+        let mut events = vec![event(KEY, 30, 1), event(BUTTON, 0, 1)];
+        events.extend((0..1_000).map(|index| event(KEY, 2 + index % 20, 2)));
+        let flood_end = events.len();
+        events.extend([
+            event(KEY, 30, 0),
+            event(BUTTON, 0, 0),
+            event(FOCUS, 0, 0),
+            event(CLOSE, 0, 0),
+        ]);
+        let (accepted, drained) = run(&events);
+        assert!(
+            accepted[..flood_end].iter().any(|ok| !ok),
+            "flood was bounded"
+        );
+        assert!(accepted[flood_end..].iter().all(|ok| *ok));
+        assert_eq!(drained.first(), Some(&(CLOSE, 0, 0)));
+        assert_eq!(
+            drained[drained.len() - 3..],
+            [(KEY, 30, 0), (BUTTON, 0, 0), (FOCUS, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn a_release_whose_press_was_rejected_is_not_queued() {
+        let mut events: Vec<_> = (0..1_000).map(|_| event(KEY, 40, 2)).collect();
+        events.push(event(KEY, 31, 1));
+        events.push(event(KEY, 31, 0));
+        let (accepted, drained) = run(&events);
+        // The press bounced off the full queue, so its release is redundant:
+        // accepted (Home stays consistent) but never queued.
+        assert_eq!(accepted[accepted.len() - 2..], [false, true]);
+        assert!(!drained.iter().any(|e| e.1 == 31));
+    }
+
+    #[test]
+    fn adjacent_focus_changes_keep_only_the_latest_state() {
+        let (_, drained) = run(&[event(FOCUS, 1, 1), event(FOCUS, 0, 0), event(FOCUS, 1, 0)]);
+        assert_eq!(drained, [(FOCUS, 1, 0)]);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
 mod clear_tests {
     unsafe extern "C" {
         fn limen_xpc_test_clear_retirement(

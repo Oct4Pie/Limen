@@ -31,7 +31,15 @@ enum {
     MIN_SLOTS = 2,
     MAX_SESSION = 128,
     MAX_CONFIGURATION = 512,
-    MAX_EVENTS = 256,
+    /* Ordinary input may use MAX_EVENTS - RELIABLE_EVENT_RESERVE entries. The
+       reserve is for releases and focus/visibility state, so a guest stall
+       can never make Home's release-all or focus loss bounce (VM-07).
+       Releases are only queued for codes with a queued or delivered press,
+       so at most MAX_TRACKED_KEYS + MAX_TRACKED_BUTTONS of them can wait. */
+    MAX_EVENTS = 512,
+    RELIABLE_EVENT_RESERVE = 192,
+    MAX_TRACKED_KEYS = 128,
+    MAX_TRACKED_BUTTONS = 8,
     MAX_CURSOR_EDGE = 64,
     MAX_CURSOR_BYTES = MAX_CURSOR_EDGE * MAX_CURSOR_EDGE * 4,
 };
@@ -145,6 +153,13 @@ typedef struct {
     LimenRawEvent events[MAX_EVENTS];
     size_t event_head;
     size_t event_count;
+    /* Keys/buttons whose press was accepted and whose release was not; the
+       guest sees the same transitions in the same order. */
+    uint64_t held_keys[MAX_TRACKED_KEYS / 64];
+    uint32_t held_buttons;
+    /* Close is user intent, not ordered input: it is a sticky bit like
+       released_slots and can never be rejected by a full queue. */
+    int close_requested;
     uint32_t released_slots;
     LimenRawCursor cursor;
     uint8_t cursor_pixels[MAX_CURSOR_BYTES];
@@ -1012,43 +1027,179 @@ static void fail_reply_code(xpc_object_t reply, int64_t error_code) {
     }
 }
 
-static int enqueue_event_locked(LimenRawEvent event) {
+enum {
+    EVENT_KEY = 1,
+    EVENT_POINTER_MOTION = 2,
+    EVENT_POINTER_BUTTON = 3,
+    EVENT_POINTER_WHEEL = 4,
+    EVENT_FOCUS = 5,
+    EVENT_RESIZE = 6,
+    EVENT_CLOSE = 7,
+    EVENT_POINTER_ABSOLUTE = 8,
+    EVENT_VISIBILITY = 9,
+    EVENT_SLOT_RELEASED = 10,
+    EVENT_CLIPBOARD = 11,
+    EVENT_REFRESH = 12,
+};
+
+/* Returns the held bit for a key/button event, or NULL for untracked codes. */
+static uint64_t *held_word(PresentationState *state, LimenRawEvent event, uint64_t *bit) {
+    if (event.kind == EVENT_KEY && event.a >= 0 && event.a < MAX_TRACKED_KEYS) {
+        *bit = 1ULL << (event.a % 64);
+        return &state->held_keys[event.a / 64];
+    }
+    return NULL;
+}
+
+static int is_release(LimenRawEvent event) {
+    return (event.kind == EVENT_KEY && event.b == 0) ||
+           (event.kind == EVENT_POINTER_BUTTON && event.b == 0);
+}
+
+static int is_tracked(PresentationState *state, LimenRawEvent event) {
+    uint64_t bit = 0;
+    return event.kind == EVENT_POINTER_BUTTON
+        ? event.a >= 0 && event.a < MAX_TRACKED_BUTTONS
+        : held_word(state, event, &bit) != NULL;
+}
+
+static int is_held(PresentationState *state, LimenRawEvent event) {
+    if (event.kind == EVENT_POINTER_BUTTON) {
+        return (state->held_buttons & (1u << event.a)) != 0;
+    }
+    uint64_t bit = 0;
+    uint64_t *word = held_word(state, event, &bit);
+    return (*word & bit) != 0;
+}
+
+static void track_held(PresentationState *state, LimenRawEvent event) {
+    if (event.kind == EVENT_POINTER_BUTTON) {
+        if (event.a >= 0 && event.a < MAX_TRACKED_BUTTONS) {
+            if (event.b != 0) {
+                state->held_buttons |= 1u << event.a;
+            } else {
+                state->held_buttons &= ~(1u << event.a);
+            }
+        }
+        return;
+    }
+    uint64_t bit = 0;
+    uint64_t *word = held_word(state, event, &bit);
+    if (word == NULL) {
+        return;
+    }
+    if (event.b == 1) {
+        *word |= bit;
+    } else if (event.b == 0) {
+        *word &= ~bit;
+    }
+}
+
+static int enqueue_event_locked(PresentationState *state, LimenRawEvent event) {
+    if (event.kind == EVENT_CLOSE) {
+        state->close_requested = 1;
+        return 1;
+    }
+    /* Only releases of tracked codes are reliable: the held bitmap bounds how
+       many can wait. Untracked codes are ordinary input. */
+    int release = is_release(event) && is_tracked(state, event);
+    if (release && !is_held(state, event)) {
+        /* Its press was never queued (for example, rejected while the guest
+           stalled), so the guest has nothing to release. Accept it: Home's
+           held state is already consistent with the guest's. */
+        return 1;
+    }
+    LimenRawEvent *last = state->event_count > 0
+        ? &state->events[(state->event_head + state->event_count - 1) % MAX_EVENTS]
+        : NULL;
     /* Absolute motion replaces only an adjacent motion sample. Never cross a
        button/key boundary: the click must see the position that preceded it. */
-    if (presentation.event_count > 0 && event.kind == 8) {
-        size_t tail = (presentation.event_head + presentation.event_count - 1) % MAX_EVENTS;
-        if (presentation.events[tail].kind == 8) {
-            presentation.events[tail] = event;
-            return 1;
-        }
+    if (last != NULL && event.kind == EVENT_POINTER_ABSOLUTE &&
+        last->kind == EVENT_POINTER_ABSOLUTE) {
+        *last = event;
+        return 1;
     }
-    /* Only the latest adjacent size, refresh rate or clipboard direction matters. Never
-       coalesce across an input/control boundary. */
-    if (presentation.event_count > 0 && (event.kind == 6 || event.kind == 11 || event.kind == 12)) {
-        size_t tail = (presentation.event_head + presentation.event_count - 1) % MAX_EVENTS;
-        if (presentation.events[tail].kind == event.kind) {
-            presentation.events[tail] = event;
-            return 1;
-        }
+    /* Only the latest adjacent size, refresh rate, clipboard direction, focus
+       or visibility matters. Never coalesce across an input/control boundary. */
+    if (last != NULL && last->kind == event.kind &&
+        (event.kind == EVENT_RESIZE || event.kind == EVENT_CLIPBOARD ||
+         event.kind == EVENT_REFRESH || event.kind == EVENT_FOCUS ||
+         event.kind == EVENT_VISIBILITY)) {
+        *last = event;
+        return 1;
     }
-    if (presentation.event_count > 0 && (event.kind == 2 || event.kind == 4)) {
-        size_t tail = (presentation.event_head + presentation.event_count - 1) % MAX_EVENTS;
-        LimenRawEvent *last = &presentation.events[tail];
-        if (last->kind == event.kind) {
-            int64_t first = (int64_t)last->a + event.a;
-            int64_t second = (int64_t)last->b + event.b;
-            last->a = (int32_t)(first > INT32_MAX ? INT32_MAX : first < INT32_MIN ? INT32_MIN : first);
-            last->b = (int32_t)(second > INT32_MAX ? INT32_MAX : second < INT32_MIN ? INT32_MIN : second);
-            return 1;
-        }
+    if (last != NULL && last->kind == event.kind &&
+        (event.kind == EVENT_POINTER_MOTION || event.kind == EVENT_POINTER_WHEEL)) {
+        int64_t first = (int64_t)last->a + event.a;
+        int64_t second = (int64_t)last->b + event.b;
+        last->a = (int32_t)(first > INT32_MAX ? INT32_MAX : first < INT32_MIN ? INT32_MIN : first);
+        last->b = (int32_t)(second > INT32_MAX ? INT32_MAX : second < INT32_MIN ? INT32_MIN : second);
+        return 1;
     }
-    if (presentation.event_count == MAX_EVENTS) {
+    int reliable = release || event.kind == EVENT_FOCUS || event.kind == EVENT_VISIBILITY;
+    size_t limit = reliable ? MAX_EVENTS : MAX_EVENTS - RELIABLE_EVENT_RESERVE;
+    if (state->event_count >= limit) {
         return 0;
     }
-    size_t tail = (presentation.event_head + presentation.event_count) % MAX_EVENTS;
-    presentation.events[tail] = event;
-    presentation.event_count++;
+    size_t tail = (state->event_head + state->event_count) % MAX_EVENTS;
+    state->events[tail] = event;
+    state->event_count++;
+    track_held(state, event);
     return 1;
+}
+
+/* Slot releases first (producer state), then a pending close, then input in
+   arrival order. Returns 0 when nothing is waiting. */
+static int dequeue_event_locked(PresentationState *state, LimenRawEvent *event) {
+    memset(event, 0, sizeof(*event));
+    for (size_t slot = 0; slot < state->slot_count; ++slot) {
+        uint32_t bit = (uint32_t)(1u << slot);
+        if ((state->released_slots & bit) != 0) {
+            state->released_slots &= ~bit;
+            event->kind = EVENT_SLOT_RELEASED;
+            event->a = (int32_t)slot;
+            return 1;
+        }
+    }
+    if (state->close_requested) {
+        state->close_requested = 0;
+        event->kind = EVENT_CLOSE;
+        return 1;
+    }
+    if (state->event_count == 0) {
+        return 0;
+    }
+    *event = state->events[state->event_head];
+    state->event_head = (state->event_head + 1) % MAX_EVENTS;
+    state->event_count--;
+    return 1;
+}
+
+// Native unit-test seam for the broker's bounded event queue: no service,
+// session or global state. Each input event's acceptance is written to
+// `accepted`; the queue is then drained into `drained`.
+int limen_xpc_test_event_queue(const LimenRawEvent *events, size_t count,
+                               int32_t *accepted, LimenRawEvent *drained,
+                               size_t capacity, size_t *drained_count) {
+    if ((count > 0 && (events == NULL || accepted == NULL)) || drained_count == NULL ||
+        (capacity > 0 && drained == NULL)) {
+        return LIMEN_XPC_INVALID_ARGUMENT;
+    }
+    PresentationState *state = calloc(1, sizeof(*state));
+    if (state == NULL) {
+        return LIMEN_XPC_INVALID_ARGUMENT;
+    }
+    for (size_t index = 0; index < count; ++index) {
+        accepted[index] = enqueue_event_locked(state, events[index]);
+    }
+    size_t drained_events = 0;
+    LimenRawEvent next;
+    while (drained_events < capacity && dequeue_event_locked(state, &next)) {
+        drained[drained_events++] = next;
+    }
+    *drained_count = drained_events;
+    free(state);
+    return LIMEN_XPC_OK;
 }
 
 static void receive_request(xpc_connection_t connection, xpc_object_t event) {
@@ -1310,7 +1461,7 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
                                    queued.b != 0 || queued.c != 0)) ||
             (queued.kind == 12 && ((queued.a != 30 && queued.a != 60 && queued.a != 120) ||
                                    queued.b != 0 || queued.c != 0)) ||
-            !enqueue_event_locked(queued)) {
+            !enqueue_event_locked(&presentation, queued)) {
             fail_reply(reply);
         }
         pthread_mutex_unlock(&presentation_lock);
@@ -1320,25 +1471,10 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
         if (!session_matches_locked(session)) {
             fail_reply(reply);
         } else {
-            int has = presentation.released_slots != 0 || presentation.event_count > 0;
+            LimenRawEvent queued;
+            int has = dequeue_event_locked(&presentation, &queued);
             xpc_dictionary_set_bool(reply, HAS_KEY, has);
             if (has) {
-                LimenRawEvent queued = {0};
-                if (presentation.released_slots != 0) {
-                    for (size_t slot = 0; slot < presentation.slot_count; ++slot) {
-                        uint32_t bit = (uint32_t)(1u << slot);
-                        if ((presentation.released_slots & bit) != 0) {
-                            presentation.released_slots &= ~bit;
-                            queued.kind = 10;
-                            queued.a = (int32_t)slot;
-                            break;
-                        }
-                    }
-                } else {
-                    queued = presentation.events[presentation.event_head];
-                    presentation.event_head = (presentation.event_head + 1) % MAX_EVENTS;
-                    presentation.event_count--;
-                }
                 xpc_dictionary_set_uint64(reply, KIND_KEY, queued.kind);
                 xpc_dictionary_set_int64(reply, A_KEY, queued.a);
                 xpc_dictionary_set_int64(reply, B_KEY, queued.b);
