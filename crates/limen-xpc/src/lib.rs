@@ -1930,6 +1930,9 @@ fn c_buffer_string(buffer: &[u8]) -> Result<String, String> {
 fn status_result(status: i32, operation: &str) -> Result<(), String> {
     match status {
         0 => Ok(()),
+        3 => Err(format!(
+            "{operation} failed: the presentation broker did not answer in time"
+        )),
         5 => Err(format!(
             "{operation} failed: no presentation session is registered"
         )),
@@ -1996,6 +1999,17 @@ pub fn round_trip_test_surface() -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
         Err("Limen's bundled XPC service is available only on macOS".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::status_result;
+
+    #[test]
+    fn broker_deadline_is_reported_as_a_timeout_not_a_generic_status() {
+        let error = status_result(3, "poll presentation input").unwrap_err();
+        assert!(error.contains("did not answer in time"), "{error}");
     }
 }
 

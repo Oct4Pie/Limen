@@ -88,6 +88,10 @@ static const char *const X_KEY = "x";
 static const char *const Y_KEY = "y";
 static const char *const PIXELS_KEY = "pixels";
 static const int64_t PING_TIMEOUT_NANOSECONDS = 5LL * NSEC_PER_SEC;
+/* Shorter than the VMM relay's 5 s Mach deadline (mach_relay.c
+   RELAY_TIMEOUT_MS), so a relayed call reports the broker timeout to the VMM
+   before the VMM gives up on Home itself. */
+static const int64_t BROKER_REQUEST_TIMEOUT_NANOSECONDS = 4LL * NSEC_PER_SEC;
 
 typedef struct {
     uint32_t slot;
@@ -270,11 +274,87 @@ static void surface_key(char *buffer, size_t capacity, size_t slot) {
     (void)snprintf(buffer, capacity, "surface-%zu", slot);
 }
 
+/* One outstanding broker reply. The waiter and the libxpc reply handler each
+   own one reference, so a reply that arrives after the waiter's deadline is
+   released by the handler instead of touching freed caller state. libxpc
+   always invokes the handler, with an error object if the connection is
+   cancelled, so disconnect also retires abandoned waits. */
+typedef struct {
+    pthread_mutex_t lock;
+    dispatch_semaphore_t done;
+    xpc_object_t reply;
+    int abandoned;
+    int references;
+} ReplyWait;
+
+static void reply_wait_release(ReplyWait *wait) {
+    pthread_mutex_lock(&wait->lock);
+    int remaining = --wait->references;
+    pthread_mutex_unlock(&wait->lock);
+    if (remaining != 0) {
+        return;
+    }
+    if (wait->reply != NULL) {
+        xpc_release(wait->reply);
+    }
+    dispatch_release(wait->done);
+    pthread_mutex_destroy(&wait->lock);
+    free(wait);
+}
+
+static xpc_object_t timed_out_reply(void) {
+    xpc_object_t reply = xpc_dictionary_create(NULL, NULL, 0);
+    if (reply != NULL) {
+        xpc_dictionary_set_string(reply, STATUS_KEY, STATUS_ERROR);
+        xpc_dictionary_set_int64(reply, ERROR_CODE_KEY, LIMEN_XPC_TIMED_OUT);
+    }
+    return reply;
+}
+
+/* Every broker request has a finite deadline (SAFE-04). A broker that stays
+   alive but stops answering must not wedge Home's relay worker, its
+   shutdown join, or the VMM coordinator. A late reply is discarded; the
+   caller sees LIMEN_XPC_TIMED_OUT and decides whether the session survives. */
 static xpc_object_t send_sync(PresentationClient *client, xpc_object_t request) {
     if (client == NULL || client->connection == NULL || request == NULL) {
         return NULL;
     }
-    return xpc_connection_send_message_with_reply_sync(client->connection, request);
+    ReplyWait *wait = calloc(1, sizeof(*wait));
+    if (wait == NULL) {
+        return NULL;
+    }
+    if (pthread_mutex_init(&wait->lock, NULL) != 0) {
+        free(wait);
+        return NULL;
+    }
+    wait->done = dispatch_semaphore_create(0);
+    if (wait->done == NULL) {
+        pthread_mutex_destroy(&wait->lock);
+        free(wait);
+        return NULL;
+    }
+    wait->references = 2;
+    xpc_connection_send_message_with_reply(
+        client->connection, request,
+        dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0),
+        ^(xpc_object_t reply) {
+            pthread_mutex_lock(&wait->lock);
+            if (!wait->abandoned && reply != NULL) {
+                wait->reply = xpc_retain(reply);
+            }
+            pthread_mutex_unlock(&wait->lock);
+            dispatch_semaphore_signal(wait->done);
+            reply_wait_release(wait);
+        });
+    (void)dispatch_semaphore_wait(
+        wait->done, dispatch_time(DISPATCH_TIME_NOW, BROKER_REQUEST_TIMEOUT_NANOSECONDS));
+    pthread_mutex_lock(&wait->lock);
+    xpc_object_t reply = wait->reply;
+    wait->reply = NULL;
+    wait->abandoned = 1;
+    pthread_mutex_unlock(&wait->lock);
+    reply_wait_release(wait);
+    return reply != NULL ? reply : timed_out_reply();
 }
 
 static int ready_reply(xpc_object_t reply) {
@@ -286,8 +366,9 @@ static int ready_reply(xpc_object_t reply) {
         return LIMEN_XPC_OK;
     }
     int64_t error_code = xpc_dictionary_get_int64(reply, ERROR_CODE_KEY);
-    if (error_code >= LIMEN_XPC_SESSION_NOT_REGISTERED &&
-        error_code <= LIMEN_XPC_SESSION_MISMATCH) {
+    if (error_code == LIMEN_XPC_TIMED_OUT ||
+        (error_code >= LIMEN_XPC_SESSION_NOT_REGISTERED &&
+         error_code <= LIMEN_XPC_SESSION_MISMATCH)) {
         return (int)error_code;
     }
     return LIMEN_XPC_BAD_REPLY;
