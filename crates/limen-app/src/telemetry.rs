@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 
 pub const SCHEMA_VERSION: u32 = 1;
-pub const PRIVACY_VERSION: u32 = 1;
-pub const PRIVACY_NOTICE: &str = "If you share, Limen sends the app’s Steam ID, the graphics settings used, whether it started, crashed or hung, and its frame rate.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac.";
+/// Version 2 adds public per-game totals and the 30-day limit, so people
+/// who answered version 1 are asked again.
+pub const PRIVACY_VERSION: u32 = 2;
+pub const PRIVACY_NOTICE: &str = "If you share, Limen sends the app’s Steam ID, the graphics settings used, whether it started, crashed or hung, and its frame rate.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac. Totals for each game, such as which settings work, are public. Individual summaries are deleted after 30 days.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

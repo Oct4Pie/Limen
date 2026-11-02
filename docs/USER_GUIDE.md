@@ -369,8 +369,13 @@ programs. Your current Settings sheet describes the next launch.
 ## Session records and privacy in the next pre-release
 
 Automatic summaries require an explicit Yes or No choice before the first VM
-start; neither answer is selected for you. There is currently no configured
-upload destination, so automatic summaries are not sent. Report text and log
+start; neither answer is selected for you. If you choose Share, each game
+session's summary is sent after the game ends. Summaries carry no account, file
+names, logs or anything that identifies you or your Mac, and the service keeps
+no addresses. Totals for each game, such as which settings work and how often
+it crashes, are public once at least five sessions used the same settings.
+Individual summaries are deleted after 30 days; daily totals after two years.
+Builds without an upload destination never send anything. Report text and log
 tails are separate from automatic summaries and require review before export.
 
 The first time Limen starts, before it prepares anything, it asks "Help

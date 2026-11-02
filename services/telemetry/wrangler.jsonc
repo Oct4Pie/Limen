@@ -1,0 +1,28 @@
+// Limen session-summary service. Replace database_id after
+// `wrangler d1 create limen-telemetry`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "limen-telemetry",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-15",
+  "workers_dev": true,
+  "send_metrics": false,
+  // No request logs, traces or Logpush: nothing about callers is kept.
+  "observability": { "enabled": false },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "limen-telemetry", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [
+    { "binding": "RAW", "bucket_name": "limen-telemetry-raw" }
+  ],
+  // 30 uploads a minute per address, counted in memory at the edge only.
+  "ratelimits": [
+    { "name": "UPLOAD_LIMIT", "namespace_id": "4101", "simple": { "limit": 30, "period": 60 } }
+  ],
+  "vars": {
+    "RAW_RETENTION_DAYS": "30",
+    "AGGREGATE_RETENTION_DAYS": "730",
+    "PUBLIC_MINIMUM_SESSIONS": "5"
+  },
+  "triggers": { "crons": ["17 3 * * *"] }
+}

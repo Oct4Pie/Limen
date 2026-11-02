@@ -11,9 +11,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// Set only after the owner approves the host, aggregate visibility, retention,
-/// and matching disclosure. Neither guest environment nor inherited env can set it.
-pub(crate) const APPROVED_SUMMARY_ENDPOINT: Option<&str> = None;
+/// The Cloudflare service's `/v1/events` URL, fixed when the app is built
+/// (`LIMEN_TELEMETRY_ENDPOINT`, checked by `scripts/build-macos-app`). Without
+/// it nothing uploads. Neither the guest nor the app's environment can set it.
+pub(crate) const APPROVED_SUMMARY_ENDPOINT: Option<&str> = option_env!("LIMEN_TELEMETRY_ENDPOINT");
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
@@ -299,7 +300,10 @@ mod tests {
         );
         assert!(!root.exists());
         assert_eq!(fake.calls.load(Ordering::Acquire), 0);
-        assert_eq!(APPROVED_SUMMARY_ENDPOINT, None);
+        assert!(
+            APPROVED_SUMMARY_ENDPOINT
+                .is_none_or(|url| url.starts_with("https://") && url.ends_with("/v1/events"))
+        );
     }
     #[test]
     fn undecided_and_declined_cannot_schedule_transport() {

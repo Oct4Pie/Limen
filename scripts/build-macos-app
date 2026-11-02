@@ -98,6 +98,17 @@ else
     set -- "$@" --package "$runtime_package"
     if test -n "$runtime_package_url"; then set -- "$@" --url "$runtime_package_url"; fi
 fi
+# Session summaries upload only to an endpoint fixed at build time. An unset
+# value builds an app that never uploads; an empty one must not compile in "".
+telemetry_endpoint=${LIMEN_TELEMETRY_ENDPOINT:-}
+case "$telemetry_endpoint" in
+    '') unset LIMEN_TELEMETRY_ENDPOINT ;;
+    *[!A-Za-z0-9./:_-]*)
+        echo 'LIMEN_TELEMETRY_ENDPOINT has characters a plain URL never needs' >&2; exit 2 ;;
+    https://*/v1/events) export LIMEN_TELEMETRY_ENDPOINT="$telemetry_endpoint" ;;
+    *) echo 'LIMEN_TELEMETRY_ENDPOINT must be an https:// URL ending in /v1/events' >&2; exit 2 ;;
+esac
+echo "Session summary endpoint: ${telemetry_endpoint:-none (this app never uploads)}"
 release_build=${LIMEN_RELEASE_BUILD:-0}
 if test "$release_build" = 1; then set -- "$@" --release; fi
 if test -n "${LIMEN_RUNTIME_DELTA_PACKAGE:-}"; then
