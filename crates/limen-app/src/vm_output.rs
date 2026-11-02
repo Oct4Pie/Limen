@@ -72,6 +72,16 @@ const MAX_CAPABILITY_REPORT_BYTES: usize = 128 * 1024;
 const MAX_LIBRARY_REPORT_BYTES: usize = limen_protocol::MAX_PAYLOAD_BYTES;
 pub(crate) const MAX_RETAINED_LOG_LINES: usize = 512;
 const MAX_PENDING_LOG_LINES: usize = 256;
+// Control lines bypass the noise queue but are guest-produced too, so their
+// pending queue is bounded as well: the UI's retained line count, and room
+// for several maximum-size structured reports. Library and capability
+// reports are latest-state snapshots and share one slot each; lifecycle
+// evidence (readiness, poweroff, failures) is evicted only after everything
+// else, and a drain reports how many control lines were discarded.
+const MAX_PENDING_CONTROL_LINES: usize = MAX_RETAINED_LOG_LINES;
+const MAX_PENDING_CONTROL_BYTES: usize = 8 * MAX_LIBRARY_REPORT_BYTES;
+const LATEST_STATE_REPORTS: [&str; 2] =
+    ["LIMEN_STEAM_LIBRARY_REPORT:", "LIMEN_CAPABILITIES_REPORT:"];
 const MAX_LOG_LINES_PER_DRAIN: usize = 128;
 const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -104,12 +114,61 @@ impl VmOutputBatch {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ReliableOutput {
-    lines: Vec<VmLogLine>,
+    lines: limen_core::bounded::BoundedQueue<VmLogLine>,
     activity: crate::shader_activity::ShaderActivity,
     activity_dirty: bool,
     closed: bool,
+}
+
+impl Default for ReliableOutput {
+    fn default() -> Self {
+        Self {
+            lines: limen_core::bounded::BoundedQueue::new(
+                MAX_PENDING_CONTROL_LINES,
+                MAX_PENDING_CONTROL_BYTES,
+            ),
+            activity: crate::shader_activity::ShaderActivity::default(),
+            activity_dirty: false,
+            closed: false,
+        }
+    }
+}
+
+impl ReliableOutput {
+    fn push(&mut self, line: VmLogLine) {
+        use limen_core::bounded::Retention;
+        let retention = if is_lifecycle_evidence(&line.line) {
+            Retention::Keep
+        } else {
+            Retention::Ordinary
+        };
+        let weight = line.line.len();
+        if let Some(prefix) = LATEST_STATE_REPORTS
+            .into_iter()
+            .find(|prefix| line.line.starts_with(prefix))
+        {
+            self.lines
+                .replace_or_push(line, retention, weight, |queued| {
+                    queued.line.starts_with(prefix)
+                });
+        } else {
+            self.lines.push(line, retention, weight);
+        }
+    }
+
+    fn take_lines(&mut self) -> Vec<VmLogLine> {
+        let dropped = self.lines.take_dropped();
+        let mut lines = self.lines.drain();
+        if dropped != 0 {
+            lines.push(VmLogLine {
+                stream: VmLogStream::StandardError,
+                line: format!("[dropped {dropped} VMM control lines while Home was busy]"),
+            });
+        }
+        lines
+    }
 }
 
 #[derive(Clone)]
@@ -166,7 +225,7 @@ impl OutputSender {
             || line.line.starts_with("VMM log capture failed:")
             || line.line.starts_with("Session log write failed:")
         {
-            state.lines.push(line);
+            state.push(line);
             return true;
         }
         drop(state);
@@ -256,7 +315,7 @@ impl VmOutputIngress {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         VmOutputBatch {
-            lines: std::mem::take(&mut state.lines),
+            lines: state.take_lines(),
             activity: std::mem::take(&mut state.activity_dirty).then(|| state.activity.clone()),
         }
     }
@@ -442,6 +501,22 @@ pub(crate) fn is_desktop_ready_line(line: &str) -> bool {
     line.trim_start_matches("\u{1b}[0m") == "LIMEN_LINUX_SHELL_READY"
 }
 
+/// Control lines that record how the VM or a renderer started or ended.
+/// They outlive ordinary control lines when the pending queue is full.
+fn is_lifecycle_evidence(line: &str) -> bool {
+    is_desktop_ready_line(line)
+        || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
+        || line.starts_with("LIMEN_LINUX_SHELL_FAILED:")
+        || line.starts_with("direct guest backend unavailable:")
+        || line.starts_with(limen_core::GRAPHICS_FAILURE_PREFIX)
+        || line.starts_with(limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX)
+        || line.contains("LIMEN_KK_MSC worker_failed ")
+        || line.starts_with("LIMEN_GRAPHICS_PROFILE_REJECTED:")
+        || line.starts_with("LIMEN_GRAPHICS_ROUTE_REJECTED:")
+        || line.starts_with("VMM log capture failed:")
+        || line.starts_with("Session log write failed:")
+}
+
 fn is_control_log_line(line: &str) -> bool {
     is_desktop_ready_line(line)
         || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
@@ -544,6 +619,59 @@ mod tests {
         activity.apply_ingress_snapshot(final_batch.activity.unwrap());
         assert_eq!(activity.pipeline_totals(), (0, 12005, 66077));
         assert!(ingress.pumps_finished());
+    }
+
+    #[test]
+    fn control_line_flood_is_bounded_and_keeps_lifecycle_evidence_and_latest_reports() {
+        use std::fmt::Write as _;
+        let mut stdout = String::from("LIMEN_LINUX_SHELL_READY\n");
+        for index in 0..3 * MAX_PENDING_CONTROL_LINES {
+            writeln!(stdout, "LIMEN_SSH_STATUS:{index}").unwrap();
+            writeln!(
+                stdout,
+                "LIMEN_STEAM_LIBRARY_REPORT:{{\"revision\":{index}}}"
+            )
+            .unwrap();
+        }
+        writeln!(stdout, "{}", limen_core::CLEAN_GUEST_POWEROFF_MARKER).unwrap();
+        let ingress = super::VmOutputIngress::new(std::io::Cursor::new(stdout), std::io::empty());
+        // Home is busy: nothing drains until the guest has written everything.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ingress.pumps_finished() {
+            assert!(Instant::now() < deadline, "pump did not finish");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let lines: Vec<String> = ingress
+            .drain_bounded()
+            .into_iter()
+            .map(|line| line.line)
+            .collect();
+        assert!(
+            lines.len() <= MAX_PENDING_CONTROL_LINES + 1,
+            "{}",
+            lines.len()
+        );
+        assert_eq!(lines.first().unwrap(), "LIMEN_LINUX_SHELL_READY");
+        assert!(lines.contains(&limen_core::CLEAN_GUEST_POWEROFF_MARKER.to_owned()));
+        let last = 3 * MAX_PENDING_CONTROL_LINES - 1;
+        let reports: Vec<_> = lines
+            .iter()
+            .filter(|line| line.starts_with("LIMEN_STEAM_LIBRARY_REPORT:"))
+            .collect();
+        assert_eq!(
+            reports,
+            [&format!(
+                "LIMEN_STEAM_LIBRARY_REPORT:{{\"revision\":{last}}}"
+            )]
+        );
+        assert!(lines.contains(&format!("LIMEN_SSH_STATUS:{last}")));
+        assert!(
+            lines.last().unwrap().starts_with("[dropped ")
+                && lines
+                    .last()
+                    .unwrap()
+                    .ends_with(" VMM control lines while Home was busy]")
+        );
     }
 
     #[test]

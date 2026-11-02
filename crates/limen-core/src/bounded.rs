@@ -8,12 +8,6 @@
 
 use std::collections::VecDeque;
 
-/// Text callers show where a bounded history discarded output.
-#[must_use]
-pub fn truncated_marker(what: &str, dropped: u64) -> String {
-    format!("[{what}: {dropped} earlier items truncated]")
-}
-
 /// The newest `capacity` bytes of a stream, plus the total ever written.
 #[derive(Debug, Clone)]
 pub struct ByteTail {
@@ -110,20 +104,19 @@ impl MarkerScanner {
         }
     }
 
-    /// Push one byte; returns the index of every marker it completed.
-    pub fn push(&mut self, byte: u8) -> impl Iterator<Item = usize> + '_ {
+    /// Push one byte; returns the index of every marker it completed. Every
+    /// latch is updated before returning, whatever the caller does with the
+    /// result. The vector allocates only when a marker completes.
+    pub fn push(&mut self, byte: u8) -> Vec<usize> {
         self.window.push(byte);
-        let window = &self.window;
-        self.markers
-            .iter()
-            .zip(self.seen.iter_mut())
-            .enumerate()
-            .filter_map(move |(index, (marker, seen))| {
-                (!marker.is_empty() && window.ends_with(marker)).then(|| {
-                    *seen = true;
-                    index
-                })
-            })
+        let mut completed = Vec::new();
+        for (index, (marker, seen)) in self.markers.iter().zip(&mut self.seen).enumerate() {
+            if !marker.is_empty() && self.window.ends_with(marker) {
+                *seen = true;
+                completed.push(index);
+            }
+        }
+        completed
     }
 
     /// Whether marker `index` has appeared at any point so far.
@@ -211,7 +204,8 @@ impl<T> BoundedQueue<T> {
 
     /// Replace the newest queued item `matches` accepts, keeping its place;
     /// queue `item` normally when none does. A latest-state report uses this
-    /// so a stream of snapshots occupies one slot.
+    /// so a stream of snapshots occupies one slot. A superseded snapshot is
+    /// not counted as dropped.
     pub fn replace_or_push(
         &mut self,
         item: T,
@@ -232,11 +226,15 @@ impl<T> BoundedQueue<T> {
             {
                 self.items[slot] = (item, retention.max(self.items[slot].1), weight);
                 self.weight = others + weight;
-                self.dropped = self.dropped.saturating_add(1);
                 return true;
             }
         }
         self.push(item, retention, weight)
+    }
+
+    /// Queued items in order.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.items.iter().map(|(item, _, _)| item)
     }
 
     /// Remove and return every queued item in order.
@@ -245,7 +243,7 @@ impl<T> BoundedQueue<T> {
         self.items.drain(..).map(|(item, _, _)| item).collect()
     }
 
-    /// Items evicted, replaced or refused since the last call.
+    /// Items evicted or refused since the last call.
     pub fn take_dropped(&mut self) -> u64 {
         std::mem::take(&mut self.dropped)
     }
@@ -289,11 +287,19 @@ mod tests {
         assert!(scanner.seen(0) && scanner.seen(1) && !scanner.seen(2) && !scanner.seen(9));
         // A long stream keeps the window at the longest marker.
         for _ in 0..100_000 {
-            let _ = scanner.push(b'x').count();
+            assert!(scanner.push(b'x').is_empty());
         }
         assert_eq!(scanner.window.to_vec().len(), 5);
         assert!(scanner.seen(0));
         assert_eq!(scanner.total(), 19 + 100_000);
+    }
+
+    #[test]
+    fn markers_completing_on_the_same_byte_all_latch() {
+        let mut scanner = MarkerScanner::new([&b"AB"[..], b"B"]);
+        let _ = scanner.push(b'A');
+        assert_eq!(scanner.push(b'B'), [0, 1]);
+        assert!(scanner.seen(0) && scanner.seen(1));
     }
 
     #[test]
@@ -336,10 +342,7 @@ mod tests {
         // Weight 7 + 2 + 3 > 10: the oldest ordinary item makes room.
         assert!(queue.push("tail", Retention::Ordinary, 3));
         assert_eq!(queue.drain(), ["line", "tail"]);
-        assert_eq!(queue.take_dropped(), 3);
-        assert_eq!(
-            truncated_marker("VMM control lines", 3),
-            "[VMM control lines: 3 earlier items truncated]"
-        );
+        // The oversized refusal and the eviction; replacement supersedes.
+        assert_eq!(queue.take_dropped(), 2);
     }
 }

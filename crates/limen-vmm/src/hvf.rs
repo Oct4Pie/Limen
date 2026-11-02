@@ -571,7 +571,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     let report = BootReport {
         vcpu_id: run.vcpu_id,
         completion: run.completion,
-        serial_bytes: serial.bytes.len(),
+        serial_bytes: serial.bytes_written(),
         guest_powered_off: run.guest_powered_off,
         failure: run.failure,
     };
@@ -774,18 +774,28 @@ fn query_size(operation: &str, query: unsafe extern "C" fn(*mut usize) -> i32) -
     Ok(value)
 }
 
+/// Guest UART output. Every byte is forwarded to stdout (the app's bounded
+/// log pump owns retention); the VMM keeps no history beyond the longest
+/// marker, so a guest printing forever costs constant memory and each byte
+/// is scanned once instead of re-searching everything printed so far.
 struct SerialOutput {
-    bytes: Vec<u8>,
-    marker: Vec<u8>,
+    markers: limen_core::bounded::MarkerScanner,
     goal_reached: bool,
     guest_failure: crate::guest_failure::GuestFailureMonitor,
 }
 
 impl SerialOutput {
+    const SUCCESS: usize = 0;
+    const CONTROL_READY: usize = 1;
+    const INPUT_READY: usize = 2;
+
     fn new(marker: &str) -> Self {
         Self {
-            bytes: Vec::new(),
-            marker: marker.as_bytes().to_vec(),
+            markers: limen_core::bounded::MarkerScanner::new([
+                marker.as_bytes(),
+                CONTROL_READY_MARKER,
+                INPUT_READY_MARKER,
+            ]),
             goal_reached: false,
             guest_failure: crate::guest_failure::GuestFailureMonitor::default(),
         }
@@ -794,17 +804,22 @@ impl SerialOutput {
     fn write(&mut self, byte: u8) -> Result<bool> {
         io::stdout().write_all(&[byte])?;
         io::stdout().flush()?;
-        self.bytes.push(byte);
         self.guest_failure.push(byte);
-        let matched = self.bytes.ends_with(&self.marker);
+        let matched = self.markers.push(byte).contains(&Self::SUCCESS);
         self.goal_reached |= matched;
         Ok(matched)
     }
 
-    fn contains(&self, needle: &[u8]) -> bool {
-        self.bytes
-            .windows(needle.len())
-            .any(|window| window == needle)
+    fn control_ready(&self) -> bool {
+        self.markers.seen(Self::CONTROL_READY)
+    }
+
+    fn input_ready(&self) -> bool {
+        self.markers.seen(Self::INPUT_READY)
+    }
+
+    fn bytes_written(&self) -> usize {
+        usize::try_from(self.markers.total()).unwrap_or(usize::MAX)
     }
 }
 
@@ -2116,8 +2131,7 @@ fn run_vcpus(
                 if completion.is_none()
                     && let (Some(control), Some(console)) = (control.as_mut(), console.as_mut())
                 {
-                    let probe_completed =
-                        control.poll(console, memory, serial.contains(CONTROL_READY_MARKER))?;
+                    let probe_completed = control.poll(console, memory, serial.control_ready())?;
                     if control.display_mode_ownership_changed {
                         control.display_mode_ownership_changed = false;
                         if let Some(gpu) = gpu.as_mut() {
@@ -2262,7 +2276,7 @@ fn run_vcpus(
 
                 if inject_scripted_input
                     && !inputs_injected
-                    && serial.contains(INPUT_READY_MARKER)
+                    && serial.input_ready()
                     && let Some(inputs) = inputs.as_mut()
                 {
                     for input in inputs.iter_mut().flatten() {
