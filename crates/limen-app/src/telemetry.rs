@@ -563,7 +563,7 @@ mod tests {
         // The service derives a daily sender code from the address; the
         // notice must say so, and the version must ask earlier answers again.
         assert!(PRIVACY_NOTICE.contains("anonymous code that changes every day"));
-        assert!(PRIVACY_VERSION >= 3);
+        const { assert!(PRIVACY_VERSION >= 3) };
     }
     #[test]
     #[allow(clippy::cast_precision_loss)] // Error-bound check over values far below 2^52.
