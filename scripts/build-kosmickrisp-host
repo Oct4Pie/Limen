@@ -950,7 +950,7 @@ test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 50bf2905a9ec210c
 git -C "$build_source_dir" apply "$timeline_patch"
 cp "$timeline_header" "$build_source_dir/src/kosmickrisp/bridge/limen_frame_timeline.h"
 float_upload_patch="$project_dir/patches/kosmickrisp/0167-buffer-backed-float-uploads.patch"
-float_upload_patch_sha256=a9edcf68126999c43e684c24961ca050ac622c61d95e00d25cbacb87bae0feab
+float_upload_patch_sha256=1a7c1f0f7ad8ce2ffedd9753c410b287e5f1df59c6a554cf54581c1d9220e0bc
 test "$(shasum -a 256 "$float_upload_patch" | awk '{print $1}')" = "$float_upload_patch_sha256" || exit 1
 # 0038 already keeps buffer-backed views 2D in the optional linear-input
 # profile. Its descriptor ABI stays intact; only the upload layout is shared.
