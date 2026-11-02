@@ -5,21 +5,31 @@ use std::{ffi::c_void, ptr::NonNull};
 use anyhow::{Context, Result, bail};
 
 use super::sound::{AudioFormat, AudioReceipt, AudioSink};
+use crate::audio_deadline::{OutputDeadline, StallChange};
 
 unsafe extern "C" {
     fn limen_audio_output_new(sample_rate: u32, channels: u32, bits_per_sample: u32)
     -> *mut c_void;
-    fn limen_audio_output_write(output: *mut c_void, bytes: *const u8, length: usize) -> i32;
+    fn limen_audio_output_write(
+        output: *mut c_void,
+        bytes: *const u8,
+        length: usize,
+        timeout_ms: u32,
+        accepted: *mut usize,
+    ) -> i32;
     fn limen_audio_output_free(output: *mut c_void);
     fn limen_audio_output_completed_bytes(output: *mut c_void) -> u64;
 }
 
 /// Safe Rust owner for the tiny `AudioToolbox` C bridge. The bridge owns the
 /// callback/buffer lifetime; the virtio-snd device only supplies interleaved
-/// signed PCM periods.
+/// signed PCM periods. Writes wait for native buffers only within
+/// [`OutputDeadline`]'s bound, so a stalled callback drops audio instead of
+/// stalling the VMM coordinator.
 pub(super) struct CoreAudioSink {
     output: Option<NonNull<c_void>>,
     format: Option<AudioFormat>,
+    deadline: OutputDeadline,
     bytes: u64,
     hash: u64,
 }
@@ -29,6 +39,7 @@ impl Default for CoreAudioSink {
         Self {
             output: None,
             format: None,
+            deadline: OutputDeadline::default(),
             bytes: 0,
             hash: 0xcbf2_9ce4_8422_2325,
         }
@@ -37,10 +48,7 @@ impl Default for CoreAudioSink {
 
 impl AudioSink for CoreAudioSink {
     fn completed_bytes(&self) -> u64 {
-        self.output.map_or(0, |output| {
-            // The bridge reads the callback counter under its own mutex.
-            unsafe { limen_audio_output_completed_bytes(output.as_ptr()) }
-        })
+        self.deadline.completed(self.native_completed_bytes())
     }
 
     fn write(&mut self, format: AudioFormat, pcm: &[u8]) -> Result<()> {
@@ -66,9 +74,32 @@ impl AudioSink for CoreAudioSink {
             self.format = Some(format);
         }
         let output = self.output.context("Limen audio output disappeared")?;
-        let status = unsafe { limen_audio_output_write(output.as_ptr(), pcm.as_ptr(), pcm.len()) };
+        let native_completed = self.native_completed_bytes();
+        let timeout = self.deadline.timeout(native_completed);
+        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        let mut accepted = 0_usize;
+        let status = unsafe {
+            limen_audio_output_write(
+                output.as_ptr(),
+                pcm.as_ptr(),
+                pcm.len(),
+                timeout_ms,
+                &raw mut accepted,
+            )
+        };
         if status != 0 {
             bail!("AudioToolbox output queue rejected PCM data with status {status}");
+        }
+        match self.deadline.finish(native_completed, pcm.len(), accepted) {
+            Some(StallChange::Started) => eprintln!(
+                "audio output stopped consuming within {} ms; dropping guest audio until it recovers",
+                timeout.as_millis()
+            ),
+            Some(StallChange::Recovered) => eprintln!(
+                "audio output recovered; {} guest audio bytes were dropped in total",
+                self.deadline.dropped()
+            ),
+            None => {}
         }
         self.bytes = self
             .bytes
@@ -85,6 +116,15 @@ impl AudioSink for CoreAudioSink {
         Ok(AudioReceipt {
             bytes: self.bytes,
             fnv1a64: self.hash,
+        })
+    }
+}
+
+impl CoreAudioSink {
+    fn native_completed_bytes(&self) -> u64 {
+        self.output.map_or(0, |output| {
+            // The bridge reads the callback counter under its own mutex.
+            unsafe { limen_audio_output_completed_bytes(output.as_ptr()) }
         })
     }
 }

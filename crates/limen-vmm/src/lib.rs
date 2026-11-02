@@ -16,6 +16,10 @@ use limen_disk_lease::{DiskAccess, DiskSession};
 
 #[cfg(target_os = "macos")]
 mod angle_copy;
+/// Platform-neutral deadline policy for the native audio output queue.
+#[cfg(any(test, target_os = "macos"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod audio_deadline;
 #[cfg(target_os = "macos")]
 mod clipboard;
 #[cfg(target_os = "macos")]
