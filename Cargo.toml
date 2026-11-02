@@ -5,6 +5,7 @@ members = [
   "crates/limen-cli",
   "crates/limen-core",
   "crates/limen-disk-lease",
+  "crates/limen-host-tools",
   "crates/limen-ipc-framing",
   "crates/limen-presentation-protocol",
   "crates/limen-probe",

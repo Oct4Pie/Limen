@@ -477,6 +477,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "limen-host-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+]
+
+[[package]]
 name = "limen-ipc-framing"
 version = "0.1.0"
 dependencies = [
