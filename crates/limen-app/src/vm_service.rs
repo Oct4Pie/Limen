@@ -2458,9 +2458,15 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(resources.debugfs().parent().unwrap()).unwrap();
+        // The bounded reader asks `stat` before `cat`, so answer both the way
+        // debugfs 1.47 does for a regular file of the helper's size.
+        let size = include_bytes!("../../../guest/runtime/limen-steam-autostart").len();
         std::fs::write(
             resources.debugfs(),
-            format!("#!/bin/sh\nexec /bin/cat '{}'\n", helper.display()),
+            format!(
+                "#!/bin/sh\ncase \"$2\" in\nstat*) printf 'Inode: 14   Type: regular    Mode:  0755   Flags: 0x80000\\nUser:     0   Group:     0   Project:     0   Size: {size}\\nLinks: 1   Blockcount: 8\\n' ;;\n*) exec /bin/cat '{}' ;;\nesac\n",
+                helper.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(resources.debugfs(), std::fs::Permissions::from_mode(0o755))
