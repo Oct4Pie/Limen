@@ -453,13 +453,12 @@ const ROOTS: &[&str] = &[
     // libsfdo). Without these, existing disks kept an older labwc.
     "/usr/bin/labwc",
     "/usr/share/doc/labwc/limen-build",
-    // Icons for running app_ids. The seed has no hicolor cache, so refresh
-    // removes the stale one and GTK indexes these.
+    // Icons for running app_ids. Writing them makes the directory newer than
+    // an old hicolor index, so GTK rescans it.
     "/usr/share/icons/hicolor/scalable/apps/steamwebhelper.svg",
     "/usr/share/icons/hicolor/scalable/apps/LimenTerminal.svg",
     "/usr/share/icons/hicolor/scalable/apps/limen-apps.svg",
     "/usr/share/icons/hicolor/scalable/apps/limen-quick-settings.svg",
-    "/usr/share/icons/hicolor/icon-theme.cache",
     // Chromium is bundled under /opt/limen/chromium. These entry points and
     // its managed policy make it the default browser on disks created before
     // it replaced Firefox.
@@ -1888,7 +1887,6 @@ mod tests {
         for path in [
             "/usr/bin/labwc",
             "/usr/share/applications/limen-apps.desktop",
-            "/usr/share/icons/hicolor/icon-theme.cache",
         ] {
             assert!(ROOTS.contains(&path), "{path}");
         }
