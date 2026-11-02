@@ -41,7 +41,9 @@ test "$("$python_prefix/bin/python3" --version 2>&1)" = 'Python 3.14.9' || {
     printf '%s\n' 'existing toolchain Python changed; use a fresh toolchain directory' >&2
     exit 1
 }
-"$python_prefix/bin/python3" -m pip install --quiet --require-hashes -r "$requirements"
+# Every pinned hash is a wheel; refuse source builds so no package code runs.
+"$python_prefix/bin/python3" -m pip install --quiet --disable-pip-version-check \
+    --only-binary=:all: --no-deps --require-hashes -r "$requirements"
 test "$("$python_prefix/bin/meson" --version)" = 1.12.0
 case "$("$python_prefix/bin/ninja" --version)" in
     1.13.2*) ;;
