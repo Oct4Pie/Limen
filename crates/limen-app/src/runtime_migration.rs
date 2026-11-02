@@ -453,8 +453,9 @@ const ROOTS: &[&str] = &[
     // libsfdo). Without these, existing disks kept an older labwc.
     "/usr/bin/labwc",
     "/usr/share/doc/labwc/limen-build",
-    // Icons for running app_ids. Writing them makes the directory newer than
-    // an old hicolor index, so GTK rescans it.
+    // Icons for running app_ids, outside any icon index (refresh keeps
+    // directory times, so GTK would trust a stale /usr/share index).
+    "/usr/local/share/icons",
     "/usr/share/icons/hicolor/scalable/apps/steamwebhelper.svg",
     "/usr/share/icons/hicolor/scalable/apps/LimenTerminal.svg",
     "/usr/share/icons/hicolor/scalable/apps/limen-apps.svg",
@@ -1880,6 +1881,7 @@ mod tests {
         }
         assert!(completed, "all interruption checkpoints must be exercised");
     }
+
     #[test]
     fn desktop_files_installed_by_the_runtime_builder_reach_existing_disks() {
         // Each of these regressed on refreshed disks while fresh disks had it.
@@ -1887,19 +1889,14 @@ mod tests {
         for path in [
             "/usr/bin/labwc",
             "/usr/share/applications/limen-apps.desktop",
+            "/usr/local/share/icons",
         ] {
             assert!(ROOTS.contains(&path), "{path}");
         }
-        let icons = builder
-            .split("<<'WINDOW_ICONS'\n")
-            .nth(1)
-            .and_then(|rest| rest.split("\nWINDOW_ICONS").next())
-            .expect("window icon aliases");
-        for line in icons.lines() {
-            let app_id = line.split_whitespace().next().unwrap();
-            let path = format!("/usr/share/icons/hicolor/scalable/apps/{app_id}.svg");
-            assert!(ROOTS.contains(&path.as_str()), "{path}");
-        }
+        // The app_id icon aliases must land under an owned, unindexed root.
+        assert!(
+            builder.contains("\"$stage/usr/local/share/icons/hicolor/scalable/apps/$app_id.svg\"")
+        );
     }
 
     #[test]

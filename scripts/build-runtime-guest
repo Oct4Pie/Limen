@@ -1217,12 +1217,14 @@ install -d "$stage/opt/limen/sfwbar/limen/sfwbar/icons/misc"
 install -m 0644 "$stage/usr/share/icons/Papirus/64x64/apps/application-default-icon.svg" \
     "$stage/opt/limen/sfwbar/limen/sfwbar/icons/misc/missing.svg"
 # sfwbar ignores the Icon of NoDisplay pins. Give each unmatched app_id an
-# icon of its own. Use the system theme path so labwc's switcher can resolve
-# the same names; Waybar additionally needs app_ids-mapping to desktop files.
-install -d "$stage/usr/share/icons/hicolor/scalable/apps"
+# icon of its own on a default XDG data path, so labwc's switcher resolves the
+# same names; Waybar additionally needs app_ids-mapping to desktop files.
+# /usr/local/share has no icon index. Refresh keeps directory times, so a new
+# file under /usr/share/icons/hicolor stays hidden behind its old index.
+install -d "$stage/usr/local/share/icons/hicolor/scalable/apps"
 while read -r app_id icon; do
     install -m 0644 "$stage/usr/share/icons/Papirus/64x64/apps/$icon.svg" \
-        "$stage/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+        "$stage/usr/local/share/icons/hicolor/scalable/apps/$app_id.svg"
 done <<'WINDOW_ICONS'
 steamwebhelper steam
 LimenTerminal utilities-terminal
