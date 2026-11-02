@@ -936,6 +936,8 @@ static inline void limen_metal4_record_pipeline(LimenMetal4Cache *cache, NSStrin
    [cache->gate unlock];
 }
 
+#include "limen_metal4_flexible.h"
+
 static inline id<MTLComputePipelineState>
 limen_metal4_compute(id<MTL4Compiler> compiler, MTL4ComputePipelineDescriptor *desc, NSError **error)
 {
@@ -1030,7 +1032,9 @@ limen_metal4_render_linked(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *de
    if (cache && cache->requestLogging)
       fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache->archives.count > 0);
    if (op.start) op.lookup = limen_metal4_clock();
-   id<MTLRenderPipelineState> pipeline = limen_metal4_render_task(compiler, desc, link, error);
+   BOOL flexible = NO;
+   id<MTLRenderPipelineState> pipeline = limen_flexible_render(compiler, desc, link, key, error, &flexible);
+   if (!flexible) pipeline = limen_metal4_render_task(compiler, desc, link, error);
    if (pipeline) limen_metal4_record_pipeline(cache, key);
    limen_metal4_end(cache, pipeline != nil, "render", "miss", op);
    return pipeline;

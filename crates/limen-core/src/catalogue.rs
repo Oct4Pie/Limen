@@ -433,6 +433,8 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub metal_inflight: Option<u8>,
     #[serde(default)]
+    pub flexible_pipelines: Option<bool>,
+    #[serde(default)]
     pub pipeline_futures: Option<bool>,
     #[serde(default)]
     pub pipeline_threads: Option<u8>,

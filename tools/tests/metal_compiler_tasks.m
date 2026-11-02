@@ -26,7 +26,7 @@ static atomic_int live_pipelines;
 @interface TestCompiler : NSObject {
 @public
    NSLock *lock;
-   unsigned active, peak;
+   unsigned active, peak, builds;
    BOOL fail, no_task;
 }
 - (id)device;
@@ -37,7 +37,7 @@ static atomic_int live_pipelines;
 - (void)dealloc { [lock release]; [super dealloc]; }
 - (id)device { return [[TestDevice new] autorelease]; }
 - (id)build:(NSError **)error {
-   [lock lock]; active++; peak = MAX(peak, active); [lock unlock];
+   [lock lock]; active++; builds++; peak = MAX(peak, active); [lock unlock];
    [NSThread sleepForTimeInterval:0.01];
    id pipeline = fail ? nil : [TestPipeline new];
    if (fail && error) *error = [NSError errorWithDomain:@"test" code:19 userInfo:nil];

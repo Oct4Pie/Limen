@@ -314,6 +314,8 @@ pub struct CompilerPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metal_tasks: Option<MetalTaskPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flexible_pipelines: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warm_workers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prune_emulation: Option<bool>,
