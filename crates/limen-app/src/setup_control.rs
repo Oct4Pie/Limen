@@ -18,7 +18,24 @@ use std::{
 };
 
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Most output a setup utility's result may carry back to the app.
 const MAX_CAPTURE_BYTES: u64 = 4 * 1024 * 1024;
+/// Most diagnostic output a setup utility may write while it runs. Helpers
+/// write to private temporary files that are only read back up to
+/// `MAX_CAPTURE_BYTES` afterwards, so this limit is checked on every poll:
+/// a corrupt input that makes tar, debugfs or e2fsck print forever is
+/// stopped instead of filling the Mac's disk. Filtered stderr may contain
+/// many ignorable lines, hence the headroom over the read-back limit.
+const MAX_PRODUCED_DIAGNOSTIC_BYTES: u64 = 16 * MAX_CAPTURE_BYTES;
+const EXCESSIVE_OUTPUT: &str = "Limen setup utility produced excessive diagnostic output";
+
+/// Fail once a running helper's captured output passes its limit.
+fn check_produced(file: &fs::File, limit: u64) -> Result<()> {
+    if file.metadata()?.len() > limit {
+        bail!(EXCESSIVE_OUTPUT);
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 struct ParallelDownloadProgress<'a> {
@@ -426,6 +443,8 @@ impl SetupControl {
             let mut value = None;
             let status = loop {
                 self.check_cancelled()?;
+                // Dropping `owned` on this error stops the decoder's group.
+                check_produced(&stderr, MAX_PRODUCED_DIAGNOSTIC_BYTES)?;
                 if reader
                     .as_ref()
                     .is_some_and(std::thread::ScopedJoinHandle::is_finished)
@@ -539,6 +558,11 @@ impl SetupControl {
         let mut owned = SetupChild(Some(child));
         let status = loop {
             self.check_cancelled()?;
+            // Returning drops `owned`, which kills and reaps the child. More
+            // stdout than can be returned is already a failure, so stop at
+            // that limit rather than after the child finishes.
+            check_produced(&stdout, MAX_CAPTURE_BYTES)?;
+            check_produced(&stderr, MAX_PRODUCED_DIAGNOSTIC_BYTES)?;
             if let Some((path, total)) = file_progress {
                 self.advance(
                     fs::metadata(path)
@@ -584,7 +608,7 @@ impl SetupControl {
         stdout.take(MAX_CAPTURE_BYTES + 1).read_to_end(&mut out)?;
         let err = filtered_capture(stderr, ignore_stderr)?;
         if out.len() as u64 > MAX_CAPTURE_BYTES {
-            bail!("Limen setup utility produced excessive diagnostic output");
+            bail!(EXCESSIVE_OUTPUT);
         }
         Ok(Output {
             status,
@@ -609,13 +633,13 @@ fn filtered_capture(input: impl Read, ignore: fn(&str) -> bool) -> Result<Vec<u8
             return Ok(result);
         }
         if size as u64 > MAX_CAPTURE_BYTES {
-            bail!("Limen setup utility produced excessive diagnostic output");
+            bail!(EXCESSIVE_OUTPUT);
         }
         if !std::str::from_utf8(&line).is_ok_and(ignore) {
             result.extend(line);
         }
         if result.len() as u64 > MAX_CAPTURE_BYTES {
-            bail!("Limen setup utility produced excessive diagnostic output");
+            bail!(EXCESSIVE_OUTPUT);
         }
     }
 }
@@ -946,6 +970,48 @@ mod tests {
         assert_eq!(output.status.code(), Some(7));
         assert_eq!(output.stdout, b"ok");
         assert_eq!(output.stderr, b"warning");
+    }
+
+    /// Run `operation` on a worker; fail (after cancelling) rather than hang.
+    fn finishes_promptly<T: Send + 'static>(
+        control: &SetupControl,
+        operation: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || sent.send(operation()).unwrap());
+        let result = received.recv_timeout(Duration::from_secs(20));
+        if result.is_err() {
+            control.cancel();
+        }
+        worker.join().unwrap();
+        result.expect("a helper writing endless diagnostics was not stopped")
+    }
+
+    #[test]
+    fn endless_helper_diagnostics_are_stopped_while_the_helper_runs() {
+        for script in ["yes diagnostic >&2", "yes output"] {
+            let control = SetupControl::default();
+            let worker = control.clone();
+            let error = finishes_promptly(&control, move || {
+                worker.run(Command::new("/bin/sh").args(["-c", script]), None)
+            })
+            .unwrap_err();
+            assert_eq!(error.to_string(), EXCESSIVE_OUTPUT, "{script}");
+        }
+        let control = SetupControl::default();
+        let worker = control.clone();
+        let error = finishes_promptly(&control, move || {
+            worker.stream_stdout(
+                Command::new("/bin/sh").args(["-c", "yes diagnostic >&2"]),
+                |mut source| {
+                    let mut data = Vec::new();
+                    source.read_to_end(&mut data)?;
+                    Ok(data)
+                },
+            )
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), EXCESSIVE_OUTPUT);
     }
 
     #[test]
