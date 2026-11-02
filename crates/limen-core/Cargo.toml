@@ -13,6 +13,7 @@ clap.workspace = true
 ed25519-dalek.workspace = true
 semver.workspace = true
 rand_core.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -458,6 +458,7 @@ dependencies = [
  "clap",
  "ed25519-dalek",
  "rand_core",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

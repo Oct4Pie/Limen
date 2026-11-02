@@ -4,6 +4,8 @@
 //! It is the contract between probes, per-game profiles, launchers, and reports.
 
 mod app_state;
+pub mod beneath;
+pub mod bounded;
 mod capabilities;
 mod catalogue;
 mod disk_space;
