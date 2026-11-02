@@ -128,6 +128,10 @@ struct LimenSlirp *limen_slirp_new(limen_send_packet_cb send_packet,
     state->send_packet = send_packet;
     state->opaque = opaque;
 
+    /*
+     * libslirp's restricted mode would cut off the Internet too. Keep the
+     * addresses below in step with the NAT_* constants there.
+     */
     state->config.version = 6;
     state->config.restricted = 0;
     state->config.in_enabled = true;

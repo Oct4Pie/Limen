@@ -81,9 +81,10 @@ impl NetDevice {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn internet(ssh_port: Option<u16>) -> Result<Self> {
+    pub(crate) fn internet(ssh_port: Option<u16>, local_network: bool) -> Result<Self> {
         Ok(Self::new(Box::new(super::slirp::SlirpNetworkBackend::new(
             ssh_port,
+            local_network,
         )?)))
     }
 

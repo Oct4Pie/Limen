@@ -110,6 +110,11 @@ pub struct VmPreferences {
     pub cpus: u8,
     pub memory_mib: u32,
     pub networking: bool,
+    /// Let the guest reach devices on the Mac's local network (LAN games,
+    /// local servers). Off by default; the Mac's loopback, cloud metadata
+    /// and reserved addresses stay blocked either way.
+    #[serde(default)]
+    pub local_network: bool,
     #[serde(default)]
     pub developer_ssh: bool,
     #[serde(default)]
@@ -165,6 +170,7 @@ impl Default for VmPreferences {
             cpus: 4,
             memory_mib: 8192,
             networking: true,
+            local_network: false,
             developer_ssh: false,
             developer_console: false,
             audio: true,

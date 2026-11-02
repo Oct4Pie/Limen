@@ -198,6 +198,7 @@ mod tests {
             input: true,
             network: false,
             internet: true,
+            local_network: false,
             ssh_port: None,
             console_socket: None,
             audio: true,

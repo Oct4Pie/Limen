@@ -689,6 +689,9 @@ fn direct_vmm_arguments(request: &DirectBootRequest) -> Vec<OsString> {
     if request.internet {
         arguments.push(OsString::from("--internet"));
     }
+    if request.local_network {
+        arguments.push(OsString::from("--local-network"));
+    }
     if let Some(port) = request.ssh_port {
         push_argument(&mut arguments, "--ssh-port", port.to_string());
     }
@@ -902,6 +905,7 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
         input: preferences.vm.input,
         network: false,
         internet: preferences.vm.networking,
+        local_network: preferences.vm.networking && preferences.vm.local_network,
         ssh_port: preferences
             .vm
             .developer_ssh
@@ -2042,6 +2046,9 @@ mod tests {
         assert!(arguments.contains(&OsString::from("--host-owns-force-stop")));
         assert!(arguments.contains(&OsString::from("--clipboard")));
         assert!(arguments.contains(&OsString::from("off")));
+        // Local-network access is off unless the player turns it on.
+        assert!(!request.local_network);
+        assert!(!arguments.contains(&OsString::from("--local-network")));
         // Dependency downloads are always shared, even with game logs off.
         let share = arguments.iter().position(|a| a == "--share").unwrap();
         assert!(
@@ -2106,6 +2113,41 @@ mod tests {
         request.internet = true;
         request.ssh_port = Some(0);
         assert!(request.validate().is_err());
+        request.ssh_port = None;
+        request.internet = false;
+        request.local_network = true;
+        assert!(
+            request
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("local-network access requires Internet NAT")
+        );
+    }
+
+    #[test]
+    fn local_network_access_reaches_the_vmm_only_with_networking() {
+        let directory = tempdir().unwrap();
+        let base = valid_request(directory.path());
+        let artifacts = RuntimeArtifacts {
+            kernel: base.kernel,
+            initrd: base.initrd,
+            disk: base.disk.unwrap(),
+        };
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
+        let stack = catalogue.stacks.first().unwrap();
+        let mut preferences = preferences_with_legacy_desktop();
+        preferences.vm.local_network = true;
+        let request = build_direct_boot_request(&preferences, stack, artifacts.clone()).unwrap();
+        assert!(request.local_network);
+        assert!(direct_vmm_arguments(&request).contains(&OsString::from("--local-network")));
+        preferences.vm.networking = false;
+        let request = build_direct_boot_request(&preferences, stack, artifacts).unwrap();
+        assert!(!request.local_network);
+        assert!(!direct_vmm_arguments(&request).contains(&OsString::from("--local-network")));
     }
 
     #[test]

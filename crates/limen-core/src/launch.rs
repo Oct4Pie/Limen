@@ -32,6 +32,9 @@ pub struct DirectBootRequest {
     pub input: bool,
     pub network: bool,
     pub internet: bool,
+    /// Allow local-network destinations through the Internet NAT. See
+    /// `limen_core::guest_network`; off blocks them.
+    pub local_network: bool,
     /// TCP 127.0.0.1:port to 10.0.2.15:22. No configurable bind address.
     pub ssh_port: Option<u16>,
     /// Private local recovery terminal, independent of the guest agent.
@@ -84,6 +87,9 @@ impl DirectBootRequest {
         }
         if self.network && self.internet {
             bail!("deterministic network and Internet NAT cannot both be enabled");
+        }
+        if self.local_network && !self.internet {
+            bail!("local-network access requires Internet NAT");
         }
         if self.ssh_port.is_some() && (!self.internet || self.ssh_port == Some(0)) {
             bail!("SSH requires Internet NAT and a nonzero localhost port");

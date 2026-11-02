@@ -163,6 +163,12 @@ enum Command {
         #[arg(long, conflicts_with = "network")]
         internet: bool,
 
+        /// Let the NAT reach local-network devices (LAN play). Without it the
+        /// guest reaches only Internet destinations; the Mac's loopback and
+        /// metadata addresses are blocked either way.
+        #[arg(long, requires = "internet")]
+        local_network: bool,
+
         /// Forward TCP localhost only to the guest SSH server; fails if busy.
         #[arg(long, requires = "internet", value_parser = clap::value_parser!(u16).range(1..))]
         ssh_port: Option<u16>,
@@ -362,6 +368,7 @@ fn main() -> Result<()> {
             input,
             network,
             internet,
+            local_network,
             ssh_port,
             console_socket,
             audio,
@@ -425,6 +432,7 @@ fn main() -> Result<()> {
                 input,
                 network,
                 internet,
+                local_network,
                 ssh_port,
                 console_socket,
                 audio,

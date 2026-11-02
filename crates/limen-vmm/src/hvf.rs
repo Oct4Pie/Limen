@@ -475,7 +475,10 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         .input
         .then(|| InputDevice::for_guest(inject_scripted_input));
     let mut network = if request.internet {
-        Some(NetDevice::internet(request.ssh_port)?)
+        Some(NetDevice::internet(
+            request.ssh_port,
+            request.local_network,
+        )?)
     } else {
         request.network.then(NetDevice::deterministic)
     };

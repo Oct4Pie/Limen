@@ -1068,6 +1068,19 @@ impl SettingsModel {
         usize::from(self.preferences.vm.networking)
     }
 
+    /// Local-network access for the guest: 0 is off (the default), 1 is on.
+    #[must_use]
+    pub fn selected_local_network_index(&self) -> usize {
+        usize::from(self.preferences.vm.local_network)
+    }
+
+    /// # Errors
+    /// Rejects unknown picker values.
+    pub fn select_local_network(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.local_network = enabled_from_index(index, "local network")?;
+        Ok(())
+    }
+
     #[must_use]
     pub fn selected_developer_ssh_index(&self) -> usize {
         usize::from(self.preferences.vm.developer_ssh)
@@ -2676,6 +2689,21 @@ mod tests {
             reopened.disk_size_choice_labels()[reopened.selected_disk_size_index()],
             "103 GB (Custom)"
         );
+    }
+
+    #[test]
+    fn local_network_access_defaults_off_and_persists() {
+        let (mut model, root) = model();
+        assert_eq!(model.selected_local_network_index(), 0);
+        model.select_desktop_profile(1).unwrap();
+        model
+            .change_and_save(|model| model.select_local_network(1))
+            .unwrap();
+        assert!(model.select_local_network(2).is_err());
+        let reopened =
+            SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.selected_local_network_index(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
