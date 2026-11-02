@@ -47,6 +47,7 @@ class RuntimeSeedArchiveTests(unittest.TestCase):
         self.assertEqual(self.seed.read_bytes(), self.payload)
 
     def test_canonical_seed_bytes_ignore_source_name_and_timestamp(self):
+        import io
         import tarfile
         from tools.runtime_seed import pack
         first = self.root / "first.zst"
@@ -57,6 +58,9 @@ class RuntimeSeedArchiveTests(unittest.TestCase):
         os.utime(renamed, (123, 123))
         pack(renamed, second)
         self.assertEqual(first.read_bytes(), second.read_bytes())
+        data = subprocess.check_output(["zstd", "-qdc", str(first)])
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            self.assertEqual(archive.getmember("runtime-root.ext4").mode, 0o600)
         header = tarfile.TarInfo("runtime-root.ext4")
         header.size = 32 * 1024**3
         parsed = tarfile.TarInfo.frombuf(header.tobuf(tarfile.GNU_FORMAT), "utf-8", "strict")

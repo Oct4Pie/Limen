@@ -12,7 +12,8 @@ import tarfile
 import tempfile
 
 
-POLICY = "gnu-tar-zstd-9-long27-v1"
+# v2: the disk member is 0600 so a non-root extract is private under any umask.
+POLICY = "gnu-tar-zstd-9-long27-v2"
 ENCODER_VERSION = "1.5.7"
 
 
@@ -55,7 +56,7 @@ def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
                     archive.copybufsize = 1024 * 1024
                     entry = tarfile.TarInfo("runtime-root.ext4")
                     entry.size = seed.stat().st_size
-                    entry.mode = 0o644
+                    entry.mode = 0o600
                     with seed.open("rb") as source:
                         archive.addfile(entry, source)
                 child.stdin.close()

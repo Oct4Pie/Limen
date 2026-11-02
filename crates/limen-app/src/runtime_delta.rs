@@ -26,7 +26,7 @@ use std::{
 
 const MAX_RAW: u64 = 128 * 1024_u64.pow(3);
 const MAX_SEGMENT: u64 = 1024_u64.pow(3);
-const POLICY: &str = "gnu-tar-zstd-9-long27-v1";
+const POLICY: &str = "gnu-tar-zstd-9-long27-v2";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
