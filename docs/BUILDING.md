@@ -142,17 +142,20 @@ separate steps.
 
 ## Documentation site
 
-The pages in this repository are also published as a website. To build it,
-install mdBook once and run the builder:
+The pages in this repository are also published as a website built with
+[Starlight](https://starlight.astro.build/). To build it, install Node.js 22
+or later and run the builder; it installs the locked site dependencies on
+first use:
 
 ```sh
-cargo install mdbook --version 0.5.4 --locked
 scripts/build-docs-site
+scripts/build-docs-site serve
 ```
 
-The site is written to `build/docs-site/`; open `index.html` in a browser.
-`scripts/build-docs-site check` checks the sidebar, links and privacy rules
-without mdBook. The sidebar is `docs/site/SUMMARY.md`: add new pages there.
+The site is written to `build/docs-site/`, and `serve` shows it in a
+browser on this Mac. `scripts/build-docs-site check` checks the sidebar,
+links and privacy rules without Node.js. The sidebar is
+`docs/site/SUMMARY.md`: add new pages there.
 
 ## Distribution builds
 

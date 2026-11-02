@@ -13,7 +13,7 @@ machine disks while testing.
 User-facing pages are `README.md` and the Markdown files in `docs/`. They are
 also published as a website; `docs/site/SUMMARY.md` is its sidebar, so add new
 pages there. Keep links relative so they work on both. Run
-`scripts/build-docs-site check` (or `scripts/build-docs-site` with mdBook
+`scripts/build-docs-site check` (or `scripts/build-docs-site` with Node.js
 installed) before submitting a documentation change. Write for someone who
 knows Steam but not Linux or graphics drivers, and keep technical detail in
 [How it works](docs/HOW_IT_WORKS.md).
