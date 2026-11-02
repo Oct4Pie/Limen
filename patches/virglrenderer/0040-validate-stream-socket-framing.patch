@@ -1,0 +1,392 @@
+Subject: [PATCH] proxy/server: bound Darwin stream records before receiving them
+
+The SOCK_STREAM receive paths replaced the caller's iovec capacity with the
+peer's header length, so a longer record overwrote the caller's buffer (the
+proxy's create_context and create_resource replies are on the stack). The
+proxy also accepted a short fixed reply, leaving the reply partly unset.
+Received fds leaked when a read failed after the header, and later reads
+reused the control buffer, so a second SCM_RIGHTS could overwrite them.
+
+Check the header length before receiving payload: proxy replies must be
+exactly the caller's size, as the SOCK_SEQPACKET path already requires;
+server requests must be nonzero and fit, and keep their per-opcode size
+check. Later segments get no control buffer. Every failure closes the
+received fds and shuts the stream down, since a rejected record leaves the
+stream unsynchronized. Both paths also reject more fds than requested
+(CMSG_SPACE padding admits two in a one-fd buffer on LP64 Linux) and skip
+memcpy with no fds (as upstream 06abc4f6 does for the server).
+
+
+diff --git a/server/render_socket.c b/server/render_socket.c
+index 464b24f6..dfdfa1ee 100644
+--- a/server/render_socket.c
++++ b/server/render_socket.c
+@@ -93,6 +93,24 @@ get_received_fds(const struct msghdr *msg, int *out_count)
+    return (const int *)CMSG_DATA(cmsg);
+ }
+ 
++/* Close every descriptor delivered with a message that is being rejected. */
++static void
++close_received_fds(const struct msghdr *msg)
++{
++   if (!msg->msg_control)
++      return;
++   for (const struct cmsghdr *cmsg = CMSG_FIRSTHDR(msg); cmsg;
++        cmsg = CMSG_NXTHDR((struct msghdr *)msg, (struct cmsghdr *)cmsg)) {
++      if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
++          cmsg->cmsg_len < CMSG_LEN(0))
++         continue;
++      const int *fds = (const int *)CMSG_DATA(cmsg);
++      const int count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
++      for (int i = 0; i < count; i++)
++         close(fds[i]);
++   }
++}
++
+ #ifdef __APPLE__
+ enum socket_state {
+    SOCKET_STATE_FIRST_MSG,
+@@ -105,9 +123,15 @@ static bool
+ render_socket_recvmsg(struct render_socket *socket, struct msghdr *msg, size_t *out_size)
+ {
+ #ifdef __APPLE__
+-   enum socket_state state = SOCKET_STATE_FIRST_MSG;
++   /* A stream socket has no record boundaries: each record is a length
++    * header and payload, and SCM_RIGHTS arrive with the header's first
++    * segment in the caller's control buffer.  The caller owns those fds only
++    * on success; every failure closes them and shuts the socket down,
++    * because a rejected record leaves the stream unsynchronized. */
+    struct render_context_socket_header hdr = {0};
+-   ssize_t want = sizeof(hdr);
++   const size_t capacity = msg->msg_iov[0].iov_len;
++   size_t want = sizeof(hdr);
++   bool in_header = true;
+    struct msghdr _msg = {
+       .msg_iov =
+          &(struct iovec){
+@@ -118,65 +142,75 @@ render_socket_recvmsg(struct render_socket *socket, struct msghdr *msg, size_t *
+       .msg_control = msg->msg_control,
+       .msg_controllen = msg->msg_controllen,
+    };
+-   socklen_t _msg_controllen;
++   socklen_t received_controllen = 0;
+ 
+    assert(msg->msg_iovlen == 1);
+-
+    *out_size = 0;
+-   do {
++   while (true) {
+       const ssize_t s = recvmsg(socket->fd, &_msg, MSG_CMSG_CLOEXEC);
+       if (unlikely(s < 0)) {
+          if (errno == EAGAIN || errno == EINTR)
+             continue;
+ 
+          render_log("failed to receive message: %s", strerror(errno));
+-         return false;
++         goto fail;
+       }
+       if (unlikely(s == 0)) {
+-         /* Peer closed the socket. */
+          render_log("socket disconnected");
+-         return false;
++         goto fail;
+       }
+ 
+-      if (state == SOCKET_STATE_FIRST_MSG) {
+-         _msg_controllen = _msg.msg_controllen;
+-         state = SOCKET_STATE_HEADER;
+-      } else {
+-         /* retain the cmsg from first message */
+-         assert(_msg.msg_controllen == 0);
++      if (_msg.msg_control) {
++         /* Keep the first segment's control data for the caller.  Later
++          * reads get no control buffer, so they cannot overwrite these fds;
++          * any later SCM_RIGHTS set MSG_CTRUNC and are disposed of by the
++          * kernel. */
++         received_controllen = _msg.msg_controllen;
++         _msg.msg_control = NULL;
++         _msg.msg_controllen = 0;
+       }
+ 
+       if (unlikely(_msg.msg_flags & MSG_CTRUNC)) {
+          render_log("failed to receive message: truncated");
+-
+-         int fd_count;
+-         const int *fds = get_received_fds(&_msg, &fd_count);
+-         for (int i = 0; i < fd_count; i++)
+-            close(fds[i]);
+-
+-         return false;
++         goto fail;
+       }
+ 
+-      if (s <= want) {
+-         _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + s;
+-         _msg.msg_iov[0].iov_len -= s;
+-         want -= s;
+-      }
+-
+-      if (state == SOCKET_STATE_DATA) {
+-         *out_size += s;
+-      }
+-
+-      if (!want && state == SOCKET_STATE_HEADER) {
+-         want = ntohl(hdr.length);
++      assert((size_t)s <= want);
++      _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + s;
++      _msg.msg_iov[0].iov_len -= s;
++      want -= s;
++      if (want)
++         continue;
++
++      if (in_header) {
++         const uint32_t length = ntohl(hdr.length);
++         /* Requests vary in size; the dispatcher checks each opcode's exact
++          * size.  Never receive more than the caller's buffer holds. */
++         if (unlikely(!length || length > capacity)) {
++            render_log("failed to receive message: length %u, capacity %zu", length,
++                       capacity);
++            goto fail;
++         }
++         in_header = false;
++         want = length;
+          _msg.msg_iov[0].iov_base = msg->msg_iov[0].iov_base;
+          _msg.msg_iov[0].iov_len = want;
+-         state = SOCKET_STATE_DATA;
+-      } else if (!want && state == SOCKET_STATE_DATA) {
+-         msg->msg_controllen = _msg_controllen;
+-         break;
++         continue;
+       }
+-   } while (true);
++
++      msg->msg_controllen = received_controllen;
++      *out_size = (size_t)((char *)_msg.msg_iov[0].iov_base -
++                           (char *)msg->msg_iov[0].iov_base);
++      return true;
++   }
++
++fail:
++   close_received_fds(&(struct msghdr){
++      .msg_control = msg->msg_control,
++      .msg_controllen = received_controllen,
++   });
++   shutdown(socket->fd, SHUT_RDWR);
++   return false;
+ #else
+    do {
+       const ssize_t s = recvmsg(socket->fd, msg, MSG_CMSG_CLOEXEC);
+@@ -194,10 +228,7 @@ render_socket_recvmsg(struct render_socket *socket, struct msghdr *msg, size_t *
+       if (unlikely(msg->msg_flags & (MSG_TRUNC | MSG_CTRUNC))) {
+          render_log("failed to receive message: truncated");
+ 
+-         int fd_count;
+-         const int *fds = get_received_fds(msg, &fd_count);
+-         for (int i = 0; i < fd_count; i++)
+-            close(fds[i]);
++         close_received_fds(msg);
+ 
+          return false;
+       }
+@@ -245,9 +276,16 @@ render_socket_receive_request_internal(struct render_socket *socket,
+    if (max_fd_count) {
+       int received_fd_count;
+       const int *received_fds = get_received_fds(&msg, &received_fd_count);
+-      assert(received_fd_count <= max_fd_count);
++      /* CMSG_SPACE padding can admit more fds than requested. */
++      if (unlikely(received_fd_count > max_fd_count)) {
++         render_log("failed to receive message: %d fds, expected at most %d",
++                   received_fd_count, max_fd_count);
++         close_received_fds(&msg);
++         return false;
++      }
+ 
+-      memcpy(fds, received_fds, sizeof(*fds) * received_fd_count);
++      if (received_fd_count)
++         memcpy(fds, received_fds, sizeof(*fds) * received_fd_count);
+       *out_fd_count = received_fd_count;
+    } else if (out_fd_count) {
+       *out_fd_count = 0;
+diff --git a/src/proxy/proxy_socket.c b/src/proxy/proxy_socket.c
+index f86ff832..2dae9362 100644
+--- a/src/proxy/proxy_socket.c
++++ b/src/proxy/proxy_socket.c
+@@ -131,6 +131,24 @@ get_received_fds(const struct msghdr *msg, int *out_count)
+    return (const int *)CMSG_DATA(cmsg);
+ }
+ 
++/* Close every descriptor delivered with a message that is being rejected. */
++static void
++close_received_fds(const struct msghdr *msg)
++{
++   if (!msg->msg_control)
++      return;
++   for (const struct cmsghdr *cmsg = CMSG_FIRSTHDR(msg); cmsg;
++        cmsg = CMSG_NXTHDR((struct msghdr *)msg, (struct cmsghdr *)cmsg)) {
++      if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
++          cmsg->cmsg_len < CMSG_LEN(0))
++         continue;
++      const int *fds = (const int *)CMSG_DATA(cmsg);
++      const int count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
++      for (int i = 0; i < count; i++)
++         close(fds[i]);
++   }
++}
++
+ #ifdef __APPLE__
+ enum socket_state {
+    SOCKET_STATE_FIRST_MSG,
+@@ -143,9 +161,15 @@ static bool
+ proxy_socket_recvmsg(struct proxy_socket *socket, struct msghdr *msg)
+ {
+ #ifdef __APPLE__
+-   enum socket_state state = SOCKET_STATE_FIRST_MSG;
++   /* A stream socket has no record boundaries: each record is a length
++    * header and payload, and SCM_RIGHTS arrive with the header's first
++    * segment in the caller's control buffer.  The caller owns those fds only
++    * on success; every failure closes them and shuts the socket down,
++    * because a rejected record leaves the stream unsynchronized. */
+    struct render_context_socket_header hdr = {0};
+-   ssize_t want = sizeof(hdr);
++   const size_t capacity = msg->msg_iov[0].iov_len;
++   size_t want = sizeof(hdr);
++   bool in_header = true;
+    struct msghdr _msg = {
+       .msg_iov =
+          &(struct iovec){
+@@ -156,59 +180,74 @@ proxy_socket_recvmsg(struct proxy_socket *socket, struct msghdr *msg)
+       .msg_control = msg->msg_control,
+       .msg_controllen = msg->msg_controllen,
+    };
+-   socklen_t _msg_controllen;
++   socklen_t received_controllen = 0;
+ 
+    assert(msg->msg_iovlen == 1);
+ 
+-   do {
++   while (true) {
+       const ssize_t s = recvmsg(socket->fd, &_msg, MSG_CMSG_CLOEXEC);
+       if (unlikely(s < 0)) {
+          if (errno == EAGAIN || errno == EINTR)
+             continue;
+ 
+          proxy_log("failed to receive message: %s", strerror(errno));
+-         return false;
++         goto fail;
+       }
+       if (unlikely(s == 0)) {
+          proxy_log("socket disconnected");
+-         return false;
++         goto fail;
+       }
+ 
+-      if (state == SOCKET_STATE_FIRST_MSG) {
+-         _msg_controllen = _msg.msg_controllen;
+-         state = SOCKET_STATE_HEADER;
+-      } else {
+-         /* retain the cmsg from first message */
+-         assert(_msg.msg_controllen == 0);
++      if (_msg.msg_control) {
++         /* Keep the first segment's control data for the caller.  Later
++          * reads get no control buffer, so they cannot overwrite these fds;
++          * any later SCM_RIGHTS set MSG_CTRUNC and are disposed of by the
++          * kernel. */
++         received_controllen = _msg.msg_controllen;
++         _msg.msg_control = NULL;
++         _msg.msg_controllen = 0;
+       }
+ 
+       if (unlikely(_msg.msg_flags & MSG_CTRUNC)) {
+          proxy_log("failed to receive message: truncated");
+-
+-         int fd_count;
+-         const int *fds = get_received_fds(&_msg, &fd_count);
+-         for (int i = 0; i < fd_count; i++)
+-            close(fds[i]);
+-
+-         return false;
+-      }
+-
+-      if (s <= want) {
+-         _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + s;
+-         _msg.msg_iov[0].iov_len -= s;
+-         want -= s;
++         goto fail;
+       }
+ 
+-      if (!want && state == SOCKET_STATE_HEADER) {
+-         want = ntohl(hdr.length);
++      assert((size_t)s <= want);
++      _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + s;
++      _msg.msg_iov[0].iov_len -= s;
++      want -= s;
++      if (want)
++         continue;
++
++      if (in_header) {
++         const uint32_t length = ntohl(hdr.length);
++         /* Every reply has a fixed size: reject a longer record before
++          * receiving it into the caller's buffer, and a shorter one rather
++          * than return a partly filled reply. */
++         if (unlikely(length != capacity)) {
++            proxy_log("failed to receive message: length %u, expected %zu", length,
++                      capacity);
++            goto fail;
++         }
++         in_header = false;
++         want = length;
+          _msg.msg_iov[0].iov_base = msg->msg_iov[0].iov_base;
+          _msg.msg_iov[0].iov_len = want;
+-         state = SOCKET_STATE_DATA;
+-      } else if (!want && state == SOCKET_STATE_DATA) {
+-         msg->msg_controllen = _msg_controllen;
+-         break;
++         continue;
+       }
+-   } while (true);
++
++      msg->msg_controllen = received_controllen;
++      return true;
++   }
++
++fail:
++   close_received_fds(&(struct msghdr){
++      .msg_control = msg->msg_control,
++      .msg_controllen = received_controllen,
++   });
++   shutdown(socket->fd, SHUT_RDWR);
++   return false;
+ #else
+    do {
+       const ssize_t s = recvmsg(socket->fd, msg, MSG_CMSG_CLOEXEC);
+@@ -225,10 +264,7 @@ proxy_socket_recvmsg(struct proxy_socket *socket, struct msghdr *msg)
+                    msg->msg_iov[0].iov_len != (size_t)s)) {
+          proxy_log("failed to receive message: truncated or incomplete");
+ 
+-         int fd_count;
+-         const int *fds = get_received_fds(msg, &fd_count);
+-         for (int i = 0; i < fd_count; i++)
+-            close(fds[i]);
++         close_received_fds(msg);
+ 
+          return false;
+       }
+@@ -274,9 +310,16 @@ proxy_socket_receive_reply_internal(struct proxy_socket *socket,
+    if (max_fd_count) {
+       int received_fd_count;
+       const int *received_fds = get_received_fds(&msg, &received_fd_count);
+-      assert(received_fd_count <= max_fd_count);
++      /* CMSG_SPACE padding can admit more fds than requested. */
++      if (unlikely(received_fd_count > max_fd_count)) {
++         proxy_log("failed to receive message: %d fds, expected at most %d",
++                   received_fd_count, max_fd_count);
++         close_received_fds(&msg);
++         return false;
++      }
+ 
+-      memcpy(fds, received_fds, sizeof(*fds) * received_fd_count);
++      if (received_fd_count)
++         memcpy(fds, received_fds, sizeof(*fds) * received_fd_count);
+       *out_fd_count = received_fd_count;
+    } else if (out_fd_count) {
+       *out_fd_count = 0;

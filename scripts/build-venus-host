@@ -21,6 +21,8 @@ stream_proxy_eof_patch="$project_dir/patches/virglrenderer/0005-detect-stream-pr
 stream_proxy_eof_patch_sha256=3353f6e949b9b8f81def51c067280d61d85ba5d2b20db1496a7db890d317293f
 proxy_readability_patch="$project_dir/patches/virglrenderer/0006-request-proxy-readability.patch"
 proxy_readability_patch_sha256=64c30cd74f9434187d60aed345e74d6ddad55e1dbce4b27ae9275e0f74c8a7dd
+socket_framing_patch="$project_dir/patches/virglrenderer/0040-validate-stream-socket-framing.patch"
+socket_framing_patch_sha256=f89bfceaa58f704b2726e099e912a7451b5d65db268d7e9635e8b477434ccf8c
 shared_blob_map_patch="$project_dir/patches/virglrenderer/0007-shared-blob-map-info.patch"
 shared_blob_map_patch_sha256=ebc45836d51ffe0306ba1757e704d444068e190d0a38999c3e767068565f6205
 parked_fence_patch="$project_dir/patches/virglrenderer/0008-neptune-bound-parked-fences.patch"
@@ -158,6 +160,10 @@ test "$actual_fatal_ring_patch_sha256" = "$fatal_ring_patch_sha256" || {
 actual_stream_proxy_eof_patch_sha256=$(shasum -a 256 "$stream_proxy_eof_patch" | awk '{print $1}')
 test "$(shasum -a 256 "$proxy_readability_patch" | awk '{print $1}')" = "$proxy_readability_patch_sha256" || {
     printf '%s\n' 'renderer proxy-readability patch checksum mismatch' >&2
+    exit 1
+}
+test "$(shasum -a 256 "$socket_framing_patch" | awk '{print $1}')" = "$socket_framing_patch_sha256" || {
+    printf '%s\n' 'renderer socket-framing patch checksum mismatch' >&2
     exit 1
 }
 test "$actual_stream_proxy_eof_patch_sha256" = "$stream_proxy_eof_patch_sha256" || {
@@ -331,6 +337,12 @@ else
     git -C "$source_dir" apply --check "$proxy_readability_patch"
     git -C "$source_dir" apply "$proxy_readability_patch"
 fi
+if git -C "$source_dir" apply --reverse --check "$socket_framing_patch" 2>/dev/null; then
+    :
+else
+    git -C "$source_dir" apply --check "$socket_framing_patch"
+    git -C "$source_dir" apply "$socket_framing_patch"
+fi
 if git -C "$source_dir" apply --reverse --check "$parked_fence_patch" 2>/dev/null; then
     :
 else
@@ -469,7 +481,7 @@ dependency_inputs=$(
         shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch" "$worker_waitid_patch" "$pipeline_timing_patch" "$deferred_failure_patch"
         printf '%s\n' "$lane_patch_sha256" "$bgra_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
-        printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
+        printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$socket_framing_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
     } | shasum -a 256 | awk '{print $1}'
 )
 if test -f "$build_dir/limen-dependency.inputs" &&
@@ -522,7 +534,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
     shasum -a 256 "$host_memory_patch" "$host_memory_cleanup_patch"
     shasum -a 256 "$linear_caps_patch"
     shasum -a 256 "$exact_pitch_patch"
-    shasum -a 256 "$scanout_patch" "$library_patch" "$worker_death_patch" "$fatal_ring_patch" "$stream_proxy_eof_patch" "$proxy_readability_patch" "$shared_blob_map_patch" "$parked_fence_patch" "$pnext_patch"
+    shasum -a 256 "$scanout_patch" "$library_patch" "$worker_death_patch" "$fatal_ring_patch" "$stream_proxy_eof_patch" "$proxy_readability_patch" "$socket_framing_patch" "$shared_blob_map_patch" "$parked_fence_patch" "$pnext_patch"
     shasum -a 256 "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server"
 } > "$build_dir/limen-artifacts.lock"
 
