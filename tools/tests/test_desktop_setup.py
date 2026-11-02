@@ -72,6 +72,16 @@ class WindowRuleTests(unittest.TestCase):
                       (ROOT / "guest/runtime/labwc-rc.xml").read_text())
 
 
+class SessionTests(unittest.TestCase):
+    def test_desktop_apps_never_skip_cold_draws(self):
+        # Chromium and Steam redraw only damaged regions; a skipped draw stayed
+        # blank until hovered. Games set their mode in proton-run.
+        session = (ROOT / "guest/runtime/limen-labwc-session").read_text()
+        self.assertIn("\nexport LIMEN_COLD_DRAW_MODE=off\n", session)
+        routes = (ROOT / "guest/runtime/limen-title-routes").read_text()
+        self.assertIn("exports['LIMEN_COLD_DRAW_MODE'] = mode", routes)
+
+
 class DockTests(unittest.TestCase):
     """The dock's pins, its generated menu wiring and its running indicator."""
 

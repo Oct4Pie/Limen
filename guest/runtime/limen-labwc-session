@@ -29,6 +29,11 @@ if test -z "${DBUS_SESSION_BUS_ADDRESS:-}" && test "${LIMEN_DESKTOP_DBUS:-0}" !=
 fi
 
 . /usr/local/lib/limen/graphics-profile-env
+# Skipping draws until their shaders are ready suits games, which redraw
+# every frame. The desktop, browser and Steam redraw only damaged regions,
+# so a skipped draw stays missing until hovered. proton-run sets each game's
+# own mode explicitly; everything started from the desktop draws normally.
+export LIMEN_COLD_DRAW_MODE=off
 mkdir -p "$XDG_CACHE_HOME/limen/log" "$HOME/Desktop" "$HOME/Downloads" "$HOME/Shared"
 . /usr/local/lib/limen/audio-session
 trap stop_audio_session EXIT

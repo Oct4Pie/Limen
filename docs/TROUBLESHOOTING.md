@@ -138,6 +138,30 @@ the actual GPU when you're done.
 For manual launch options, explicit `DXVK_CONFIG` keys take priority over
 Limen's choices. An explicitly empty `DXVK_CONFIG` disables generated entries.
 
+### Fixing a game with its own settings
+
+Most graphics problems can be tried one game at a time. In Library, select
+the game and choose **Settings…**; changes apply the next time it starts, and
+**Reset to Defaults** undoes them. Change one thing, restart the game, and
+check before changing the next.
+
+| What you see | Try |
+| --- | --- |
+| An effect, light or object appears a moment late in a new area | Normal with **Cold-scene effects** set to **Skip until ready** (the default). Choose **Wait briefly, then skip**, or **Off** to wait for every effect |
+| Explosions or other one-off effects never show | Turn on **Protect one-off effects** (Advanced), or set **Cold-scene effects** to **Off** |
+| Objects blink out while you look around | Turn off **Skip visibility-tested effects** (Advanced) |
+| The game freezes for a moment in every new area | Keep **Cold-scene effects** on **Skip until ready** and **Faster shader preparation** on |
+| Pauses continue long after the first visit | Turn off **Extra shader preparation** (Advanced) |
+| Wrong colours, corruption, a black screen or a crash at start | Under **Graphics**, choose another option for the graphics type the game uses |
+| The game says the GPU isn't supported | Report a different GPU (Advanced) |
+| A Direct3D 12 game asks for feature level 12_1 | Turn on the D3D12 compatibility claims (Advanced); see [below](#gpu-not-supported-or-direct3d-12-feature-level-12_1-required) |
+
+**Cold-scene effects** only suits games, which draw their whole picture every
+frame, so a skipped effect returns a frame later. The desktop, browser, Files
+and Steam's own window always draw everything. If parts of one of those stay
+blank until the pointer moves over them, that's a fault to report, not a
+setting to change.
+
 ### The first launch is very slow, or the game stutters at first
 
 Shaders are compiled the first time a game uses them, on both the guest and
@@ -149,17 +173,16 @@ finish rather than force-quitting it.
 
 ### A game is much slower than it should be
 
-Warframe's experimental **Cold-scene effects** setting may reduce freezes in
-new scenes by omitting effects while they're prepared. It defaults to Off and
-isn't recommended yet. If effects disappear, return it to Off and restart the
-game. **Protect one-off effects** can preserve some effects at the cost of
-waiting. See [the choices](USER_GUIDE.md#experimental-cold-scene-effects-warframe).
+**Cold-scene effects** reduces freezes in new scenes by omitting effects
+while they're prepared. If effects stay missing, set it to Off and restart
+the game. **Protect one-off effects** can preserve some effects at the cost of
+waiting. See [the choices](USER_GUIDE.md#cold-scene-effects).
 
-**Skip visibility-tested effects** can reduce another source of Warframe's
-cold-scene pauses, but may briefly hide objects. It's a separate experimental
-option, Off by default. Turn it off and restart if objects remain missing.
+**Skip visibility-tested effects** can reduce another source of cold-scene
+pauses, but may briefly hide objects. It's a separate option, Off by default
+except for Warframe. Turn it off and restart if objects remain missing.
 
-Keep **Background shader preparation** Off for the current Warframe candidate.
+Keep **Extra shader preparation** Off for the current Warframe candidate.
 Both On and Auto increased stutters because preparing graphics still blocks play.
 
 Check the game's Steam **Launch Options** (Properties → **General**) for
