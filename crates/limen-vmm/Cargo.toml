@@ -25,6 +25,7 @@ limen-protocol = { path = "../limen-protocol" }
 limen-renderer-protocol = { path = "../limen-renderer-protocol" }
 limen-xpc = { path = "../limen-xpc" }
 clap.workspace = true
+rustix.workspace = true
 flate2.workspace = true
 sha2.workspace = true
 serde_json.workspace = true

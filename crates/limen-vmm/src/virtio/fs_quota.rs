@@ -4,22 +4,21 @@
 
 use std::{
     collections::HashMap,
-    fs::{self, Metadata},
-    os::unix::fs::MetadataExt,
+    fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use super::{EIO, ENOSPC, errno, host_statvfs};
+use super::{Attr, EIO, ENOSPC, errno, host_statvfs};
 
 pub(super) type FileId = (u64, u64);
 
-pub(super) fn file_id(metadata: &Metadata) -> FileId {
-    (metadata.dev(), metadata.ino())
+pub(super) fn file_id(metadata: &Attr) -> FileId {
+    metadata.id()
 }
 
-fn data_bytes(metadata: &Metadata) -> u64 {
-    if metadata.is_file() || metadata.file_type().is_symlink() {
+fn data_bytes(metadata: &Attr) -> u64 {
+    if metadata.is_file() || metadata.is_symlink() {
         metadata.len()
     } else {
         0
@@ -94,7 +93,7 @@ impl Quota {
                     self.incomplete = true;
                     break;
                 };
-                self.observe_path(&path, &metadata);
+                self.observe_path(&path, &Attr::from_metadata(&metadata));
                 // One extra entry proves exhaustion without allowing an
                 // unbounded host-memory inventory of a preexisting huge tree.
                 if self.paths.len() > self.limits.entries {
@@ -111,7 +110,7 @@ impl Quota {
         }
     }
 
-    pub fn observe_path(&mut self, path: &Path, metadata: &Metadata) {
+    pub fn observe_path(&mut self, path: &Path, metadata: &Attr) {
         if path.as_os_str().is_empty() {
             return;
         }
@@ -130,7 +129,7 @@ impl Quota {
         self.observe(metadata);
     }
 
-    pub fn observe(&mut self, metadata: &Metadata) {
+    pub fn observe(&mut self, metadata: &Attr) {
         let bytes = data_bytes(metadata);
         let Some(inode) = self.inodes.get_mut(&file_id(metadata)) else {
             return;
@@ -141,7 +140,7 @@ impl Quota {
         self.consume_space(bytes.saturating_sub(before));
     }
 
-    pub fn opened(&mut self, metadata: &Metadata) -> FileId {
+    pub fn opened(&mut self, metadata: &Attr) -> FileId {
         let id = file_id(metadata);
         self.inodes.entry(id).or_default().handles += 1;
         self.observe(metadata);
@@ -212,7 +211,7 @@ impl Quota {
     pub fn check_create(
         &mut self,
         path: &Path,
-        existing: Option<&Metadata>,
+        existing: Option<&Attr>,
         bytes: u64,
     ) -> Result<(), i32> {
         self.recover_inventory();
@@ -232,7 +231,7 @@ impl Quota {
         self.check_space(bytes.saturating_add(4096))
     }
 
-    pub fn created(&mut self, path: &Path, metadata: &Metadata) {
+    pub fn created(&mut self, path: &Path, metadata: &Attr) {
         if path.as_os_str().is_empty() {
             return;
         }
@@ -243,7 +242,7 @@ impl Quota {
         }
     }
 
-    pub fn check_size(&mut self, metadata: &Metadata, size: u64) -> Result<(), i32> {
+    pub fn check_size(&mut self, metadata: &Attr, size: u64) -> Result<(), i32> {
         self.recover_inventory();
         self.observe(metadata);
         let growth = size.saturating_sub(data_bytes(metadata));
@@ -303,6 +302,10 @@ mod tests {
         }
     }
 
+    fn attr(path: &Path) -> Attr {
+        Attr::from_metadata(&fs::metadata(path).unwrap())
+    }
+
     #[test]
     fn inventory_includes_nested_files_and_counts_hard_links_once() {
         let directory = tempfile::tempdir().unwrap();
@@ -315,7 +318,7 @@ mod tests {
         assert_eq!(quota.bytes, 12);
         assert_eq!(quota.paths.len(), 4);
         assert!(!quota.incomplete);
-        let metadata = fs::metadata(root.join("a")).unwrap();
+        let metadata = attr(&root.join("a"));
         assert_eq!(quota.check_size(&metadata, 9), Err(ENOSPC));
         assert_eq!(quota.check_create(Path::new("new"), None, 0), Err(ENOSPC));
         fs::remove_file(root.join("alias")).unwrap();
@@ -335,12 +338,12 @@ mod tests {
         assert!(quota.incomplete);
         for index in 0..32 {
             let path = PathBuf::from(index.to_string());
-            let metadata = fs::metadata(root.join(&path)).unwrap();
+            let metadata = attr(&root.join(&path));
             quota.observe_path(&path, &metadata);
             assert!(quota.paths.len() <= 3);
             assert!(quota.inodes.len() <= 3);
         }
-        let metadata = fs::metadata(root.join("31")).unwrap();
+        let metadata = attr(&root.join("31"));
         let id = quota.opened(&metadata);
         assert_eq!(quota.check_size(&metadata, 2), Err(ENOSPC));
         quota.closed(id);
@@ -362,14 +365,14 @@ mod tests {
         let mut quota = Quota::new(directory.path().to_owned(), limits(100, 4));
         quota.limits.reserve = 5;
         quota.space = Some((Instant::now(), 20));
-        assert!(quota.check_size(&file.metadata().unwrap(), 15).is_ok());
+        assert!(quota.check_size(&Attr::of(&file).unwrap(), 15).is_ok());
         file.set_len(15).unwrap();
-        quota.observe(&file.metadata().unwrap());
-        assert_eq!(quota.check_size(&file.metadata().unwrap(), 16), Err(ENOSPC));
-        assert!(quota.check_size(&file.metadata().unwrap(), 0).is_ok());
+        quota.observe(&Attr::of(&file).unwrap());
+        assert_eq!(quota.check_size(&Attr::of(&file).unwrap(), 16), Err(ENOSPC));
+        assert!(quota.check_size(&Attr::of(&file).unwrap(), 0).is_ok());
         quota.limits.reserve = 0;
         quota.space = Some((Instant::now(), 0));
-        assert_eq!(quota.check_size(&file.metadata().unwrap(), 16), Err(ENOSPC));
+        assert_eq!(quota.check_size(&Attr::of(&file).unwrap(), 16), Err(ENOSPC));
         assert_eq!(file.metadata().unwrap().len(), 15);
     }
 }

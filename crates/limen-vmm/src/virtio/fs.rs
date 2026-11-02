@@ -12,14 +12,25 @@
 //! created, removed or renamed in that root, so the guest can never delete a
 //! shared Mac folder itself.
 //!
-//! Containment: every node is `<share>/<path>`, resolved against the share's
-//! canonical root.
-//! Before touching a path, the server opens its parent directory with macOS
-//! `O_NOFOLLOW_ANY`, so no component may be a symlink and a guest cannot
-//! reach outside the share through a link it created (or through a stale
-//! node whose parent was replaced by one). Final components are never
-//! followed either. Symlinks inside the share still work: the guest kernel
-//! resolves them itself, in its own namespace.
+//! Containment: every node is `<share>/<path>`. When a share is resolved its
+//! canonical root is opened once and that directory descriptor is pinned.
+//! Every operation walks from the pinned descriptor one component at a time
+//! (`limen_core::beneath`: `openat` with `O_DIRECTORY | O_NOFOLLOW`, plus
+//! macOS `O_NOFOLLOW_ANY`) to the parent directory, then acts on the final
+//! name relative to that parent descriptor: `fstatat(AT_SYMLINK_NOFOLLOW)`,
+//! `openat(O_NOFOLLOW)`, `mkdirat`, `unlinkat`, `renameat`, `linkat`,
+//! `symlinkat`, `readlinkat` and a no-follow chmod. No host path name is
+//! resolved twice, so a symlink the guest created, or a parent a host tool
+//! swaps for one between a check and the operation, cannot redirect it
+//! outside the share; the swap fails with `ELOOP`. Symlinks inside the share
+//! still work: the guest kernel resolves them itself, in its own namespace.
+//!
+//! Share roots: the pinned descriptor follows the selected folder if it is
+//! renamed on the Mac. `ShareListWatcher` re-checks each root path's identity
+//! twice a second; when the path now names another directory (the folder was
+//! deleted, replaced or moved away) the share is resolved again and treated
+//! exactly like repointing it in Settings: open handles and nodes of the old
+//! root are revoked, so no operation crosses from one root to another.
 //!
 //! Ownership: Mac owners have no meaning in the guest, so every file is
 //! presented as owned by the desktop account (uid/gid 1000); ownership
@@ -29,19 +40,23 @@
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::{OsStr, OsString},
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, File},
     io,
-    os::fd::AsRawFd,
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{FileExt, MetadataExt},
+        },
     },
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
-use limen_core::{SHARED_FOLDERS_TAG, SharedFolder};
+use limen_core::{SHARED_FOLDERS_TAG, SharedFolder, beneath};
+use rustix::fs::{AtFlags, Mode, OFlags};
 
 use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
 
@@ -128,6 +143,8 @@ const LINUX_W_OK: u32 = 2;
 
 const S_IFMT: u32 = 0o170_000;
 const S_IFREG: u32 = 0o100_000;
+const S_IFDIR: u32 = 0o040_000;
+const S_IFLNK: u32 = 0o120_000;
 
 // Linux errno values sent back to the guest.
 const EPERM: i32 = 1;
@@ -154,6 +171,8 @@ pub(crate) struct FsDevice {
     config: [u8; TAG_BYTES + 4],
     server: FuseServer,
     queue_service_pending: [bool; 2],
+    /// The requested folders, re-resolved when a root's identity changes.
+    folders: Vec<SharedFolder>,
 }
 
 impl FsDevice {
@@ -176,12 +195,14 @@ impl FsDevice {
             config,
             server,
             queue_service_pending: [false; 2],
+            folders: folders.to_vec(),
         })
     }
 
     /// Replace the share table while the guest runs. A folder that is
     /// missing now is left out (and logged) rather than failing the VM.
     pub(crate) fn set_shares(&mut self, folders: &[SharedFolder]) {
+        self.folders = folders.to_vec();
         let (shares, problems) = resolve_shares(folders);
         for problem in problems {
             eprintln!("shared folders: {problem}; leaving it out");
@@ -189,6 +210,19 @@ impl FsDevice {
         let names: Vec<_> = shares.keys().map(|name| name.to_string_lossy()).collect();
         eprintln!("shared folders now: [{}]", names.join(", "));
         self.server.set_shares(shares);
+    }
+
+    /// Re-resolve the shares when a root path no longer names the pinned
+    /// directory, so a replaced folder is revoked like a repointed one.
+    pub(crate) fn revalidate_shares(&mut self) {
+        if let Some(name) = self.server.moved_share() {
+            eprintln!(
+                "shared folders: {:?} no longer names the folder that was shared; resolving it again",
+                name.to_string_lossy()
+            );
+            let folders = self.folders.clone();
+            self.set_shares(&folders);
+        }
     }
 
     pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {
@@ -390,6 +424,7 @@ impl ShareListWatcher {
             return;
         }
         self.last_check = Instant::now();
+        device.revalidate_shares();
         let stamp = Self::stamp(&self.path);
         if stamp.is_none() || stamp == self.seen {
             return;
@@ -406,31 +441,82 @@ impl ShareListWatcher {
     }
 }
 
+/// Identity of a share root: its canonical path and the directory it named
+/// when it was opened. Handles and nodes remember it, so a root replaced at
+/// the same path counts as a different share.
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct RootKey {
+    path: PathBuf,
+    id: (u64, u64),
+}
+
+#[derive(Debug, Clone)]
 struct Share {
     root: PathBuf,
     read_only: bool,
+    id: (u64, u64),
+    /// The pinned root directory every operation in the share starts from.
+    dir: Arc<OwnedFd>,
+}
+
+impl PartialEq for Share {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root && self.read_only == other.read_only && self.id == other.id
+    }
+}
+
+impl Eq for Share {}
+
+impl Share {
+    /// Pin `root`, which must already be canonical. Opening it no-follow
+    /// fails if it was replaced by a symlink after canonicalization.
+    fn open(root: PathBuf, read_only: bool) -> io::Result<Self> {
+        let dir = rustix::fs::open(
+            &root,
+            OFlags::RDONLY | OFlags::DIRECTORY | beneath::no_follow(),
+            Mode::empty(),
+        )?;
+        let id = Attr::of(&dir)?.id();
+        Ok(Self {
+            root,
+            read_only,
+            id,
+            dir: Arc::new(dir),
+        })
+    }
+
+    fn key(&self) -> RootKey {
+        RootKey {
+            path: self.root.clone(),
+            id: self.id,
+        }
+    }
+
+    /// Whether the root path still names the pinned directory.
+    fn root_moved(&self) -> bool {
+        fs::symlink_metadata(&self.root)
+            .ok()
+            .is_none_or(|metadata| (metadata.dev(), metadata.ino()) != self.id)
+    }
 }
 
 fn resolve_shares(folders: &[SharedFolder]) -> (BTreeMap<OsString, Share>, Vec<String>) {
     let mut shares = BTreeMap::new();
     let mut problems = Vec::new();
     for folder in folders {
-        match fs::canonicalize(&folder.path) {
-            Ok(root) if root.is_dir() => {
-                shares.insert(
-                    OsString::from(&folder.name),
-                    Share {
-                        root,
-                        read_only: folder.read_only,
-                    },
-                );
+        match fs::canonicalize(&folder.path).and_then(|root| Share::open(root, folder.read_only)) {
+            Ok(share) => {
+                shares.insert(OsString::from(&folder.name), share);
             }
-            Ok(_) => problems.push(format!(
-                "shared folder {:?} is not a directory: {}",
-                folder.name,
-                folder.path.display()
-            )),
+            Err(error)
+                if error.raw_os_error() == Some(rustix::io::Errno::NOTDIR.raw_os_error()) =>
+            {
+                problems.push(format!(
+                    "shared folder {:?} is not a directory: {}",
+                    folder.name,
+                    folder.path.display()
+                ));
+            }
             Err(error) => problems.push(format!(
                 "shared folder {:?} is not available at {}: {error}",
                 folder.name,
@@ -480,15 +566,138 @@ enum Handle {
     File {
         file: File,
         share_name: OsString,
-        share_root: PathBuf,
+        share_root: RootKey,
         read_only: bool,
         quota_id: Option<quota::FileId>,
     },
     Directory {
         entries: Vec<DirectoryEntry>,
-        share: Option<(OsString, PathBuf)>,
+        share: Option<(OsString, RootKey)>,
         bytes: usize,
     },
+}
+
+/// Attributes of one host entry, read from a descriptor (`fstat`) or
+/// relative to its parent descriptor without following it (`fstatat`).
+/// Conversions match the ones `std::os::unix::fs::MetadataExt` uses, so an
+/// identity read either way compares equal.
+#[derive(Debug, Clone, Copy)]
+struct Attr {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    nlink: u64,
+    rdev: u64,
+    size: u64,
+    blocks: u64,
+    blksize: u64,
+    atime: (i64, i64),
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl Attr {
+    #[allow(
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        clippy::unnecessary_cast,
+        clippy::useless_conversion
+    )]
+    fn from_stat(stat: &rustix::fs::Stat) -> Self {
+        Self {
+            dev: stat.st_dev as u64,
+            ino: stat.st_ino as u64,
+            mode: u32::from(stat.st_mode),
+            nlink: stat.st_nlink as u64,
+            rdev: stat.st_rdev as u64,
+            size: stat.st_size as u64,
+            blocks: stat.st_blocks as u64,
+            blksize: stat.st_blksize as u64,
+            atime: (stat.st_atime as i64, stat.st_atime_nsec as i64),
+            mtime: (stat.st_mtime as i64, stat.st_mtime_nsec as i64),
+            ctime: (stat.st_ctime as i64, stat.st_ctime_nsec as i64),
+        }
+    }
+
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            mode: metadata.mode(),
+            nlink: metadata.nlink(),
+            rdev: metadata.rdev(),
+            size: metadata.size(),
+            blocks: metadata.blocks(),
+            blksize: metadata.blksize(),
+            atime: (metadata.atime(), metadata.atime_nsec()),
+            mtime: (metadata.mtime(), metadata.mtime_nsec()),
+            ctime: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+
+    fn of(file: impl AsFd) -> io::Result<Self> {
+        Ok(Self::from_stat(&rustix::fs::fstat(file)?))
+    }
+
+    const fn id(&self) -> (u64, u64) {
+        (self.dev, self.ino)
+    }
+
+    const fn kind(&self) -> u32 {
+        self.mode & S_IFMT
+    }
+
+    const fn is_file(&self) -> bool {
+        self.kind() == S_IFREG
+    }
+
+    const fn is_dir(&self) -> bool {
+        self.kind() == S_IFDIR
+    }
+
+    const fn is_symlink(&self) -> bool {
+        self.kind() == S_IFLNK
+    }
+
+    const fn len(&self) -> u64 {
+        self.size
+    }
+}
+
+/// One guest-named entry: its parent directory, already reached without
+/// following any component, and the final name (`.` for a share root).
+struct Target {
+    dir: OwnedFd,
+    name: OsString,
+}
+
+impl Target {
+    fn stat(&self) -> io::Result<Attr> {
+        Ok(Attr::from_stat(&rustix::fs::statat(
+            &self.dir,
+            &self.name,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?))
+    }
+
+    fn openat(&self, flags: OFlags, mode: u32) -> io::Result<File> {
+        Ok(File::from(rustix::fs::openat(
+            &self.dir,
+            &self.name,
+            flags | beneath::no_follow(),
+            raw_mode(mode),
+        )?))
+    }
+}
+
+/// Permission bits for `openat`/`mkdirat`/`chmod`; the type bits are dropped.
+#[allow(clippy::cast_possible_truncation, clippy::unnecessary_cast)]
+fn raw_mode(mode: u32) -> Mode {
+    Mode::from_raw_mode((mode & 0o7777) as rustix::fs::RawMode)
+}
+
+fn sys(error: rustix::io::Errno) -> i32 {
+    errno(&error.into())
 }
 
 struct FuseServer {
@@ -602,7 +811,7 @@ impl FuseServer {
                 let Some(share) = shares.get(share_name.as_os_str()) else {
                     return false;
                 };
-                if share.root != *share_root {
+                if share.key() != *share_root {
                     return false;
                 }
                 *read_only = share.read_only;
@@ -613,7 +822,7 @@ impl FuseServer {
                 ..
             } => shares
                 .get(name.as_os_str())
-                .is_some_and(|share| share.root == *root),
+                .is_some_and(|share| share.key() == *root),
             // A root listing is a snapshot of the old share table.
             Handle::Directory { share: None, .. } => unchanged,
         });
@@ -633,7 +842,7 @@ impl FuseServer {
             .filter(|(name, share)| {
                 shares
                     .get(*name)
-                    .is_none_or(|replacement| replacement.root != share.root)
+                    .is_none_or(|replacement| replacement.key() != share.key())
             })
             .map(|(name, _)| name.clone())
             .collect();
@@ -651,10 +860,14 @@ impl FuseServer {
         if shares != self.shares {
             self.root_mtime = SystemTime::now();
         }
+        let previous = &self.shares;
         self.quotas.retain(|name, quota| {
-            shares
-                .get(name)
-                .is_some_and(|share| share.root == quota.root)
+            shares.get(name).is_some_and(|share| {
+                share.root == quota.root
+                    && previous
+                        .get(name)
+                        .is_some_and(|old| old.key() == share.key())
+            })
         });
         for (name, share) in &shares {
             if let Some(limits) = name.to_str().and_then(SharedFolder::storage_limits) {
@@ -664,6 +877,14 @@ impl FuseServer {
             }
         }
         self.shares = shares;
+    }
+
+    /// The first share whose root path no longer names its pinned directory.
+    fn moved_share(&self) -> Option<OsString> {
+        self.shares
+            .iter()
+            .find(|(_, share)| share.root_moved())
+            .map(|(name, _)| name.clone())
     }
 
     /// Serve one request; `None` means the opcode takes no reply.
@@ -808,26 +1029,20 @@ impl FuseServer {
         Ok((share, components.as_path()))
     }
 
-    /// Absolute host path for a node path, after proving that no component
-    /// of its parent inside the share is a symlink.
-    fn host_path(&self, relative: &Path) -> std::result::Result<PathBuf, i32> {
+    /// Resolve a node path to its parent directory descriptor and final
+    /// name, walking from the share's pinned root without following any
+    /// component. The share root itself resolves to (`root`, `.`).
+    fn host_path(&self, relative: &Path) -> std::result::Result<Target, i32> {
         let (share, inner) = self.split(relative)?;
-        if let Some(parent) = inner.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
-                .open(share.root.join(parent))
-                .map_err(|error| errno(&error))?;
-        }
-        if inner.as_os_str().is_empty() {
-            return Ok(share.root.clone());
-        }
-        Ok(share.root.join(inner))
+        let parent = inner.parent().unwrap_or(Path::new(""));
+        let dir = beneath::open_dirs(share.dir.as_fd(), parent).map_err(|error| errno(&error))?;
+        let name = inner
+            .file_name()
+            .map_or_else(|| OsString::from("."), OsStr::to_owned);
+        Ok(Target { dir, name })
     }
 
-    fn child(&self, parent: u64, name: &OsStr) -> std::result::Result<(PathBuf, PathBuf), i32> {
+    fn child(&self, parent: u64, name: &OsStr) -> std::result::Result<(PathBuf, Target), i32> {
         let relative = self.node_path(parent)?.join(name);
         let host = self.host_path(&relative)?;
         Ok((relative, host))
@@ -840,7 +1055,7 @@ impl FuseServer {
         &self,
         parent: u64,
         name: &OsStr,
-    ) -> std::result::Result<(PathBuf, PathBuf), i32> {
+    ) -> std::result::Result<(PathBuf, Target), i32> {
         if self.node_path(parent)?.as_os_str().is_empty() {
             return Err(EPERM);
         }
@@ -853,46 +1068,28 @@ impl FuseServer {
         relative.iter().next()
     }
 
-    fn open_options() -> OpenOptions {
-        let mut options = OpenOptions::new();
-        options.custom_flags(libc::O_NOFOLLOW_ANY);
-        options
-    }
-
     /// Only regular files and directories can back guest file operations.
-    /// A path check avoids opening known devices; the descriptor check is the
-    /// authority if a host actor replaces the path before open. NONBLOCK prevents
-    /// a replacement FIFO from parking the coordinator while we check its type.
-    #[allow(unsafe_code)]
-    fn open_file(options: &mut OpenOptions, host: &Path) -> std::result::Result<File, i32> {
-        match fs::symlink_metadata(host) {
-            Ok(metadata)
-                if !metadata.is_file()
-                    && !metadata.is_dir()
-                    && !metadata.file_type().is_symlink() =>
-            {
+    /// A no-follow stat avoids opening known devices; the descriptor check is
+    /// the authority if a host actor replaces the entry before open. NONBLOCK
+    /// prevents a replacement FIFO from parking the coordinator while we
+    /// check its type, and is cleared again for ordinary I/O.
+    fn open_file(target: &Target, flags: OFlags, mode: u32) -> std::result::Result<File, i32> {
+        match target.stat() {
+            Ok(attr) if !attr.is_file() && !attr.is_dir() && !attr.is_symlink() => {
                 return Err(ENXIO);
             }
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(errno(&error)),
             _ => {}
         }
-        let file = options
-            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(host)
+        let file = target
+            .openat(flags | OFlags::NONBLOCK, mode)
             .map_err(|error| errno(&error))?;
-        let metadata = file.metadata().map_err(|error| errno(&error))?;
-        if !metadata.is_file() && !metadata.is_dir() {
+        let attr = Attr::of(&file).map_err(|error| errno(&error))?;
+        if !attr.is_file() && !attr.is_dir() {
             return Err(ENXIO);
         }
-        // SAFETY: file owns a live descriptor. F_GETFL takes no third argument;
-        // F_SETFL receives the flags just read, with only O_NONBLOCK cleared.
-        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0
-            || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) }
-                < 0
-        {
-            return Err(errno(&io::Error::last_os_error()));
-        }
+        let status = rustix::fs::fcntl_getfl(&file).map_err(sys)?;
+        rustix::fs::fcntl_setfl(&file, status - OFlags::NONBLOCK).map_err(sys)?;
         Ok(file)
     }
 
@@ -936,7 +1133,7 @@ impl FuseServer {
     fn quota_before_create(
         &mut self,
         relative: &Path,
-        host: &Path,
+        host: &Target,
         bytes: u64,
     ) -> std::result::Result<(), i32> {
         if !self.by_path.contains_key(relative) && self.nodes.len() >= self.limits.nodes {
@@ -944,8 +1141,8 @@ impl FuseServer {
         }
         let name = Self::share_name(relative).ok_or(EPERM)?;
         if let Some(quota) = self.quotas.get_mut(name) {
-            let existing = match fs::symlink_metadata(host) {
-                Ok(metadata) => Some(metadata),
+            let existing = match host.stat() {
+                Ok(attr) => Some(attr),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(errno(&error)),
             };
@@ -958,7 +1155,7 @@ impl FuseServer {
         Ok(())
     }
 
-    fn quota_observe_path(&mut self, relative: &Path, metadata: &fs::Metadata) {
+    fn quota_observe_path(&mut self, relative: &Path, metadata: &Attr) {
         if let Some(name) = Self::share_name(relative)
             && let Some(quota) = self.quotas.get_mut(name)
             && let Ok(path) = relative.strip_prefix(name)
@@ -976,7 +1173,7 @@ impl FuseServer {
     ) -> std::result::Result<(), i32> {
         let mut quota = self.quotas.get_mut(name);
         if let Some(quota) = quota.as_mut() {
-            let metadata = file.metadata().map_err(|error| errno(&error))?;
+            let metadata = Attr::of(file).map_err(|error| errno(&error))?;
             if let Some(path) = path {
                 quota.observe_path(path, &metadata);
             }
@@ -984,15 +1181,15 @@ impl FuseServer {
         }
         let result = file.set_len(size);
         if let Some(quota) = quota
-            && let Ok(metadata) = file.metadata()
+            && let Ok(metadata) = Attr::of(file)
         {
             quota.observe(&metadata);
         }
         result.map_err(|error| errno(&error))
     }
 
-    fn entry(&mut self, relative: PathBuf, host: &Path) -> Reply {
-        let metadata = fs::symlink_metadata(host).map_err(|error| errno(&error))?;
+    fn entry(&mut self, relative: PathBuf, host: &Target) -> Reply {
+        let metadata = host.stat().map_err(|error| errno(&error))?;
         self.quota_observe_path(&relative, &metadata);
         let read_only = self.read_only(&relative);
         let node = self.remember(relative)?;
@@ -1015,7 +1212,7 @@ impl FuseServer {
         out
     }
 
-    fn attr_reply(metadata: &fs::Metadata, read_only: bool) -> Vec<u8> {
+    fn attr_reply(metadata: &Attr, read_only: bool) -> Vec<u8> {
         let mut out = Self::attr_header();
         Self::push_attr(&mut out, metadata, read_only);
         out
@@ -1049,17 +1246,17 @@ impl FuseServer {
         out
     }
 
-    fn push_attr(out: &mut Vec<u8>, metadata: &fs::Metadata, read_only: bool) {
-        let mut mode = metadata.mode();
+    fn push_attr(out: &mut Vec<u8>, metadata: &Attr, read_only: bool) {
+        let mut mode = metadata.mode;
         if read_only {
             mode &= !0o222;
         }
-        let (atime, atime_nanos) = fuse_timestamp_fields(metadata.atime(), metadata.atime_nsec());
-        let (mtime, mtime_nanos) = fuse_timestamp_fields(metadata.mtime(), metadata.mtime_nsec());
-        let (ctime, ctime_nanos) = fuse_timestamp_fields(metadata.ctime(), metadata.ctime_nsec());
-        out.extend_from_slice(&metadata.ino().to_le_bytes());
-        out.extend_from_slice(&metadata.size().to_le_bytes());
-        out.extend_from_slice(&metadata.blocks().to_le_bytes());
+        let (atime, atime_nanos) = fuse_timestamp_fields(metadata.atime.0, metadata.atime.1);
+        let (mtime, mtime_nanos) = fuse_timestamp_fields(metadata.mtime.0, metadata.mtime.1);
+        let (ctime, ctime_nanos) = fuse_timestamp_fields(metadata.ctime.0, metadata.ctime.1);
+        out.extend_from_slice(&metadata.ino.to_le_bytes());
+        out.extend_from_slice(&metadata.size.to_le_bytes());
+        out.extend_from_slice(&metadata.blocks.to_le_bytes());
         out.extend_from_slice(&atime.to_le_bytes());
         out.extend_from_slice(&mtime.to_le_bytes());
         out.extend_from_slice(&ctime.to_le_bytes());
@@ -1068,15 +1265,15 @@ impl FuseServer {
         out.extend_from_slice(&ctime_nanos.to_le_bytes());
         out.extend_from_slice(&mode.to_le_bytes());
         out.extend_from_slice(
-            &u32::try_from(metadata.nlink())
+            &u32::try_from(metadata.nlink)
                 .unwrap_or(u32::MAX)
                 .to_le_bytes(),
         );
         out.extend_from_slice(&GUEST_OWNER.to_le_bytes());
         out.extend_from_slice(&GUEST_OWNER.to_le_bytes());
-        out.extend_from_slice(&u32::try_from(metadata.rdev()).unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(&u32::try_from(metadata.rdev).unwrap_or(0).to_le_bytes());
         out.extend_from_slice(
-            &u32::try_from(metadata.blksize())
+            &u32::try_from(metadata.blksize)
                 .unwrap_or(4096)
                 .to_le_bytes(),
         );
@@ -1088,9 +1285,9 @@ impl FuseServer {
         self.entry(relative, &host)
     }
 
-    fn metadata(&self, node: u64) -> std::result::Result<fs::Metadata, i32> {
+    fn metadata(&self, node: u64) -> std::result::Result<Attr, i32> {
         let host = self.host_path(self.node_path(node)?)?;
-        fs::symlink_metadata(host).map_err(|error| errno(&error))
+        host.stat().map_err(|error| errno(&error))
     }
 
     fn file_handle(&self, handle: u64) -> std::result::Result<&File, i32> {
@@ -1119,11 +1316,11 @@ impl FuseServer {
 
     fn new_file_handle(&mut self, file: File, relative: &Path) -> std::result::Result<Handle, i32> {
         let (share, _) = self.split(relative)?;
-        let share_root = share.root.clone();
+        let share_root = share.key();
         let read_only = share.read_only;
         let share_name = relative.iter().next().ok_or(EPERM)?.to_owned();
         let quota_id = if let Some(quota) = self.quotas.get_mut(&share_name) {
-            let metadata = file.metadata().map_err(|error| errno(&error))?;
+            let metadata = Attr::of(&file).map_err(|error| errno(&error))?;
             quota.observe_path(
                 relative.strip_prefix(&share_name).map_err(|_| EINVAL)?,
                 &metadata,
@@ -1150,9 +1347,7 @@ impl FuseServer {
             return Ok(self.root_attr_reply());
         }
         let metadata = if flags & FUSE_GETATTR_FH != 0 && self.file_handle(handle).is_ok() {
-            self.file_handle(handle)?
-                .metadata()
-                .map_err(|error| errno(&error))?
+            Attr::of(self.file_handle(handle)?).map_err(|error| errno(&error))?
         } else {
             self.metadata(node)?
         };
@@ -1187,8 +1382,7 @@ impl FuseServer {
             self.require_writable(&relative)?;
         }
         let host = self.host_path(&relative)?;
-        let is_link =
-            fs::symlink_metadata(&host).is_ok_and(|metadata| metadata.file_type().is_symlink());
+        let is_link = host.stat().is_ok_and(|attr| attr.is_symlink());
         // Validate requested timestamps before chmod/truncate can change the file.
         // Fields omitted by the valid mask are ignored, including their nanoseconds.
         let times = if valid & (FATTR_ATIME | FATTR_MTIME) != 0 && !is_link {
@@ -1212,8 +1406,7 @@ impl FuseServer {
             None
         };
         if valid & FATTR_MODE != 0 && !is_link {
-            fs::set_permissions(&host, fs::Permissions::from_mode(mode & 0o7777))
-                .map_err(|error| errno(&error))?;
+            chmod_no_follow(&host, mode)?;
         }
         if valid & FATTR_SIZE != 0 {
             if valid & FATTR_FH != 0 {
@@ -1230,7 +1423,7 @@ impl FuseServer {
             } else {
                 let owner = Self::share_name(&relative).ok_or(EPERM)?;
                 check_share_file_size(owner, size)?;
-                let file = Self::open_file(Self::open_options().write(true), &host)?;
+                let file = Self::open_file(&host, OFlags::WRONLY, 0)?;
                 self.resize_file(
                     owner,
                     Some(relative.strip_prefix(owner).map_err(|_| EINVAL)?),
@@ -1240,18 +1433,18 @@ impl FuseServer {
             }
         }
         if let Some(times) = times {
-            Self::open_file(Self::open_options().read(true), &host)?
+            Self::open_file(&host, OFlags::RDONLY, 0)?
                 .set_times(times)
                 .map_err(|error| errno(&error))?;
         }
-        let metadata = fs::symlink_metadata(&host).map_err(|error| errno(&error))?;
+        let metadata = host.stat().map_err(|error| errno(&error))?;
         Ok(Self::attr_reply(&metadata, self.read_only(&relative)))
     }
 
     fn readlink(&mut self, node: u64) -> Reply {
         let host = self.host_path(self.node_path(node)?)?;
-        let target = fs::read_link(host).map_err(|error| errno(&error))?;
-        Ok(target.into_os_string().into_vec())
+        let target = rustix::fs::readlinkat(&host.dir, &host.name, Vec::new()).map_err(sys)?;
+        Ok(target.into_bytes())
     }
 
     fn symlink(&mut self, parent: u64, body: &mut Body<'_>) -> Reply {
@@ -1259,7 +1452,7 @@ impl FuseServer {
         let target = OsStr::from_bytes(body.bytes_until_nul()?);
         let (relative, host) = self.child_to_change(parent, name)?;
         self.quota_before_create(&relative, &host, target.len() as u64)?;
-        std::os::unix::fs::symlink(target, &host).map_err(|error| errno(&error))?;
+        rustix::fs::symlinkat(target, &host.dir, &host.name).map_err(sys)?;
         self.entry(relative, &host)
     }
 
@@ -1274,12 +1467,11 @@ impl FuseServer {
             return Err(EPERM);
         }
         self.quota_before_create(&relative, &host, 0)?;
-        Self::open_options()
-            .write(true)
-            .create_new(true)
-            .mode(mode & !umask & 0o7777)
-            .open(&host)
-            .map_err(|error| errno(&error))?;
+        host.openat(
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+            mode & !umask,
+        )
+        .map_err(|error| errno(&error))?;
         self.entry(relative, &host)
     }
 
@@ -1289,10 +1481,7 @@ impl FuseServer {
         let name = body.name()?;
         let (relative, host) = self.child_to_change(parent, name)?;
         self.quota_before_create(&relative, &host, 0)?;
-        DirBuilder::new()
-            .mode(mode & !umask & 0o7777)
-            .create(&host)
-            .map_err(|error| errno(&error))?;
+        rustix::fs::mkdirat(&host.dir, &host.name, raw_mode(mode & !umask)).map_err(sys)?;
         self.entry(relative, &host)
     }
 
@@ -1306,12 +1495,12 @@ impl FuseServer {
 
     fn remove(&mut self, parent: u64, name: &OsStr, directory: bool) -> Reply {
         let (relative, host) = self.child_to_change(parent, name)?;
-        if directory {
-            fs::remove_dir(&host)
+        let flags = if directory {
+            AtFlags::REMOVEDIR
         } else {
-            fs::remove_file(&host)
-        }
-        .map_err(|error| errno(&error))?;
+            AtFlags::empty()
+        };
+        rustix::fs::unlinkat(&host.dir, &host.name, flags).map_err(sys)?;
         self.detach(&relative);
         if let Some(name) = Self::share_name(&relative)
             && let Some(quota) = self.quotas.get_mut(name)
@@ -1341,14 +1530,12 @@ impl FuseServer {
         if Self::share_name(&old_relative) != Self::share_name(&new_relative) {
             return Err(EXDEV);
         }
-        if flags & RENAME_NOREPLACE != 0 && fs::symlink_metadata(&new_host).is_ok() {
-            return Err(EEXIST);
-        }
-        let same_inode = fs::symlink_metadata(&old_host)
+        let same_inode = old_host
+            .stat()
             .ok()
-            .zip(fs::symlink_metadata(&new_host).ok())
-            .is_some_and(|(old, new)| quota::file_id(&old) == quota::file_id(&new));
-        fs::rename(&old_host, &new_host).map_err(|error| errno(&error))?;
+            .zip(new_host.stat().ok())
+            .is_some_and(|(old, new)| old.id() == new.id());
+        rename_at(&old_host, &new_host, flags & RENAME_NOREPLACE != 0)?;
         if old_relative == new_relative || same_inode {
             return Ok(Vec::new());
         }
@@ -1398,7 +1585,15 @@ impl FuseServer {
             return Err(EXDEV);
         }
         self.quota_before_create(&relative, &host, 0)?;
-        fs::hard_link(&source_host, &host).map_err(|error| errno(&error))?;
+        // linkat without AT_SYMLINK_FOLLOW links a symlink itself, never its target.
+        rustix::fs::linkat(
+            &source_host.dir,
+            &source_host.name,
+            &host.dir,
+            &host.name,
+            AtFlags::empty(),
+        )
+        .map_err(sys)?;
         self.entry(relative, &host)
     }
 
@@ -1456,22 +1651,18 @@ impl FuseServer {
         Ok(out)
     }
 
-    fn options_for(&self, relative: &Path, flags: u32) -> std::result::Result<OpenOptions, i32> {
-        let mut options = Self::open_options();
+    fn access_flags(&self, relative: &Path, flags: u32) -> std::result::Result<OFlags, i32> {
         match flags & LINUX_O_ACCMODE {
             LINUX_O_WRONLY => {
                 self.require_writable(relative)?;
-                options.write(true);
+                Ok(OFlags::WRONLY)
             }
             LINUX_O_RDWR => {
                 self.require_writable(relative)?;
-                options.read(true).write(true);
+                Ok(OFlags::RDWR)
             }
-            _ => {
-                options.read(true);
-            }
+            _ => Ok(OFlags::RDONLY),
         }
-        Ok(options)
     }
 
     fn open(&mut self, node: u64, body: &mut Body<'_>) -> Reply {
@@ -1479,7 +1670,7 @@ impl FuseServer {
         let flags = body.u32()?;
         let relative = self.node_path(node)?.to_owned();
         let host = self.host_path(&relative)?;
-        let file = Self::open_file(&mut self.options_for(&relative, flags)?, &host)?;
+        let file = Self::open_file(&host, self.access_flags(&relative, flags)?, 0)?;
         if flags & LINUX_O_TRUNC != 0 {
             file.set_len(0).map_err(|error| errno(&error))?;
         }
@@ -1498,17 +1689,18 @@ impl FuseServer {
         let name = body.name()?;
         let (relative, host) = self.child_to_change(parent, name)?;
         self.quota_before_create(&relative, &host, 0)?;
-        let mut options = self.options_for(&relative, flags)?;
+        let mut access = self.access_flags(&relative, flags)?;
         if flags & LINUX_O_ACCMODE == 0 {
-            // O_CREAT|O_RDONLY still has to create the file.
-            options.write(true);
+            // O_CREAT|O_RDONLY still has to create the file; std's
+            // create(true) required write access the same way.
+            access = OFlags::RDWR;
         }
-        if flags & LINUX_O_EXCL != 0 {
-            options.create_new(true);
+        let create = if flags & LINUX_O_EXCL != 0 {
+            OFlags::CREATE | OFlags::EXCL
         } else {
-            options.create(true);
-        }
-        let file = Self::open_file(options.mode(mode & !umask & 0o7777), &host)?;
+            OFlags::CREATE
+        };
+        let file = Self::open_file(&host, access | create, mode & !umask)?;
         // Do not truncate until the opened descriptor has passed its type check.
         if flags & LINUX_O_TRUNC != 0 {
             file.set_len(0).map_err(|error| errno(&error))?;
@@ -1560,13 +1752,13 @@ impl FuseServer {
         }
         let mut quota = self.quotas.get_mut(share_name);
         if let Some(quota) = quota.as_mut() {
-            let metadata = file.metadata().map_err(|error| errno(&error))?;
+            let metadata = Attr::of(file).map_err(|error| errno(&error))?;
             quota.check_size(&metadata, end.max(metadata.len()))?;
         }
         let result = file.write_all_at(data, offset);
         // Even an error can follow a partial write: charge the actual size.
         if let Some(quota) = quota
-            && let Ok(metadata) = file.metadata()
+            && let Ok(metadata) = Attr::of(file)
         {
             quota.observe(&metadata);
         }
@@ -1593,15 +1785,15 @@ impl FuseServer {
     fn statfs(&mut self, node: u64) -> Reply {
         // The synthetic root reports the first share's volume.
         let relative = self.node_path(node)?;
-        let root = match self.split(relative) {
-            Ok((share, _)) => share.root.clone(),
-            Err(_) => self
-                .shares
-                .values()
-                .next()
-                .map_or_else(|| PathBuf::from("/"), |share| share.root.clone()),
+        let share = match self.split(relative) {
+            Ok((share, _)) => Some(share),
+            Err(_) => self.shares.values().next(),
         };
-        let stats = host_statvfs(&root).map_err(|error| errno(&error))?;
+        let stats = match share {
+            Some(share) => rustix::fs::fstatvfs(share.dir.as_fd()).map(VolumeStats::from),
+            None => rustix::fs::statvfs("/").map(VolumeStats::from),
+        }
+        .map_err(sys)?;
         let mut out = Vec::with_capacity(80);
         for value in [
             stats.blocks,
@@ -1647,40 +1839,36 @@ impl FuseServer {
             );
         }
         let host = self.host_path(&relative)?;
-        // Prove the directory itself is not a symlink before listing it.
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
-            .open(&host)
-            .map_err(|error| errno(&error))?;
+        // List the opened descriptor, never the path: the directory itself
+        // must not be a symlink.
+        let directory = if host.name == "." {
+            beneath::open_dirs(&host.dir, Path::new(""))
+        } else {
+            beneath::open_dir(&host.dir, &host.name)
+        }
+        .map_err(|error| errno(&error))?;
         let mut entries = vec![dot("."), dot("..")];
         let mut bytes: usize = entries.iter().map(directory_entry_bytes).sum();
         self.check_directory_bytes(bytes)?;
-        for entry in fs::read_dir(&host).map_err(|error| errno(&error))? {
-            let entry = entry.map_err(|error| errno(&error))?;
-            let kind = entry.file_type().map_or(0, |kind| {
-                use std::os::unix::fs::FileTypeExt;
-                if kind.is_dir() {
-                    4
-                } else if kind.is_file() {
-                    8
-                } else if kind.is_symlink() {
-                    10
-                } else if kind.is_fifo() {
-                    1
-                } else if kind.is_char_device() {
-                    2
-                } else if kind.is_block_device() {
-                    6
-                } else if kind.is_socket() {
-                    12
-                } else {
-                    0
-                }
-            });
+        for entry in rustix::fs::Dir::read_from(&directory).map_err(sys)? {
+            let entry = entry.map_err(sys)?;
+            let name = OsStr::from_bytes(entry.file_name().to_bytes());
+            if name == "." || name == ".." {
+                continue;
+            }
+            let kind = match entry.file_type() {
+                rustix::fs::FileType::Directory => 4,
+                rustix::fs::FileType::RegularFile => 8,
+                rustix::fs::FileType::Symlink => 10,
+                rustix::fs::FileType::Fifo => 1,
+                rustix::fs::FileType::CharacterDevice => 2,
+                rustix::fs::FileType::BlockDevice => 6,
+                rustix::fs::FileType::Socket => 12,
+                rustix::fs::FileType::Unknown => 0,
+            };
             let entry = DirectoryEntry {
-                name: entry.file_name(),
-                ino: std::os::unix::fs::DirEntryExt::ino(&entry),
+                name: name.to_owned(),
+                ino: entry.ino(),
                 kind,
             };
             bytes = bytes
@@ -1690,10 +1878,7 @@ impl FuseServer {
             entries.push(entry);
         }
         let (share, _) = self.split(&relative)?;
-        let owner = (
-            relative.iter().next().ok_or(EPERM)?.to_owned(),
-            share.root.clone(),
-        );
+        let owner = (relative.iter().next().ok_or(EPERM)?.to_owned(), share.key());
         self.open_reply(
             Handle::Directory {
                 entries,
@@ -1804,7 +1989,16 @@ fn reply(unique: u64, error: i32, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Translate a macOS errno into the Linux value the guest expects. The
+/// classic values 1-34 agree; most later ones differ. A Linux host (used
+/// only to run these tests) already speaks the guest's numbering.
+#[cfg(not(target_vendor = "apple"))]
+fn errno(error: &io::Error) -> i32 {
+    error.raw_os_error().unwrap_or(EIO)
+}
+
+/// Translate a macOS errno into the Linux value the guest expects. The
 /// classic values 1-34 agree; most later ones differ.
+#[cfg(target_vendor = "apple")]
 fn errno(error: &io::Error) -> i32 {
     match error.raw_os_error() {
         Some(code @ 1..=34) => code,
@@ -1834,27 +2028,71 @@ struct VolumeStats {
     fragment_size: u32,
 }
 
-#[allow(unsafe_code)]
-fn host_statvfs(path: &Path) -> io::Result<VolumeStats> {
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
-    // SAFETY: `path` is NUL-terminated and `stats` points to writable storage
-    // of the type statvfs(3) fills.
-    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
+impl From<rustix::fs::StatVfs> for VolumeStats {
+    fn from(stats: rustix::fs::StatVfs) -> Self {
+        Self {
+            blocks: stats.f_blocks,
+            free: stats.f_bfree,
+            available: stats.f_bavail,
+            files: stats.f_files,
+            free_files: stats.f_ffree,
+            block_size: u32::try_from(stats.f_bsize).unwrap_or(4096),
+            fragment_size: u32::try_from(stats.f_frsize).unwrap_or(4096),
+        }
     }
-    // SAFETY: statvfs returned success, so the structure is initialized.
-    let stats = unsafe { stats.assume_init() };
-    Ok(VolumeStats {
-        blocks: u64::from(stats.f_blocks),
-        free: u64::from(stats.f_bfree),
-        available: u64::from(stats.f_bavail),
-        files: u64::from(stats.f_files),
-        free_files: u64::from(stats.f_ffree),
-        block_size: u32::try_from(stats.f_bsize).unwrap_or(4096),
-        fragment_size: u32::try_from(stats.f_frsize).unwrap_or(4096),
-    })
+}
+
+fn host_statvfs(path: &Path) -> io::Result<VolumeStats> {
+    Ok(rustix::fs::statvfs(path)?.into())
+}
+
+/// Change permission bits without following a symlink that replaced the
+/// entry after its type was checked. macOS supports `AT_SYMLINK_NOFOLLOW`
+/// for `fchmodat`; Linux (used only to run these tests) does not, so there
+/// the entry is opened no-follow and changed through its descriptor.
+fn chmod_no_follow(target: &Target, mode: u32) -> std::result::Result<(), i32> {
+    #[cfg(target_vendor = "apple")]
+    {
+        rustix::fs::chmodat(
+            &target.dir,
+            &target.name,
+            raw_mode(mode),
+            AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .map_err(sys)
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let file = target
+            .openat(OFlags::RDONLY | OFlags::NONBLOCK, 0)
+            .map_err(|error| errno(&error))?;
+        rustix::fs::fchmod(&file, raw_mode(mode)).map_err(sys)
+    }
+}
+
+/// Rename between two already-resolved parents. `RENAME_NOREPLACE` maps to
+/// the atomic exclusive rename (`renameatx_np(RENAME_EXCL)` on macOS); a
+/// volume that cannot do that falls back to check-then-rename, as before.
+fn rename_at(old: &Target, new: &Target, no_replace: bool) -> std::result::Result<(), i32> {
+    if no_replace {
+        match rustix::fs::renameat_with(
+            &old.dir,
+            &old.name,
+            &new.dir,
+            &new.name,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
+            Err(
+                rustix::io::Errno::NOTSUP | rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS,
+            ) => {
+                if new.stat().is_ok() {
+                    return Err(EEXIST);
+                }
+            }
+            result => return result.map_err(sys),
+        }
+    }
+    rustix::fs::renameat(&old.dir, &old.name, &new.dir, &new.name).map_err(sys)
 }
 
 #[cfg(test)]
@@ -2003,10 +2241,7 @@ mod tests {
         let mut server = FuseServer::new();
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),
-            Share {
-                root: root.clone(),
-                read_only,
-            },
+            Share::open(root.clone(), read_only).unwrap(),
         )]));
         let share = u64_at(
             &call(&mut server, LOOKUP, ROOT_NODE, &name("s")).unwrap(),
@@ -2019,10 +2254,7 @@ mod tests {
         let (directory, mut server, _, root) = server(false);
         server.set_shares(BTreeMap::from([(
             OsString::from(limen_core::GAME_LOGS_SHARE),
-            Share {
-                root: root.clone(),
-                read_only: false,
-            },
+            Share::open(root.clone(), false).unwrap(),
         )]));
         server
             .quotas
@@ -2170,10 +2402,7 @@ mod tests {
         let mut shares = server.shares.clone();
         shares.insert(
             OsString::from("ordinary"),
-            Share {
-                root: ordinary.clone(),
-                read_only: false,
-            },
+            Share::open(ordinary.clone(), false).unwrap(),
         );
         server.set_shares(shares);
         let other_share = u64_at(
@@ -2304,18 +2533,10 @@ mod tests {
         body
     }
 
-    #[allow(unsafe_code)]
     fn assert_regular_file_behavior(server: &mut FuseServer, share: u64, root: &Path) {
         let (node, handle) = create(server, share, "ordinary");
-        // SAFETY: the server owns this live regular-file descriptor.
-        let flags = unsafe {
-            libc::fcntl(
-                server.file_handle(handle).unwrap().as_raw_fd(),
-                libc::F_GETFL,
-            )
-        };
-        assert!(flags >= 0);
-        assert_eq!(flags & libc::O_NONBLOCK, 0);
+        let flags = rustix::fs::fcntl_getfl(server.file_handle(handle).unwrap()).unwrap();
+        assert!(!flags.contains(OFlags::NONBLOCK));
         let mut write = io_body(handle, 0, 4);
         write.extend_from_slice(b"data");
         call(server, WRITE, node, &write).unwrap();
@@ -2416,14 +2637,7 @@ mod tests {
         // A regression must fail without abandoning a thread stuck in FIFO open.
         // Only on failure, open an owned peer and keep it alive until reaping.
         let _rescue_peer = if matches!(result, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
-            Some(
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&fifo)
-                    .unwrap(),
-            )
+            Some(rustix::fs::open(&fifo, OFlags::RDWR | OFlags::NONBLOCK, Mode::empty()).unwrap())
         } else {
             None
         };
@@ -2817,6 +3031,173 @@ mod tests {
     }
 
     #[test]
+    fn metadata_changes_through_a_swapped_parent_never_reach_outside() {
+        let (directory, mut server, share, root) = server(false);
+        fs::create_dir(root.join("dir")).unwrap();
+        fs::write(root.join("dir/victim"), b"x").unwrap();
+        let dir = u64_at(&call(&mut server, LOOKUP, share, &name("dir")).unwrap(), 0);
+        let victim = u64_at(&call(&mut server, LOOKUP, dir, &name("victim")).unwrap(), 0);
+        let source = create(&mut server, share, "source").0;
+        // A host tool replaces the directory with a symlink to elsewhere after
+        // the guest looked it up. A path re-resolved by name would now act on
+        // `outside`; every operation must fail with ELOOP instead.
+        let outside = fs::canonicalize(directory.path()).unwrap().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("victim"), b"keep").unwrap();
+        fs::rename(root.join("dir"), root.join("old")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("dir")).unwrap();
+
+        let mut mkdir = 0o755_u32.to_le_bytes().to_vec();
+        mkdir.extend_from_slice(&0_u32.to_le_bytes());
+        mkdir.extend_from_slice(&name("made"));
+        let mut symlink = name("made-link");
+        symlink.extend_from_slice(&name("anywhere"));
+        let mut link = source.to_le_bytes().to_vec();
+        link.extend_from_slice(&name("made-hard"));
+        let mut rename_in = dir.to_le_bytes().to_vec();
+        rename_in.extend_from_slice(&name("source"));
+        rename_in.extend_from_slice(&name("moved"));
+        let mut rename_out = share.to_le_bytes().to_vec();
+        rename_out.extend_from_slice(&name("victim"));
+        rename_out.extend_from_slice(&name("taken"));
+        let mut chmod = vec![0; 88];
+        chmod[0..4].copy_from_slice(&FATTR_MODE.to_le_bytes());
+        chmod[68..72].copy_from_slice(&0o777_u32.to_le_bytes());
+        for (opcode, node, body) in [
+            (MKDIR, dir, mkdir),
+            (SYMLINK, dir, symlink),
+            (LINK, dir, link),
+            (CREATE, dir, create_body("made-file")),
+            (UNLINK, dir, name("victim")),
+            (RENAME, share, rename_in),
+            (RENAME, dir, rename_out),
+            (SETATTR, victim, chmod),
+            (SETATTR, victim, truncate_body(None, 0)),
+            (GETATTR, victim, vec![0; 16]),
+            (READLINK, victim, Vec::new()),
+            (OPENDIR, dir, vec![0; 8]),
+        ] {
+            assert_eq!(
+                call(&mut server, opcode, node, &body),
+                Err(40),
+                "opcode {opcode}"
+            );
+        }
+        let names: Vec<_> = fs::read_dir(&outside)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [OsString::from("victim")]);
+        assert_eq!(fs::read(outside.join("victim")).unwrap(), b"keep");
+        assert_eq!(
+            fs::metadata(outside.join("victim")).unwrap().mode() & 0o777,
+            fs::metadata(root.join("source")).unwrap().mode() & 0o777
+        );
+        assert!(root.join("source").exists());
+    }
+
+    #[test]
+    fn a_parent_swapped_after_resolution_cannot_redirect_the_operation() {
+        // The window the review describes: the parent is checked, then a host
+        // tool swaps it for a symlink before the operation runs. The resolved
+        // target holds the parent descriptor, so the operation still lands in
+        // the directory that was checked (now `old`), never in `outside`.
+        let (directory, server, _share, root) = server(false);
+        fs::create_dir(root.join("dir")).unwrap();
+        fs::write(root.join("dir/victim"), b"x").unwrap();
+        fs::write(root.join("dir/doomed"), b"x").unwrap();
+        let outside = fs::canonicalize(directory.path()).unwrap().join("outside");
+        fs::create_dir(&outside).unwrap();
+        for file in ["victim", "doomed"] {
+            fs::write(outside.join(file), b"keep").unwrap();
+        }
+        let victim = server.host_path(Path::new("s/dir/victim")).unwrap();
+        let doomed = server.host_path(Path::new("s/dir/doomed")).unwrap();
+        let renamed = server.host_path(Path::new("s/dir/renamed")).unwrap();
+        let made = server.host_path(Path::new("s/dir/made")).unwrap();
+        fs::rename(root.join("dir"), root.join("old")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("dir")).unwrap();
+        assert!(
+            root.join("dir/victim")
+                .canonicalize()
+                .unwrap()
+                .starts_with(&outside),
+            "fixture: the old host path now names the outside file"
+        );
+
+        chmod_no_follow(&victim, 0o600).unwrap();
+        rustix::fs::unlinkat(&doomed.dir, &doomed.name, AtFlags::empty()).unwrap();
+        rename_at(&victim, &renamed, true).unwrap();
+        rustix::fs::mkdirat(&made.dir, &made.name, raw_mode(0o755)).unwrap();
+
+        assert_eq!(fs::read(outside.join("victim")).unwrap(), b"keep");
+        assert_eq!(fs::read(outside.join("doomed")).unwrap(), b"keep");
+        assert!(!outside.join("renamed").exists() && !outside.join("made").exists());
+        assert_eq!(
+            fs::metadata(root.join("old/renamed")).unwrap().mode() & 0o777,
+            0o600
+        );
+        assert!(!root.join("old/doomed").exists());
+        assert!(root.join("old/made").is_dir());
+    }
+
+    #[test]
+    fn a_replaced_share_root_is_detected_and_revoked_like_a_repointed_share() {
+        let (directory, mut server, share, root) = server(false);
+        fs::write(root.join("kept"), b"old").unwrap();
+        let (file, handle) = create(&mut server, share, "open.dat");
+        assert_eq!(server.moved_share(), None);
+        // Renaming the root on the Mac keeps serving the pinned folder...
+        let moved = fs::canonicalize(directory.path()).unwrap().join("moved");
+        fs::rename(&root, &moved).unwrap();
+        assert!(call(&mut server, LOOKUP, share, &name("kept")).is_ok());
+        // ...until the path names a different directory, which is detected
+        // and resolved again like repointing the share in Settings.
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("new"), b"new").unwrap();
+        assert_eq!(server.moved_share(), Some(OsString::from("s")));
+        let (shares, problems) = resolve_shares(&[SharedFolder {
+            name: "s".into(),
+            path: root.clone(),
+            read_only: false,
+        }]);
+        assert!(problems.is_empty());
+        server.set_shares(shares);
+        assert_eq!(server.moved_share(), None);
+        assert_eq!(call(&mut server, GETATTR, file, &[0; 16]), Err(ENOENT));
+        let mut write = io_body(handle, 0, 1);
+        write.push(b'x');
+        assert_eq!(call(&mut server, WRITE, share, &write), Err(EBADF));
+        let share = u64_at(
+            &call(&mut server, LOOKUP, ROOT_NODE, &name("s")).unwrap(),
+            0,
+        );
+        assert_eq!(list(&mut server, share), [".", "..", "new"]);
+        assert!(fs::read(moved.join("open.dat")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn exclusive_rename_refuses_an_existing_name() {
+        let (_directory, mut server, share, root) = server(false);
+        create(&mut server, share, "a");
+        create(&mut server, share, "b");
+        let mut rename = share.to_le_bytes().to_vec();
+        rename.extend_from_slice(&RENAME_NOREPLACE.to_le_bytes());
+        rename.extend_from_slice(&0_u32.to_le_bytes());
+        rename.extend_from_slice(&name("a"));
+        rename.extend_from_slice(&name("b"));
+        assert_eq!(call(&mut server, RENAME2, share, &rename), Err(EEXIST));
+        assert!(root.join("a").exists() && root.join("b").exists());
+        let mut rename = share.to_le_bytes().to_vec();
+        rename.extend_from_slice(&RENAME_NOREPLACE.to_le_bytes());
+        rename.extend_from_slice(&0_u32.to_le_bytes());
+        rename.extend_from_slice(&name("a"));
+        rename.extend_from_slice(&name("c"));
+        assert!(call(&mut server, RENAME2, share, &rename).is_ok());
+        assert!(!root.join("a").exists() && root.join("c").exists());
+    }
+
+    #[test]
     fn read_only_shares_refuse_changes_and_report_no_write_bits() {
         let (_directory, mut server, share, root) = server(true);
         fs::write(root.join("game.exe"), b"MZ").unwrap();
@@ -2941,10 +3322,7 @@ mod tests {
         fs::write(other.join("save.dat"), b"new").unwrap();
         server.set_shares(BTreeMap::from([(
             OsString::from("t"),
-            Share {
-                root: other.clone(),
-                read_only: true,
-            },
+            Share::open(other.clone(), true).unwrap(),
         )]));
         assert_eq!(list(&mut server, ROOT_NODE), [".", "..", "t"]);
         // Both stale nodes and existing file/directory handles are revoked.
@@ -2983,10 +3361,7 @@ mod tests {
         // Re-pointing a name at another folder never reuses its old nodes.
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),
-            Share {
-                root: other,
-                read_only: false,
-            },
+            Share::open(other, false).unwrap(),
         )]));
         let share = u64_at(
             &call(&mut server, LOOKUP, ROOT_NODE, &name("s")).unwrap(),
@@ -3006,10 +3381,7 @@ mod tests {
         fs::write(root.join("open.dat"), b"old").unwrap();
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),
-            Share {
-                root: root.clone(),
-                read_only: true,
-            },
+            Share::open(root.clone(), true).unwrap(),
         )]));
         // Linux refreshes attributes before reading through an existing fd.
         // A policy change must preserve both file and parent inode identities.
@@ -3034,10 +3406,7 @@ mod tests {
         assert_eq!(call(&mut server, WRITE, share, &write), Err(EBADF));
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),
-            Share {
-                root: root.clone(),
-                read_only: false,
-            },
+            Share::open(root.clone(), false).unwrap(),
         )]));
         assert_eq!(call(&mut server, WRITE, share, &write), Err(EBADF));
         assert_eq!(fs::read(root.join("open.dat")).unwrap(), b"old");
@@ -3049,19 +3418,13 @@ mod tests {
         let (_, handle) = create(&mut server, share, "open.dat");
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),
-            Share {
-                root: root.clone(),
-                read_only: true,
-            },
+            Share::open(root.clone(), true).unwrap(),
         )]));
         let other = directory.path().join("other");
         fs::create_dir(&other).unwrap();
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),
-            Share {
-                root: other,
-                read_only: false,
-            },
+            Share::open(other, false).unwrap(),
         )]));
         let mut write = io_body(handle, 0, 3);
         write.extend_from_slice(b"new");
@@ -3079,13 +3442,7 @@ mod tests {
         let other = fs::canonicalize(directory.path()).unwrap().join("other");
         fs::create_dir(&other).unwrap();
         let mut shares = server.shares.clone();
-        shares.insert(
-            OsString::from("t"),
-            Share {
-                root: other,
-                read_only: false,
-            },
-        );
+        shares.insert(OsString::from("t"), Share::open(other, false).unwrap());
         server.set_shares(shares);
         let target = u64_at(
             &call(&mut server, LOOKUP, ROOT_NODE, &name("t")).unwrap(),
