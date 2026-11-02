@@ -40,6 +40,9 @@ struct Index {
     source_sparse_bytes: u64,
     target_sparse_bytes: u64,
     chunks: Vec<Chunk>,
+    /// Envelope members accepted by the structured preflight.
+    #[serde(skip)]
+    archive: crate::archive_preflight::ArchiveSummary,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,14 +124,14 @@ impl RuntimeStore {
             .prefix(".install-delta-")
             .tempdir_in(&self.root)?;
         fs::write(workspace.path().join(".limen-install-staging"), b"1\n")?;
-        let extracted = control.run(
-            tar_command()?
-                .arg("-xf")
-                .arg(envelope)
-                .arg("-C")
-                .arg(workspace.path()),
-            None,
-        )?;
+        let mut extract = tar_command()?;
+        extract
+            .arg("-xf")
+            .arg(envelope)
+            .arg("-C")
+            .arg(workspace.path());
+        crate::archive_preflight::bounded_extraction(&mut extract, &index.archive);
+        let extracted = control.run(&mut extract, None)?;
         if !extracted.status.success() {
             bail!("could not extract runtime delta");
         }
@@ -151,33 +154,27 @@ impl Index {
         delta: &RuntimeDelta,
         control: &SetupControl,
     ) -> Result<Self> {
-        let listing = control.run(tar_command()?.arg("-tvf").arg(envelope), None)?;
-        if !listing.status.success() {
-            bail!("could not inspect runtime delta");
-        }
         // All publisher paths are short fixed ASCII names. Reject links,
-        // directories, special entries, duplicate names and traversal before
-        // allowing the system tar to create anything.
-        let mut regular_count = 0;
-        for line in String::from_utf8(listing.stdout)?.lines() {
-            if !line.starts_with('-') {
-                bail!("non-regular delta member");
-            }
-            regular_count += 1;
-        }
-        let paths = control.run(tar_command()?.arg("-tf").arg(envelope), None)?;
-        if !paths.status.success() {
-            bail!("could not list runtime delta");
-        }
+        // directories, special entries, duplicate names, traversal and more
+        // expanded bytes than the signed workspace before tar creates anything.
+        let summary = crate::archive_preflight::preflight(
+            envelope,
+            &crate::archive_preflight::ArchiveLimits {
+                max_entries: 4096,
+                max_expanded_bytes: delta.workspace_bytes,
+                max_depth: 8,
+                allow_directories: false,
+                allow_links: false,
+            },
+            control,
+        )
+        .context("could not inspect runtime delta")?;
         let mut names = BTreeSet::new();
-        for name in String::from_utf8(paths.stdout)?.lines() {
+        for name in summary.names() {
             super::validate_relative_member(name)?;
             if !names.insert(name.to_owned()) {
                 bail!("duplicate delta member");
             }
-        }
-        if regular_count != names.len() {
-            bail!("ambiguous delta archive listing");
         }
         let index_output = control.run(
             tar_command()?.arg("-xOf").arg(envelope).arg("index.json"),
@@ -186,7 +183,8 @@ impl Index {
         if !index_output.status.success() || index_output.stdout.len() > 1024 * 1024 {
             bail!("invalid delta index");
         }
-        let index: Index = serde_json::from_slice(&index_output.stdout)?;
+        let mut index: Index = serde_json::from_slice(&index_output.stdout)?;
+        index.archive = summary;
         index.validate(requirement, delta)?;
         let mut expected = BTreeSet::from(["index.json".to_owned()]);
         for name in [MANIFEST_NAME, KERNEL_PATH, INITRD_PATH] {

@@ -306,26 +306,23 @@ impl LinuxGames {
         let staging = tempfile::Builder::new()
             .prefix(".install-")
             .tempdir_in(&versions)?;
-        let listing = control.run(tar_command()?.arg("-tf").arg(&partial), None)?;
-        ensure!(listing.status.success(), "invalid Linux Games archive");
-        for name in String::from_utf8(listing.stdout)?.lines() {
-            ensure!(
-                Path::new(name).components().all(|part| matches!(
-                    part,
-                    std::path::Component::Normal(_) | std::path::Component::CurDir
-                )),
-                "unsafe Linux Games archive member"
-            );
-        }
+        // Check every member's type, path, link target and the expanded size
+        // against the signed requirement before anything is written.
+        let summary = crate::archive_preflight::preflight(
+            &partial,
+            &package_limits(requirement.installed_bytes),
+            control,
+        )
+        .context("invalid Linux Games archive")?;
         control.set_progress(SetupProgress::Installing);
-        let result = control.run(
-            tar_command()?
-                .arg("-xf")
-                .arg(&partial)
-                .arg("-C")
-                .arg(staging.path()),
-            None,
-        )?;
+        let mut extract = tar_command()?;
+        extract
+            .arg("-xf")
+            .arg(&partial)
+            .arg("-C")
+            .arg(staging.path());
+        crate::archive_preflight::bounded_extraction(&mut extract, &summary);
+        let result = control.run(&mut extract, None)?;
         ensure!(result.status.success(), "Linux Games extraction failed");
         validate_tree(staging.path(), staging.path())?;
         ensure!(
@@ -449,6 +446,20 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Result<
     regular_file(path, limit)?;
     serde_json::from_slice(&fs::read(path)?).context("invalid Linux Games JSON")
 }
+/// Linux Games legitimately carries folders and contained library links.
+/// The signed requirement's `installed_bytes` bounds the regular-file bytes.
+fn package_limits(installed_bytes: u64) -> crate::archive_preflight::ArchiveLimits {
+    crate::archive_preflight::ArchiveLimits {
+        max_entries: 65_536,
+        max_expanded_bytes: installed_bytes,
+        max_depth: 64,
+        allow_directories: true,
+        allow_links: true,
+    }
+}
+
+// Defence in depth after extraction: preflight already rejected escaping
+// links and special entries, and this re-checks what tar actually wrote.
 fn validate_tree(root: &Path, directory: &Path) -> Result<()> {
     let base = root.canonicalize()?;
     for entry in fs::read_dir(directory)? {
@@ -541,6 +552,98 @@ mod tests {
         assert!(!linux.installed().unwrap());
         assert_eq!(linux.state().unwrap().versions["380840"], Version::Windows);
         assert!(!linux.settings.join("linux-games").exists());
+    }
+
+    fn crafted_requirement(root: &Path, name: &str, archive: &[u8], installed: u64) -> Requirement {
+        let path = root.join(format!("{name}.tar"));
+        fs::write(&path, archive).unwrap();
+        Requirement {
+            schema_version: 1,
+            url: format!("file://{}", path.display()),
+            sha256: format!("{:x}", Sha256::digest(archive)),
+            download_bytes: archive.len() as u64,
+            installed_bytes: installed,
+        }
+    }
+
+    #[test]
+    fn crafted_archives_are_rejected_before_extraction() {
+        use crate::archive_preflight::tests::Crafted;
+        let valid = || {
+            Crafted::new()
+                .entry("graphics_provider.json", b'0', "", b"{}")
+                .entry(
+                    "usr/lib/x86_64-linux-gnu/libvulkan_virtio.so",
+                    b'0',
+                    "",
+                    b"a",
+                )
+                .entry("usr/lib/i386-linux-gnu/libvulkan_virtio.so", b'0', "", b"b")
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let linux = LinuxGames::for_disk(&temp.path().join("machine/runtime.ext4"));
+        let cases = [
+            (
+                "absolute",
+                valid().entry("/tmp/limen-escape", b'0', "", b"x").finish(),
+                1024,
+            ),
+            (
+                "dotdot",
+                valid().entry("../escape", b'0', "", b"x").finish(),
+                1024,
+            ),
+            (
+                "symlink",
+                valid().entry("out", b'2', "/etc", b"").finish(),
+                1024,
+            ),
+            (
+                "relative-link",
+                valid().entry("a/out", b'2', "../../x", b"").finish(),
+                1024,
+            ),
+            (
+                "hardlink",
+                valid().entry("h", b'1', "/etc/passwd", b"").finish(),
+                1024,
+            ),
+            ("device", valid().entry("dev", b'3', "", b"").finish(), 1024),
+            ("fifo", valid().entry("fifo", b'6', "", b"").finish(), 1024),
+            (
+                "through-link",
+                valid()
+                    .entry("l", b'2', "usr", b"")
+                    .entry("l/x", b'0', "", b"x")
+                    .finish(),
+                1024,
+            ),
+            (
+                "too-large",
+                valid().entry("big", b'0', "", &[0; 2048]).finish(),
+                1024,
+            ),
+        ];
+        for (name, archive, installed) in cases {
+            let requirement = crafted_requirement(temp.path(), name, &archive, installed);
+            let error = linux
+                .install(&requirement, &SetupControl::default())
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("invalid Linux Games archive"),
+                "{name}: {error:#}"
+            );
+            // Nothing was extracted or published, and no choice changed.
+            let versions = linux.settings.join("linux-games/versions");
+            assert_eq!(fs::read_dir(&versions).unwrap().count(), 0, "{name}");
+            assert!(!linux.installed().unwrap());
+        }
+        assert!(!Path::new("/tmp/limen-escape").exists());
+        let requirement = crafted_requirement(temp.path(), "valid", &valid().finish(), 1024);
+        linux
+            .install(&requirement, &SetupControl::default())
+            .unwrap();
+        assert!(linux.installed().unwrap());
     }
 
     #[test]

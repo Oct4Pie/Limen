@@ -29,6 +29,10 @@ const INITRD_PATH: &str = "initrd/initramfs-limen";
 const GUEST_SEED_PATH: &str = "guest-seed/runtime-root.ext4.tar.zst";
 const NOTICES_PATH: &str = "third-party/notices.json";
 const MAX_NOTICES_BYTES: u64 = 16 * 1024 * 1024;
+/// Upper bound on a runtime package's expanded member bytes. The package holds
+/// a kernel, initrd, notices and the still-compressed guest seed (about 1 GB
+/// in Runtime 5); the manifest's exact sizes are only checked after extraction.
+const MAX_EXPANDED_PACKAGE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 #[path = "runtime_delta.rs"]
 mod delta;
@@ -1110,22 +1114,27 @@ impl RuntimeStore {
             return Ok(runtime);
         }
 
-        validate_archive_members(package, control)?;
+        let summary = validate_archive_members(package, control)?;
+        require_available_bytes(
+            &self.root,
+            summary.expanded_bytes.saturating_add(INSTALL_MARGIN_BYTES),
+            "install Limen",
+        )?;
         let staging = tempfile::Builder::new()
             .prefix(".install-")
             .tempdir_in(&self.root)
             .context("could not allocate runtime staging directory")?;
         fs::write(staging.path().join(".limen-install-staging"), b"1\n")?;
         control.set_progress(SetupProgress::Installing);
+        let mut extract = tar_command()?;
+        extract
+            .arg("-xf")
+            .arg(package)
+            .arg("-C")
+            .arg(staging.path());
+        crate::archive_preflight::bounded_extraction(&mut extract, &summary);
         let output = control
-            .run(
-                tar_command()?
-                    .arg("-xf")
-                    .arg(package)
-                    .arg("-C")
-                    .arg(staging.path()),
-                None,
-            )
+            .run(&mut extract, None)
             .context("could not start the Limen runtime extractor")?;
         if !output.status.success() {
             bail!(
@@ -1237,28 +1246,32 @@ fn verify_package_with_control(
     Ok(())
 }
 
-fn validate_archive_members(package: &Path, control: &SetupControl) -> Result<()> {
-    let output = control
-        .run(tar_command()?.arg("-tf").arg(package), None)
-        .context("could not inspect Limen runtime archive")?;
-    if !output.status.success() {
-        bail!(
-            "could not inspect Limen runtime archive: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
+/// Structured member check before extraction: exactly the required regular
+/// files, no folders, links or special entries, and a bounded expanded size.
+fn validate_archive_members(
+    package: &Path,
+    control: &SetupControl,
+) -> Result<crate::archive_preflight::ArchiveSummary> {
+    let summary = crate::archive_preflight::preflight(
+        package,
+        &crate::archive_preflight::ArchiveLimits {
+            max_entries: 8,
+            max_expanded_bytes: MAX_EXPANDED_PACKAGE_BYTES,
+            max_depth: 2,
+            allow_directories: false,
+            allow_links: false,
+        },
+        control,
+    )
+    .context("could not inspect Limen runtime archive")?;
     let expected = BTreeSet::from([MANIFEST_NAME, KERNEL_PATH, INITRD_PATH, GUEST_SEED_PATH]);
-    let listing = String::from_utf8(output.stdout)?;
     let mut actual = BTreeSet::new();
-    for raw in listing.lines() {
-        let member = raw.strip_prefix("./").unwrap_or(raw).trim_end_matches('/');
-        if member.is_empty() {
-            continue;
-        }
+    for member in summary.names() {
         validate_relative_member(member)?;
         if !expected.contains(member) && member != NOTICES_PATH {
             bail!("runtime archive contains unexpected member {member}");
         }
+        // Preflight already rejects duplicates; keep this set exact anyway.
         if !actual.insert(member) {
             bail!("runtime archive contains duplicate member {member}");
         }
@@ -1267,7 +1280,7 @@ fn validate_archive_members(package: &Path, control: &SetupControl) -> Result<()
     if actual != expected {
         bail!("runtime archive does not contain exactly the required runtime files");
     }
-    Ok(())
+    Ok(summary)
 }
 
 fn validate_extracted_runtime(
@@ -2647,6 +2660,57 @@ mod tests {
                 .success()
         );
         assert!(validate_archive_members(&package, &SetupControl::default()).is_err());
+    }
+
+    #[test]
+    fn crafted_runtime_archives_are_rejected_before_extraction() {
+        use crate::archive_preflight::tests::Crafted;
+        let directory = tempdir().unwrap();
+        let base = || {
+            Crafted::new()
+                .entry(MANIFEST_NAME, b'0', "", b"{}")
+                .entry(INITRD_PATH, b'0', "", b"i")
+                .entry(GUEST_SEED_PATH, b'0', "", b"s")
+        };
+        let cases = [
+            (
+                "symlink",
+                base().entry(KERNEL_PATH, b'2', "/etc/passwd", b"").finish(),
+            ),
+            (
+                "hardlink",
+                base().entry(KERNEL_PATH, b'1', MANIFEST_NAME, b"").finish(),
+            ),
+            ("device", base().entry(KERNEL_PATH, b'3', "", b"").finish()),
+            ("fifo", base().entry(KERNEL_PATH, b'6', "", b"").finish()),
+            (
+                "folder",
+                base()
+                    .entry("kernel/", b'5', "", b"")
+                    .entry(KERNEL_PATH, b'0', "", b"k")
+                    .finish(),
+            ),
+            (
+                "absolute",
+                base().entry("/kernel/Image", b'0', "", b"k").finish(),
+            ),
+            (
+                "dotdot",
+                base().entry("kernel/../../Image", b'0', "", b"k").finish(),
+            ),
+        ];
+        for (name, bytes) in cases {
+            let package = directory.path().join(format!("{name}.tar"));
+            fs::write(&package, bytes).unwrap();
+            assert!(
+                validate_archive_members(&package, &SetupControl::default()).is_err(),
+                "{name}"
+            );
+        }
+        let package = directory.path().join("valid.tar");
+        fs::write(&package, base().entry(KERNEL_PATH, b'0', "", b"k").finish()).unwrap();
+        let summary = validate_archive_members(&package, &SetupControl::default()).unwrap();
+        assert_eq!(summary.expanded_bytes, 5);
     }
 
     #[test]
