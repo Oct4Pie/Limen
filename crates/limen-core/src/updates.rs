@@ -1,9 +1,11 @@
 //! Signed update offers. Installation always requires a separate user action.
 use crate::{RuntimeManifestSignature, decode_manifest_public_key};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, io::Read};
 
 /// Opt-in release channel; stable remains the default for existing settings.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
     #[default]
@@ -136,6 +138,62 @@ pub fn verify_feed(
     Ok((version > current).then_some(feed))
 }
 
+/// Highest signed offer accepted per selected channel. A release list that
+/// hides newer releases cannot then steer the app to an older signed offer it
+/// has already moved past. Suppression (offering nothing) is not detected.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateHistory {
+    #[serde(default)]
+    pub highest_seen: BTreeMap<UpdateChannel, String>,
+}
+
+impl UpdateHistory {
+    /// Refuse a verified offer below the highest one seen for `channel`, and
+    /// record it when it is higher. Returns whether the record changed.
+    ///
+    /// # Errors
+    /// Rejects rollbacks and unparsable versions, including a corrupt record.
+    pub fn admit(&mut self, channel: UpdateChannel, feed: &UpdateFeed) -> Result<bool, String> {
+        let offered = semver::Version::parse(&feed.version).map_err(|_| "invalid offer version")?;
+        if let Some(seen) = self.highest_seen.get(&channel) {
+            let seen = semver::Version::parse(seen).map_err(|_| "invalid update history")?;
+            if offered < seen {
+                return Err("update offer is older than one already seen".into());
+            }
+            if offered == seen {
+                return Ok(false);
+            }
+        }
+        self.highest_seen.insert(channel, offered.to_string());
+        Ok(true)
+    }
+}
+
+/// Check downloaded bytes against the signed offer's exact size and SHA-256.
+/// Reads at most one byte beyond the signed size.
+///
+/// # Errors
+/// Returns an error on read failure or any size or hash mismatch.
+pub fn verify_download(feed: &UpdateFeed, reader: impl Read) -> Result<(), String> {
+    let mut reader = reader.take(feed.size.saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let read = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        hasher.update(&buffer[..read]);
+    }
+    if total != feed.size || format!("{:x}", hasher.finalize()) != feed.sha256 {
+        return Err("downloaded update does not match the signed offer".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +263,59 @@ mod tests {
                 .is_none()
         );
         assert!(verify(b"{}", UpdateChannel::Beta, "0.1.0", 100).is_err());
+    }
+
+    fn offer(version: &str, bytes: &[u8]) -> UpdateFeed {
+        UpdateFeed {
+            schema_version: 1,
+            channel: release_tag(&format!("v{version}")).unwrap().1,
+            tag: format!("v{version}"),
+            version: version.into(),
+            expires_unix: 200,
+            download_url: format!(
+                "https://github.com/example/limen/releases/download/v{version}/Limen.dmg"
+            ),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            size: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn history_refuses_offers_below_the_highest_seen() {
+        let mut history = UpdateHistory::default();
+        let beta = UpdateChannel::Beta;
+        assert!(history.admit(beta, &offer("0.3.0-beta.2", b"")).unwrap());
+        assert!(!history.admit(beta, &offer("0.3.0-beta.2", b"")).unwrap());
+        assert!(history.admit(beta, &offer("0.2.9", b"")).is_err());
+        assert!(history.admit(beta, &offer("0.3.0-beta.1", b"")).is_err());
+        assert!(history.admit(beta, &offer("0.3.0", b"")).unwrap());
+        // Each selected channel keeps its own record, so switching from an
+        // early channel back to Stable still offers stable releases.
+        assert!(
+            history
+                .admit(UpdateChannel::Stable, &offer("0.2.9", b""))
+                .unwrap()
+        );
+        let saved = serde_json::to_string(&history).unwrap();
+        assert_eq!(
+            saved,
+            r#"{"highest_seen":{"stable":"0.2.9","beta":"0.3.0"}}"#
+        );
+        let mut restored: UpdateHistory = serde_json::from_str(&saved).unwrap();
+        assert!(restored.admit(beta, &offer("0.3.0-beta.2", b"")).is_err());
+        let mut corrupt = UpdateHistory::default();
+        corrupt.highest_seen.insert(beta, "garbage".into());
+        assert!(corrupt.admit(beta, &offer("0.3.0", b"")).is_err());
+    }
+
+    #[test]
+    fn download_must_match_signed_size_and_hash() {
+        let dmg = b"limen disk image";
+        let feed = offer("0.3.0", dmg);
+        assert!(verify_download(&feed, &dmg[..]).is_ok());
+        assert!(verify_download(&feed, &dmg[..dmg.len() - 1]).is_err());
+        assert!(verify_download(&feed, &b"limen disk image!"[..]).is_err());
+        assert!(verify_download(&feed, &b"limen disk imagE"[..]).is_err());
+        assert!(verify_download(&feed, &b""[..]).is_err());
     }
 }

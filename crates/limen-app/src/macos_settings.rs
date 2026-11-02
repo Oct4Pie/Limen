@@ -279,6 +279,7 @@ struct AppDelegateIvars {
     linux_games_checked: Cell<bool>,
     linux_games_pruned: Cell<bool>,
     app_update: RefCell<Option<Receiver<AppUpdateResult>>>,
+    app_update_download: RefCell<Option<Receiver<std::result::Result<PathBuf, String>>>>,
     app_update_started: Cell<bool>,
     app_update_explicit: Cell<bool>,
     update_boot_seen: Cell<bool>,
@@ -2065,11 +2066,12 @@ impl AppDelegate {
             return;
         };
         let config = self.ivars().resources.update_config();
+        let application_support = self.ivars().application_support.clone();
         let (sender, receiver) = sync_channel(1);
         *self.ivars().app_update.borrow_mut() = Some(receiver);
         self.refresh("Checking for updates…");
         thread::spawn(move || {
-            let result = limen_app::app_updates::check(&config, channel)
+            let result = limen_app::app_updates::check(&config, &application_support, channel)
                 .map_err(|error| format!("{error:#}"));
             let _ = sender.send(result);
         });
@@ -2087,6 +2089,7 @@ impl AppDelegate {
                 self.start_app_update();
             }
         }
+        self.poll_app_update_download();
         let result = self
             .ivars()
             .app_update
@@ -2119,12 +2122,19 @@ impl AppDelegate {
                 )));
                 alert.addButtonWithTitle(&NSString::from_str("Download"));
                 alert.addButtonWithTitle(&NSString::from_str("Not Now"));
-                if alert.runModal() == 1000
-                    && let Some(url) = objc2_foundation::NSURL::URLWithString(&NSString::from_str(
-                        &offer.download_url,
-                    ))
-                {
-                    NSWorkspace::sharedWorkspace().openURL(&url);
+                if alert.runModal() == 1000 && self.ivars().app_update_download.borrow().is_none() {
+                    // Limen fetches the image itself so it can enforce the
+                    // signed size and SHA-256 before showing it in Finder.
+                    let application_support = self.ivars().application_support.clone();
+                    let (sender, receiver) = sync_channel(1);
+                    *self.ivars().app_update_download.borrow_mut() = Some(receiver);
+                    thread::spawn(move || {
+                        let result = limen_app::app_updates::download(&application_support, &offer)
+                            .map_err(|error| format!("{error:#}"));
+                        let _ = sender.send(result);
+                    });
+                    self.refresh("Downloading update…");
+                    return;
                 }
                 self.refresh("");
             }
@@ -2149,6 +2159,43 @@ impl AppDelegate {
             }
             Ok(None) => self.refresh(""),
         }
+    }
+
+    fn poll_app_update_download(&self) {
+        let result = self
+            .ivars()
+            .app_update_download
+            .borrow()
+            .as_ref()
+            .and_then(|receiver| match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err("update download ended".into())),
+            });
+        let Some(result) = result else {
+            return;
+        };
+        self.ivars().app_update_download.borrow_mut().take();
+        match result {
+            Ok(path) => {
+                let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(
+                    &path.to_string_lossy(),
+                ));
+                NSWorkspace::sharedWorkspace()
+                    .activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
+            }
+            Err(error) => {
+                eprintln!("LIMEN_UPDATE_DOWNLOAD_FAILED:{error}");
+                let alert = objc2_app_kit::NSAlert::new(self.mtm());
+                alert.setMessageText(&NSString::from_str("Couldn’t download the update"));
+                alert.setInformativeText(&NSString::from_str(
+                    "The download didn’t finish or didn’t match the release. Try again later.",
+                ));
+                alert.addButtonWithTitle(&NSString::from_str("OK"));
+                alert.runModal();
+            }
+        }
+        self.refresh("");
     }
 
     fn new(
@@ -2197,6 +2244,7 @@ impl AppDelegate {
             linux_games_checked: Cell::new(false),
             linux_games_pruned: Cell::new(false),
             app_update: RefCell::new(None),
+            app_update_download: RefCell::new(None),
             app_update_started: Cell::new(false),
             app_update_explicit: Cell::new(false),
             update_boot_seen: Cell::new(false),
