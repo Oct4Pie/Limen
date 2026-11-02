@@ -263,6 +263,9 @@ main(void)
     * buffer; CMSG_SPACE padding admits two on LP64 Linux. */
    rejects_without_leak(CAPACITY, CAPACITY, two, 2, 0, "extra fds");
    rejects_without_leak(CAPACITY, CAPACITY / 2, &carried[0], 1, 0, "truncated record");
+   /* XNU installs fds on a later segment even when the read passes no
+    * control buffer and sets no MSG_CTRUNC; Linux then discards them.  The
+    * receiver must see and close them on both. */
    rejects_without_leak(CAPACITY, CAPACITY, &carried[0], 1, 1, "fds on a later segment");
 
    /* More fds than even the internal buffer holds.  The record must fail
