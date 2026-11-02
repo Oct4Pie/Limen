@@ -8,6 +8,13 @@ Use plain, concise language in interface text. Keep technical diagnostics in
 logs or an explicit Details control. Avoid changing saved games or personal
 machine disks while testing.
 
+## Documentation
+
+User-facing pages are `README.md` and the Markdown files in `docs/`. Keep
+links relative. Write for someone who
+knows Steam but not Linux or graphics drivers, and keep technical detail in
+[How it works](docs/HOW_IT_WORKS.md).
+
 ## Developer Certificate of Origin
 
 Contributions require the [Developer Certificate of Origin 1.1](https://developercertificate.org/).
