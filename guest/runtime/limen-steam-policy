@@ -42,7 +42,14 @@ VERSION_RESULT = Path('/mnt/mac/Shared/LimenLogs/steam-title-version.json')
 LINUX_GAMES = Path('/mnt/mac/Shared/LimenSettings/linux-games.json')
 NATIVE_RUNTIME_TOOLS = frozenset(('native', 'SteamLinuxRuntime',
                                  'SteamLinuxRuntime_soldier', 'SteamLinuxRuntime_sniper'))
-NATIVE_RUNTIME_NAMES = frozenset(tool.lower() for tool in NATIVE_RUNTIME_TOOLS)
+# Steam's generic `native` choice runs scout on soldier. Each Limen tool
+# requires the same container and adds the app's compilation choices inside
+# it (limen-linux-run), so Linux versions follow per-app Settings too.
+LIMEN_LINUX_TOOLS = {'native': 'limen-linux-scout', 'SteamLinuxRuntime': 'limen-linux-scout',
+                     'SteamLinuxRuntime_soldier': 'limen-linux-soldier',
+                     'SteamLinuxRuntime_sniper': 'limen-linux-sniper'}
+NATIVE_RUNTIME_NAMES = frozenset(tool.lower() for tool in
+                                 NATIVE_RUNTIME_TOOLS | set(LIMEN_LINUX_TOOLS.values()))
 
 
 def parse(text):
@@ -237,6 +244,7 @@ def enforce(root, selection=None):
         linux_tool = runpy.run_path(str(helper))['native_runtime'](root, selection[0])
         if linux_tool not in NATIVE_RUNTIME_TOOLS:
             raise ValueError('unsupported native runtime tool')
+        linux_tool = LIMEN_LINUX_TOOLS[linux_tool]
     updated = enforce_text(original.decode('utf-8'), games,
                            NATIVE_TOOLS | native_tools, selection, linux_tool).encode('utf-8')
     if updated != original:

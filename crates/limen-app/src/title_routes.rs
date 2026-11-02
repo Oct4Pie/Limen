@@ -8,6 +8,11 @@ use serde::Serialize;
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 pub const TITLE_ROUTES_FILE: &str = "graphics-title-routes.json";
+/// Steam runs a Linux version inside its own container, where only a shell is
+/// certain to exist. Limen's Linux compatibility tool reads each app's
+/// compilation choices from this flat file. The values mirror what
+/// `limen-title-routes` exports for the same app under Proton.
+pub const LINUX_TITLE_COMPILATION_FILE: &str = "linux-title-compilation.txt";
 
 #[derive(Serialize)]
 struct Snapshot {
@@ -241,6 +246,122 @@ fn title_overrides(
     Ok(titles)
 }
 
+fn compilation_lines(
+    out: &mut String,
+    id: &str,
+    faster: bool,
+    background: limen_core::BackgroundShaderMode,
+    cold: limen_core::ColdDrawPolicy,
+) {
+    use limen_core::{BackgroundShaderMode, ColdDrawMode};
+    use std::fmt::Write as _;
+    let skip = cold.mode != ColdDrawMode::Off;
+    let flag = |on: bool| if on { "1" } else { "0" };
+    let mut values = vec![
+        ("LIMEN_FASTER_SHADER_PREPARATION", flag(faster).to_owned()),
+        (
+            "VN_LIMEN_PIPELINE_CREATE",
+            if faster || skip { "tracked" } else { "sync" }.to_owned(),
+        ),
+        (
+            "LIMEN_BACKGROUND_SHADER_PREPARATION",
+            flag(background != BackgroundShaderMode::Off).to_owned(),
+        ),
+        (
+            "LIMEN_BACKGROUND_SHADER_MODE",
+            background.driver_value().to_owned(),
+        ),
+        ("VN_LIMEN_DRAW_SKIP", flag(skip).to_owned()),
+        ("LIMEN_COLD_DRAW_MODE", cold.mode.driver_value().to_owned()),
+        ("LIMEN_COLD_DRAW_WAIT_MS", cold.wait_ms.to_string()),
+        (
+            "LIMEN_COLD_DRAW_MIN_FRAMES",
+            if cold.repeated_targets_only { "2" } else { "0" }.to_owned(),
+        ),
+        (
+            "LIMEN_COLD_DRAW_SKIP_OCCLUSION",
+            flag(cold.skip_occlusion).to_owned(),
+        ),
+    ];
+    if skip {
+        values.push(("VN_LIMEN_PIPELINE_STATUS", "1".to_owned()));
+    }
+    for (key, value) in values {
+        let _ = writeln!(out, "{id} {key}={value}");
+    }
+}
+
+/// One `<app ID> <KEY>=<value>` line per choice; `default` lines apply to apps
+/// without saved settings, and an app's own lines replace them.
+fn linux_title_compilation(
+    defaults: &limen_core::CompilationDefaults,
+    titles: &BTreeMap<String, TitleRoute>,
+) -> String {
+    let mut out = String::new();
+    let off = limen_core::BackgroundShaderMode::Off;
+    compilation_lines(
+        &mut out,
+        "default",
+        defaults.faster_shader_preparation,
+        off,
+        defaults.cold_draws,
+    );
+    if defaults.warframe_skip_occlusion && !titles.contains_key("230410") {
+        let cold = limen_core::ColdDrawPolicy {
+            skip_occlusion: true,
+            ..defaults.cold_draws
+        };
+        compilation_lines(
+            &mut out,
+            "230410",
+            defaults.faster_shader_preparation,
+            off,
+            cold,
+        );
+    }
+    for (id, route) in titles {
+        if let TitleRoute::Profiles {
+            cold_draws,
+            background_shader_mode,
+            faster_shader_preparation,
+            ..
+        } = route
+            && id.bytes().all(|c| c.is_ascii_digit())
+        {
+            compilation_lines(
+                &mut out,
+                id,
+                *faster_shader_preparation,
+                *background_shader_mode,
+                *cold_draws,
+            );
+        }
+    }
+    out
+}
+
+fn publish_file(dir: &Path, name: &str, source: &[u8]) -> Result<()> {
+    let destination = dir.join(name);
+    if fs::read(&destination).is_ok_and(|old| old == source) {
+        return Ok(());
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(source)?;
+    temporary
+        .as_file()
+        .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist(&destination)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn publish_linux_title_compilation(dir: &Path, snapshot: &Snapshot) -> Result<()> {
+    let source = linux_title_compilation(&snapshot.compilation_defaults, &snapshot.titles);
+    publish_file(dir, LINUX_TITLE_COMPILATION_FILE, source.as_bytes())
+}
+
 #[must_use]
 pub fn valid_executable_id(id: &str) -> bool {
     id.strip_prefix("exe-").is_some_and(|hash| {
@@ -341,6 +462,7 @@ pub fn publish_with_capabilities(
         failed_routes: crate::game_settings::failed_routes(data_root, &catalogue)?,
     };
     snapshot.titles = title_overrides(&store, &catalogue, &app, lane, capabilities)?;
+    publish_linux_title_compilation(&dir, &snapshot)?;
     if current_snapshot
         .as_ref()
         .is_some_and(|old| serde_json::to_vec_pretty(&snapshot).is_ok_and(|source| *old == source))
@@ -541,6 +663,81 @@ mod tests {
             publish(root.path(), &disk).unwrap(),
             LiveRoutes::NeedsRestart
         );
+    }
+
+    #[test]
+    fn linux_title_compilation_matches_what_proton_launches_receive() {
+        use limen_core::{BackgroundShaderMode, ColdDrawMode, ColdDrawPolicy};
+        let root = tempfile::tempdir().unwrap();
+        let store = PreferencesStore::new(root.path().to_owned()).unwrap();
+        let mut app = AppPreferences::default();
+        app.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
+        store.save_app(&app).unwrap();
+        let disk = root.path().join("machine.ext4");
+        let share = guest_settings_dir(&disk);
+        fs::create_dir_all(&share).unwrap();
+        let global = format!("# desktop={:?}\n# lane=kosmickrisp\n", app.graphics.desktop);
+        fs::write(share.join(GRAPHICS_ROUTES_FILE), &global).unwrap();
+        store
+            .save_title(&TitlePreferences {
+                schema_version: 1,
+                title_id: "steam-440".into(),
+                graphics: TitleGraphicsOverrides {
+                    faster_shader_preparation: Some(false),
+                    background_shader_mode: Some(BackgroundShaderMode::Auto),
+                    cold_draws: Some(ColdDrawPolicy {
+                        mode: ColdDrawMode::Bounded,
+                        wait_ms: 20,
+                        repeated_targets_only: true,
+                        skip_occlusion: false,
+                    }),
+                    ..TitleGraphicsOverrides::default()
+                },
+            })
+            .unwrap();
+        publish(root.path(), &disk).unwrap();
+        let flat = fs::read_to_string(share.join(LINUX_TITLE_COMPILATION_FILE)).unwrap();
+        let routes =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/runtime/limen-title-routes");
+        for id in ["440", "380840", "230410"] {
+            let mut expected = BTreeMap::new();
+            for owner in ["default", id] {
+                for line in flat.lines() {
+                    let (line_id, assignment) = line.split_once(' ').unwrap();
+                    if line_id == owner {
+                        let (key, value) = assignment.split_once('=').unwrap();
+                        expected.insert(key.to_owned(), value.to_owned());
+                    }
+                }
+            }
+            let output = std::process::Command::new("python3")
+                .arg("-I")
+                .arg(&routes)
+                .arg(share.join(TITLE_ROUTES_FILE))
+                .arg(id)
+                .env("HOME", root.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut actual = BTreeMap::new();
+            for line in String::from_utf8(output.stdout).unwrap().lines() {
+                let (key, value) = line
+                    .strip_prefix("export ")
+                    .unwrap()
+                    .split_once('=')
+                    .unwrap();
+                if expected.contains_key(key) {
+                    actual.insert(key.to_owned(), value.trim_matches('\'').to_owned());
+                }
+            }
+            assert_eq!(actual, expected, "app {id}");
+        }
+        assert!(flat.contains("440 LIMEN_COLD_DRAW_MODE=bounded\n"));
+        assert!(flat.contains("default LIMEN_COLD_DRAW_MODE=skip-until-ready\n"));
     }
 
     #[test]

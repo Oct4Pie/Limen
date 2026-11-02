@@ -40,13 +40,14 @@ class SteamPolicyTests(unittest.TestCase):
                 process.return_value.returncode = 1
                 policy.enforce(root, ('440', 'linux'))
                 config = root / 'config/config.vdf'
-                self.assertIn('"SteamLinuxRuntime_sniper"', config.read_text())
+                # Limen's tool keeps sniper and adds the app's own Settings.
+                self.assertIn('"limen-linux-sniper"', config.read_text())
                 before = config.read_bytes()
                 policy.enforce(root)
                 self.assertEqual(config.read_bytes(), before)
                 # This native runtime override was made inside Steam, outside
                 # the managed per-title list. Removal must still reset it.
-                config.write_text(config.read_text().replace('SteamLinuxRuntime_sniper',
+                config.write_text(config.read_text().replace('limen-linux-sniper',
                                                              'steamlinuxruntime_sniper'))
                 state = root.parent / 'linux-games.json'
                 state.write_text(json.dumps(dict(schema_version=1, generation='a' * 32,
@@ -458,11 +459,16 @@ class SteamPolicyTests(unittest.TestCase):
             self.assertEqual(entry(appid, 'priority'), '250')
         self.assertEqual(policy.enforce_text(updated, {'380840', '440', '570'}, policy.NATIVE_TOOLS), updated)
 
+    def test_removal_resets_limen_linux_tools_too(self):
+        for name in ('limen-linux-scout', 'limen-linux-soldier', 'limen-linux-sniper'):
+            self.assertIn(name, policy.NATIVE_RUNTIME_NAMES)
+        self.assertEqual(set(policy.LIMEN_LINUX_TOOLS), set(policy.NATIVE_RUNTIME_TOOLS))
+
     def test_offline_version_selection_survives_startup_and_rejects_running_steam(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(policy.subprocess, 'run') as run:
             root = Path(directory)
             run.return_value.returncode = 1
-            for version, tool in (('linux', 'native'), ('windows', policy.TOOL)):
+            for version, tool in (('linux', 'limen-linux-scout'), ('windows', policy.TOOL)):
                 policy.enforce(root, ('380840', version))  # also works before install
                 path = root / 'config/config.vdf'
                 before = path.read_bytes()

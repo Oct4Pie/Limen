@@ -180,6 +180,16 @@ if test -e "$fex_target" && test ! -L "$fex_target"; then
     exit 1
 fi
 ln -sfn "$fex_source" "$fex_target"
+# Linux versions run through these; older images don't have them.
+for linux_source in /opt/limen/steam-linux/limen-linux-*; do
+    test -d "$linux_source" || continue
+    linux_target="$steam_root/compatibilitytools.d/${linux_source##*/}"
+    if test -e "$linux_target" && test ! -L "$linux_target"; then
+        echo "Limen will not replace a user-managed tool directory: $linux_target" >&2
+        exit 1
+    fi
+    ln -sfn "$linux_source" "$linux_target"
+done
 
 # The native updater requires the standard Steam data links BEFORE it creates
 # its named pipe or opens the updater. A bare binary without these exits with

@@ -214,20 +214,20 @@ What to expect:
   online play.
 - **Game controllers.** Connect an Xbox, DualSense or extended MFi controller to your Mac with Bluetooth or USB. Limen forwards up to four controllers to Steam and games while its game window is active. Disconnecting one leaves the others connected.
 
-### Experimental cold-scene effects (Warframe)
+### Cold-scene effects
 
-Warframe's per-game Settings include **Cold-scene effects**, labelled
-**Experimental · Not recommended**: effects may be briefly missing.
-**Off** preserves every draw. **Skip until ready** lets the game continue while
+Each game's Settings include **Cold-scene effects**: effects may be briefly
+missing. **Off** preserves every draw. **Skip until ready** lets the game continue while
 a new effect is prepared. **Wait briefly then skip** waits up to **Wait limit**
 (10 ms initially) before omitting that draw. **Protect one-off effects** waits
 for effects whose render target hasn't appeared in two frames; it can retain
 some stutter. Changes apply on the next game launch and appear in History.
-The default is Off. These choices are being tested; a cold-mission comparison
-is still needed before recommending them.
+The default is **Skip until ready**. Only games use it: the desktop, browser,
+Files and Steam's own window always draw everything. For symptoms and what to
+change, see [Fixing a game with its own settings](TROUBLESHOOTING.md#fixing-a-game-with-its-own-settings).
 
-**Skip visibility-tested effects** is a separate Warframe-only option, Off by
-default. It lets Cold-scene effects skip draws used to test whether an object
+**Skip visibility-tested effects** is a separate option, Off by default
+(Warframe has it on). It lets Cold-scene effects skip draws used to test whether an object
 is visible. Objects may briefly disappear while their effects prepare. Restart
 the game after changing it. It doesn't skip compute work.
 
@@ -346,6 +346,10 @@ these choices; it still needs a matching runtime release.
 compatibility claims, **Extra shader preparation** (leave it Off; it can add
 pauses) and fine control of cold-scene effects. It opens by itself when one
 of them is changed.
+
+These choices also apply to Windows programs started without Steam. A
+game's Linux version uses its Performance and cold-scene choices. Apps that
+aren't games, such as the browser, Files and Steam itself, don't use them.
 
 Changes apply the next time the app starts; the sheet says so if the app is
 running. **Reset to Defaults** removes this app's changes and keeps your

@@ -921,6 +921,15 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/compatibilitytool.vdf \
         /opt/limen/steam-compat-diagnostics/proton \
         /opt/limen/steam-compat-diagnostics/toolmanifest.vdf \
+        /opt/limen/steam-linux/limen-linux-scout/limen-linux-run \
+        /opt/limen/steam-linux/limen-linux-scout/toolmanifest.vdf \
+        /opt/limen/steam-linux/limen-linux-scout/compatibilitytool.vdf \
+        /opt/limen/steam-linux/limen-linux-soldier/limen-linux-run \
+        /opt/limen/steam-linux/limen-linux-soldier/toolmanifest.vdf \
+        /opt/limen/steam-linux/limen-linux-soldier/compatibilitytool.vdf \
+        /opt/limen/steam-linux/limen-linux-sniper/limen-linux-run \
+        /opt/limen/steam-linux/limen-linux-sniper/toolmanifest.vdf \
+        /opt/limen/steam-linux/limen-linux-sniper/compatibilitytool.vdf \
         /opt/limen/steam-compat-diagnostics/compatibilitytool.vdf \
         /opt/limen/steam-compat/limen-steam-policy \
         /opt/limen/steam-compat/steam-runtime-packages.json \
@@ -1152,6 +1161,16 @@ Path(sys.argv[2]).write_text(json.dumps(manifest, indent=2) + "\n")
 PY
 install -m 0755 "$project_dir/guest/runtime/steam-compat/proton" "$stage/opt/limen/steam-compat/proton"
 install -m 0644 "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" "$project_dir/guest/runtime/steam-compat/compatibilitytool.vdf" "$stage/opt/limen/steam-compat/"
+# A game's Linux version keeps the container Steam requires for it; Limen's
+# matching tool adds that app's compilation choices inside the container.
+for runtime in scout soldier sniper; do
+    install -d -m 0755 "$stage/opt/limen/steam-linux/limen-linux-$runtime"
+    install -m 0755 "$project_dir/guest/runtime/limen-linux-run" \
+        "$stage/opt/limen/steam-linux/limen-linux-$runtime/limen-linux-run"
+    install -m 0644 "$project_dir/guest/runtime/steam-linux/limen-linux-$runtime/toolmanifest.vdf" \
+        "$project_dir/guest/runtime/steam-linux/limen-linux-$runtime/compatibilitytool.vdf" \
+        "$stage/opt/limen/steam-linux/limen-linux-$runtime/"
+done
 install -d -m 0755 "$stage/opt/limen/steam-compat-diagnostics"
 install -m 0755 "$project_dir/guest/runtime/steam-compat-diagnostics/proton" "$stage/opt/limen/steam-compat-diagnostics/proton"
 install -m 0644 "$project_dir/guest/runtime/steam-compat-diagnostics/toolmanifest.vdf" "$project_dir/guest/runtime/steam-compat-diagnostics/compatibilitytool.vdf" "$stage/opt/limen/steam-compat-diagnostics/"
@@ -1566,6 +1585,13 @@ fi
         "$project_dir/guest/runtime/steam-compat/compatibilitytool.vdf" \
         "$project_dir/guest/runtime/steam-compat-diagnostics/proton" \
         "$project_dir/guest/runtime/steam-compat-diagnostics/toolmanifest.vdf" \
+        "$project_dir/guest/runtime/limen-linux-run" \
+        "$project_dir/guest/runtime/steam-linux/limen-linux-scout/toolmanifest.vdf" \
+        "$project_dir/guest/runtime/steam-linux/limen-linux-scout/compatibilitytool.vdf" \
+        "$project_dir/guest/runtime/steam-linux/limen-linux-soldier/toolmanifest.vdf" \
+        "$project_dir/guest/runtime/steam-linux/limen-linux-soldier/compatibilitytool.vdf" \
+        "$project_dir/guest/runtime/steam-linux/limen-linux-sniper/toolmanifest.vdf" \
+        "$project_dir/guest/runtime/steam-linux/limen-linux-sniper/compatibilitytool.vdf" \
         "$project_dir/guest/runtime/steam-compat-diagnostics/compatibilitytool.vdf" \
         "$project_dir/guest/runtime/limen-exe-diagnostics.desktop" \
         "$project_dir/guest/runtime/limen-open-exe" \
