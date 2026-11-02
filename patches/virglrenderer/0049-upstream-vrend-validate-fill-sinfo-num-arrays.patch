@@ -1,0 +1,30 @@
+From: Yiwei Zhang <zzyiwei@chromium.org>
+Date: Sat, 26 Sep 2026 23:54:27 -0700
+Subject: [PATCH] vrend/shader: validate num_arrays in fill_sinfo
+
+Fixes: bc5d7970 ("shader: Emit input arrays the way the prevv shader emits outputs")
+Part-of: <https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1686>
+
+Limen backport of an upstream virglrenderer hardening commit. Base:
+utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus
+patches 0001-0048. Adaptation: none; the upstream diff applies
+unchanged. --- src/vrend/vrend_shader.c | 6 ++++++ 1 file changed, 6
+insertions(+)
+
+diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
+index a48d5836..6928fcb0 100644
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -7993,6 +7993,12 @@ static void fill_sinfo(const struct dump_ctx *ctx, struct vrend_shader_info *sin
+       for (uint32_t i = 0; i < ctx->num_outputs; ++i) {
+          const struct vrend_shader_io *io = &ctx->outputs[i];
+          if (io->array_id  > 0) {
++            if (sinfo->output_arrays.num_arrays >=
++                ARRAY_SIZE(sinfo->output_arrays.layout)) {
++               virgl_error("Num output arrays exceeded, max is %zd\n",
++                           ARRAY_SIZE(sinfo->output_arrays.layout));
++               break;
++            }
+             struct vrend_shader_io_array *array =
+                   &sinfo->output_arrays.layout[sinfo->output_arrays.num_arrays];
+             array->sid = io->sid;
