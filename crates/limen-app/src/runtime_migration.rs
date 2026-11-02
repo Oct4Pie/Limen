@@ -448,6 +448,18 @@ const ROOTS: &[&str] = &[
     "/usr/share/applications/limen-terminal.desktop",
     "/usr/share/applications/limen-exe.desktop",
     "/usr/share/applications/mimeapps.list",
+    "/usr/share/applications/limen-apps.desktop",
+    // The desktop compositor is built by Limen (static wlroots, Debian's
+    // libsfdo). Without these, existing disks kept an older labwc.
+    "/usr/bin/labwc",
+    "/usr/share/doc/labwc/limen-build",
+    // Icons for running app_ids. The seed has no hicolor cache, so refresh
+    // removes the stale one and GTK indexes these.
+    "/usr/share/icons/hicolor/scalable/apps/steamwebhelper.svg",
+    "/usr/share/icons/hicolor/scalable/apps/LimenTerminal.svg",
+    "/usr/share/icons/hicolor/scalable/apps/limen-apps.svg",
+    "/usr/share/icons/hicolor/scalable/apps/limen-quick-settings.svg",
+    "/usr/share/icons/hicolor/icon-theme.cache",
     // Chromium is bundled under /opt/limen/chromium. These entry points and
     // its managed policy make it the default browser on disks created before
     // it replaced Firefox.
@@ -1869,6 +1881,29 @@ mod tests {
         }
         assert!(completed, "all interruption checkpoints must be exercised");
     }
+    #[test]
+    fn desktop_files_installed_by_the_runtime_builder_reach_existing_disks() {
+        // Each of these regressed on refreshed disks while fresh disks had it.
+        let builder = include_str!("../../../scripts/build-runtime-guest");
+        for path in [
+            "/usr/bin/labwc",
+            "/usr/share/applications/limen-apps.desktop",
+            "/usr/share/icons/hicolor/icon-theme.cache",
+        ] {
+            assert!(ROOTS.contains(&path), "{path}");
+        }
+        let icons = builder
+            .split("<<'WINDOW_ICONS'\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\nWINDOW_ICONS").next())
+            .expect("window icon aliases");
+        for line in icons.lines() {
+            let app_id = line.split_whitespace().next().unwrap();
+            let path = format!("/usr/share/icons/hicolor/scalable/apps/{app_id}.svg");
+            assert!(ROOTS.contains(&path.as_str()), "{path}");
+        }
+    }
+
     #[test]
     fn streamed_hash_covers_empty_small_and_multiple_buffer_files() {
         let work = tempfile::tempdir().unwrap();
