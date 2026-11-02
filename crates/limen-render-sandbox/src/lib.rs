@@ -324,7 +324,13 @@ impl Policy {
         });
         profile.push_str(STATIC_PROFILE);
         profile.push_str("\n;; Generated from the launch environment.\n");
-        rule(&mut profile, "file-read*", "subpath", &self.read_roots);
+        // dyld maps non-system libraries executable; writable roots never are.
+        rule(
+            &mut profile,
+            "file-read* file-map-executable",
+            "subpath",
+            &self.read_roots,
+        );
         rule(&mut profile, "file-read*", "literal", &self.read_files);
         rule(
             &mut profile,
@@ -338,7 +344,12 @@ impl Policy {
             "literal",
             &self.write_files,
         );
-        rule(&mut profile, "process-exec", "literal", &self.exec);
+        rule(
+            &mut profile,
+            "process-exec file-read* file-map-executable",
+            "literal",
+            &self.exec,
+        );
         // dyld and realpath walk every ancestor of the granted paths.
         let ancestors: BTreeSet<PathBuf> = self
             .read_roots
@@ -620,7 +631,15 @@ mod tests {
                 .exec
                 .contains(&fixture.root.join("bundle/MacOS").join(MSC_WORKER))
         );
-        assert!(profile.contains("(allow process-exec\n"));
+        assert!(profile.contains("(allow process-exec file-read* file-map-executable\n"));
+        assert!(
+            rules(
+                &profile,
+                "(allow file-read* file-write* file-map-executable"
+            )
+            .is_empty(),
+            "writable roots must not be executable"
+        );
         assert!(profile.contains(&format!("(literal \"{}\")", fixture.server.display())));
         // Ancestors get metadata only, never contents.
         assert!(profile.contains(&format!("(literal \"{}\")", fixture.root.display())));
