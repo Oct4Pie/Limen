@@ -38,12 +38,26 @@ class WindowRuleTests(unittest.TestCase):
         config = ET.parse(ROOT / "guest/runtime/labwc-rc.xml")
         return config.findall("windowRules/windowRule")
 
-    def test_only_steam_s_own_windows_are_given_a_titlebar(self):
-        self.assertEqual(
-            [(rule.get("identifier"), rule.get("serverDecoration"))
-             for rule in self.rules()],
-            [("steam", "yes"), ("steamwebhelper", "yes")],
-        )
+    def test_only_steam_s_own_windows_get_a_border_and_header_drag(self):
+        # Steam draws its own titlebar, so it gets a resize border rather than
+        # a second titlebar.
+        shapes = []
+        for rule in self.rules():
+            action = rule.find("action")
+            shapes.append((rule.get("identifier"), rule.get("clientHeaderDrag"),
+                           rule.get("serverDecoration"), action.get("name"),
+                           action.get("decorations"), action.get("forceSSD")))
+        self.assertEqual(shapes, [
+            ("steam", "yes", None, "SetDecorations", "border", "yes"),
+            ("steamwebhelper", "yes", None, "SetDecorations", "border", "yes"),
+        ])
+
+    def test_the_header_drag_patch_is_built_into_labwc(self):
+        dockerfile = (ROOT / "tools/runtime-arm64.Dockerfile").read_text()
+        self.assertIn("patch --fuzz=0 -p1 < /build/labwc-client-header-drag.patch",
+                      dockerfile)
+        patch = (ROOT / "tools/labwc-client-header-drag.patch").read_text()
+        self.assertIn('"clientHeaderDrag"', patch)
 
     def test_no_rule_can_reach_a_game_window(self):
         for rule in self.rules():

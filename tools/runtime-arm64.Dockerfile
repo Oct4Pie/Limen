@@ -184,7 +184,7 @@ ARG LIMEN_LABWC_CURSOR_DISABLE_FIX=0
 RUN test "$(dpkg-query -W -f='${Version}' libsfdo-dev)" = '0.1.3-1+b1' \
     && test "$(dpkg-query -W -f='${Version}' libsfdo0)" = '0.1.3-1+b1'
 COPY wlroots-cursor-disable.patch /build/wlroots-cursor-disable.patch
-COPY labwc-app-frames.patch labwc-frame-trace.patch limen-labwc-telemetry.h /build/
+COPY labwc-app-frames.patch labwc-frame-trace.patch labwc-client-header-drag.patch limen-labwc-telemetry.h /build/
 RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && curl -fL --retry 2 https://github.com/labwc/labwc/archive/refs/tags/0.9.8.tar.gz -o /build/labwc-0.9.8.tar.gz \
     && curl -fL --retry 2 https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.19.0/wlroots-0.19.0.tar.gz -o /build/wlroots-0.19.0.tar.gz \
@@ -202,6 +202,7 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && cd /build/labwc-0.9.8 \
     && patch --fuzz=0 -p1 < /build/labwc-app-frames.patch \
     && patch --fuzz=0 -p1 < /build/labwc-frame-trace.patch \
+    && patch --fuzz=0 -p1 < /build/labwc-client-header-drag.patch \
     && cp /build/limen-labwc-telemetry.h src/ \
     && meson setup build --prefix=/usr --wrap-mode=nodownload --force-fallback-for=wlroots \
         -Dxwayland=enabled -Dicon=enabled \
@@ -215,13 +216,13 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && cp /usr/share/doc/libsfdo0/copyright /out/usr/share/doc/labwc/limen-build/libsfdo-copyright \
     && printf 'libsfdo_version=0.1.3-1+b1\nlibsfdo_linkage=shared\nicons=enabled\n' \
         > /out/usr/share/doc/labwc/limen-build/icons.lock \
-    && cp /build/wlroots-cursor-disable.patch /build/labwc-app-frames.patch /build/labwc-frame-trace.patch /build/limen-labwc-telemetry.h /out/usr/share/doc/labwc/limen-build/ \
+    && cp /build/wlroots-cursor-disable.patch /build/labwc-app-frames.patch /build/labwc-frame-trace.patch /build/labwc-client-header-drag.patch /build/limen-labwc-telemetry.h /out/usr/share/doc/labwc/limen-build/ \
     && printf 'cursor_disable_fix=%s\n' "$LIMEN_LABWC_CURSOR_DISABLE_FIX" \
         > /out/usr/share/doc/labwc/limen-build/cursor-disable.lock \
     && dpkg-query -W > /out/usr/share/doc/labwc/limen-build/builder-packages.lock \
     && printf 'wlroots_renderers=%s\n' "$LIMEN_LABWC_RENDERERS" > /out/usr/share/doc/labwc/limen-build/renderers.lock \
     && cd /out/usr/share/doc/labwc/limen-build \
-    && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz wlroots-cursor-disable.patch labwc-app-frames.patch labwc-frame-trace.patch limen-labwc-telemetry.h icons.lock libsfdo-copyright > source.sha256
+    && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz wlroots-cursor-disable.patch labwc-app-frames.patch labwc-frame-trace.patch labwc-client-header-drag.patch limen-labwc-telemetry.h icons.lock libsfdo-copyright > source.sha256
 
 # The dock: sfwbar merges pinned apps with running windows through
 # wlr-foreign-toplevel and offers focus/minimise/close menus. Debian 13 has no
