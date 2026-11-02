@@ -120,6 +120,7 @@ struct Pending {
     size: Option<u64>,
 }
 
+#[allow(clippy::too_many_lines)] // One pass owns header state, limits and link bookkeeping.
 pub(crate) fn parse(
     mut input: impl Read,
     limits: &ArchiveLimits,
@@ -460,6 +461,7 @@ fn header_name(header: &[u8; BLOCK]) -> Result<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::cast_possible_truncation, clippy::needless_pass_by_value)]
 pub(crate) mod tests {
     use super::*;
 
