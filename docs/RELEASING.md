@@ -250,7 +250,8 @@ isolated local test installation and disposable disk, and record:
   shutdown. Capture actual loader paths with one explicit Vulkan ICD.
 - User-played menu-to-gameplay, audio, save/relaunch and graphics changes.
 - Stable default, Beta/Alpha opt-in, settings persistence, manual update check,
-  bad-signature rejection and a signed newer-version download offer.
+  bad-signature rejection, a signed newer-version download revealed in
+  Finder, and rejection of a DMG whose bytes differ from the signed feed.
 - Gatekeeper acceptance and ticket validation on a clean Mac.
 
 Never share personal disks or accounts with a runner. If a dedicated
@@ -261,9 +262,19 @@ Update downloads remain user initiated. Settings > General > Updates selects
 Stable (default), Beta or Alpha; early channels also accept later stable
 versions according to SemVer. Check at startup defaults Off. Feeds are immutable
 per-release `stable.json`, `beta.json` or `alpha.json` assets with detached
-Ed25519 signatures. The checker discovers published releases, verifies the
-selected feed and offers its HTTPS DMG URL; it never installs updates.
-Feeds expire after 366 days; publish a new tag to renew an expired offer.
+Ed25519 signatures. The checker discovers published releases and verifies the
+selected feed. It records the highest verified version per selected channel in
+`app-updates/history.json` under Application Support and refuses any later
+signed offer below it, so a release list that hides newer releases cannot steer
+the app back to an older one. Hiding all newer releases is not detected. Never
+withdraw a published release without publishing a higher version: apps that saw
+it refuse lower offers. When the player chooses Download, the app fetches the
+DMG itself into the private (0700) `app-updates/` folder, checks the signed size
+and SHA-256, and only then reveals it in Finder; a mismatch deletes the file and
+shows an error. It never opens or installs the image. Feeds expire after 180
+days (`FEED_LIFETIME_DAYS` in `tools/github_release.py`): publish at least one
+new tag per channel within that time (the quarterly security refresh release
+does this), or apps behind the latest release cannot update from the app.
 
 
 | Resource | Current documented allowance |

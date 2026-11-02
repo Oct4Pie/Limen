@@ -353,11 +353,17 @@ def validate_update_config(path):
     return record
 
 
+# Bounds how long an older signed offer stays usable if release discovery is
+# manipulated. A quarterly security refresh release on each channel keeps its
+# newest feed valid.
+FEED_LIFETIME_DAYS = 180
+
+
 def feed(tag, directory):
     info = tag_info(tag)
     dmg = directory / "Limen.dmg"
     record = {"schema_version": 1, "channel": info["channel"], "tag": tag,
-              "version": info["version"], "expires_unix": int(time.time()) + 366 * 86400,
+              "version": info["version"], "expires_unix": int(time.time()) + FEED_LIFETIME_DAYS * 86400,
               "download_url": f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/releases/download/{tag}/Limen.dmg',
               "sha256": digest(dmg), "size": dmg.stat().st_size}
     path = directory / (info["channel"] + ".json")

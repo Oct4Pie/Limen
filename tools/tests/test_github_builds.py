@@ -113,6 +113,20 @@ class ReleasePolicyTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 build.tag_info(value)
 
+    def test_update_feed_binds_dmg_identity_and_short_expiry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / 'Limen.dmg').write_bytes(b'dmg')
+            with patch.object(release, 'sign'), patch.object(release, 'verify'), \
+                 patch.object(release.time, 'time', return_value=1000), \
+                 patch.dict(os.environ, {'GITHUB_REPOSITORY': 'example/limen',
+                                         'LIMEN_UPDATE_KEY_ID': 'updates',
+                                         'LIMEN_UPDATE_PUBLIC_KEY': 'unused'}):
+                release.feed('v0.3.0-beta.1', directory)
+            record = json.loads((directory / 'beta.json').read_text())
+        self.assertEqual(record['expires_unix'], 1000 + 180 * 86400)
+        self.assertEqual((record['size'], record['sha256']), (3, hashlib.sha256(b'dmg').hexdigest()))
+
     def test_manual_stable_build_rejected_before_network(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(release, "ROOT", Path(temporary)), \
              patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"), \
