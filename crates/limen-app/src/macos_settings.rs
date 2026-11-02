@@ -1134,7 +1134,7 @@ define_class!(
             if !developer_mode() { return; }
             let command = limen_app::developer_access::ssh_command(self.ivars().disks.data_root());
             let result = (|| -> Result<()> {
-                let mut child = std::process::Command::new("/usr/bin/pbcopy")
+                let mut child = limen_host_tools::env::command("/usr/bin/pbcopy")
                     .stdin(std::process::Stdio::piped()).spawn()?;
                 child.stdin.take().context("clipboard input unavailable")?.write_all(command.as_bytes())?;
                 anyhow::ensure!(child.wait()?.success(), "could not copy SSH command");
@@ -1147,7 +1147,7 @@ define_class!(
         fn show_session_logs(&self, _sender: &AnyObject) {
             let folder = self.ivars().disks.session_logs_root();
             let result = std::fs::create_dir_all(&folder).and_then(|()| {
-                std::process::Command::new("/usr/bin/open").arg(&folder).spawn().map(|_| ())
+                limen_host_tools::env::command("/usr/bin/open").arg(&folder).spawn().map(|_| ())
             });
             if let Err(error) = result {
                 eprintln!("could not show session logs: {error:#}");

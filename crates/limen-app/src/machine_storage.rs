@@ -14,7 +14,6 @@ use std::{
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Default, Serialize, Deserialize)]
@@ -144,7 +143,7 @@ pub(crate) fn clone_backup(
     if destination.try_exists()? {
         bail!("backup destination already exists");
     }
-    let mut command = Command::new("/bin/cp");
+    let mut command = limen_host_tools::env::command("/bin/cp");
     command.arg("-c").arg(source).arg(destination);
     lease.configure_command(&mut command);
     let output = command.output()?;
@@ -243,9 +242,8 @@ pub(crate) fn preserve_metadata(
     let mut planning = tempfile::tempfile()?;
     let scratch =
         tempfile::NamedTempFile::new_in(destination.parent().context("metadata has no parent")?)?;
-    let mut command = Command::new(tool);
+    let mut command = limen_host_tools::env::parser_command(tool);
     command
-        .env("LC_ALL", "C")
         .args(["-Q", "-n"])
         .arg(disk)
         .arg(scratch.path())
@@ -287,15 +285,15 @@ pub(crate) fn preserve_metadata(
     // flock state is shared with a forked child until exec, so another
     // thread's CLOEXEC disk lease briefly appears owned elsewhere. Let bash
     // (not POSIX mode: 1024-byte units) set the soft and hard limits instead.
-    let mut command = Command::new("/bin/bash");
+    // The helper environment carries no BASH_ENV start-up file and no
+    // POSIXLY_CORRECT, which would switch ulimit to 512-byte units.
+    let mut command = limen_host_tools::env::parser_command("/bin/bash");
     command
-        .env_remove("POSIXLY_CORRECT")
-        .env_remove("BASH_ENV")
         .arg("-c")
         .arg(format!("ulimit -f {} && exec \"$0\" \"$@\"", limit / 1024))
         .arg(tool);
     command.arg("-Q");
-    command.env("LC_ALL", "C").arg(disk).arg(destination);
+    command.arg(disk).arg(destination);
     lease.configure_command(&mut command);
     let output = command
         .output()

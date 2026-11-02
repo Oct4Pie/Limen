@@ -457,7 +457,7 @@ impl SummaryTransport for HttpsSummaryTransport {
         validate_endpoint(endpoint)?;
         ensure!(body.len() <= 1024 * 1024, "telemetry batch too large");
         run_upload_command(
-            Command::new("/usr/bin/curl").args([
+            limen_host_tools::env::command("/usr/bin/curl").args([
                 "--disable",
                 "--silent",
                 "--show-error",

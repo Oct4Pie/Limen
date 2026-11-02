@@ -2159,12 +2159,14 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
             && disk.file_name() == Some(std::ffi::OsStr::new("runtime-root.ext4")),
         "probe disk must be its own runtime-root.ext4 clone"
     );
-    let busy = Command::new("pgrep").args(["-fl", "limen-vmm"]).output()?;
+    let busy = limen_host_tools::env::command("pgrep")
+        .args(["-fl", "limen-vmm"])
+        .output()?;
     anyhow::ensure!(
         busy.stdout.is_empty(),
         "another VM is running; leave it alone"
     );
-    let storage = Command::new("df")
+    let storage = limen_host_tools::env::command("df")
         .args(["-Pk", "/System/Volumes/Data"])
         .output()?;
     let storage = String::from_utf8(storage.stdout)?;
@@ -2186,6 +2188,9 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
         &display,
     )?;
     let launch = host.begin_session(&display, "background-refresh-check".into())?;
+    // Developer-tools probe: tools/check_guest_display.py hands this process
+    // the exact driver and library environment its disposable VMM needs, so
+    // the child inherits it on purpose. Product launches use VmLaunchPlan.
     let mut child_command = Command::new(&command[0]);
     child_command
         .args(&command[1..])
@@ -2197,7 +2202,9 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
         .relay
         .prepare_child(&mut child_command)
         .map_err(anyhow::Error::msg)?;
-    let busy = Command::new("pgrep").args(["-fl", "limen-vmm"]).output()?;
+    let busy = limen_host_tools::env::command("pgrep")
+        .args(["-fl", "limen-vmm"])
+        .output()?;
     anyhow::ensure!(
         busy.stdout.is_empty(),
         "another VM started during probe setup; leave it alone"

@@ -239,9 +239,11 @@ impl LinuxGames {
                 received < requirement.download_bytes,
                 "invalid Linux Games partial size"
             );
-            let mut command = Command::new("/usr/bin/curl");
+            let mut command = limen_host_tools::env::command("/usr/bin/curl");
             command
                 .args([
+                    // Ignore ~/.curlrc first: it could add a proxy, output or option.
+                    "--disable",
                     "--fail",
                     "--location",
                     "--silent",

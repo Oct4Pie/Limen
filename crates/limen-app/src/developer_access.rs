@@ -4,7 +4,6 @@ use std::{
     io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 /// Deliberately away from 22 and the conventional 2222/22xx SSH-alternate
@@ -57,7 +56,7 @@ pub fn prepare(root: &Path, settings: &Path, ssh: bool) -> Result<()> {
         // Generate privately then publish without overwriting an existing identity.
         let temporary = tempfile::tempdir_in(&directory)?;
         let generated = temporary.path().join("key");
-        let output = Command::new("/usr/bin/ssh-keygen")
+        let output = limen_host_tools::env::command("/usr/bin/ssh-keygen")
             .args([
                 "-q",
                 "-t",
@@ -84,7 +83,7 @@ pub fn prepare(root: &Path, settings: &Path, ssh: bool) -> Result<()> {
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
     // Derive the public key from the persisted identity, so interrupted first
     // setup or a replaced .pub can never leave a mismatched pair.
-    let public = Command::new("/usr/bin/ssh-keygen")
+    let public = limen_host_tools::env::command("/usr/bin/ssh-keygen")
         .args(["-y", "-f"])
         .arg(&key)
         .output()?;

@@ -9,9 +9,8 @@ use serde::Deserialize;
 use std::{
     fs,
     io::Write,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,11 +26,7 @@ pub struct UpdateConfig {
 /// Private per-user folder for the update record and verified disk images.
 fn updates_dir(application_support: &Path) -> Result<PathBuf> {
     let directory = application_support.join("app-updates");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)?;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    crate::private_storage::private_dir(&directory)?;
     Ok(directory)
 }
 
@@ -45,8 +40,10 @@ fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
 
 /// HTTPS-only download with bounded size; a stalled transfer is abandoned.
 fn curl(url: &str, limit: u64, output: &Path, max_time: &str) -> Result<bool> {
-    let status = Command::new("/usr/bin/curl")
+    let status = limen_host_tools::env::command("/usr/bin/curl")
         .args([
+            // Ignore ~/.curlrc first: it could add a proxy, output or option.
+            "--disable",
             "--fail",
             "--silent",
             "--show-error",

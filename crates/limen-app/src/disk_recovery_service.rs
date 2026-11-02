@@ -670,8 +670,8 @@ impl DiskRecoveryService {
 
     fn e2fsck_command(&self, disk: &Path, repair: bool) -> Command {
         let flag = if repair { "-fp" } else { "-fn" };
-        let mut command = Command::new(&self.e2fsck);
-        command.env("LC_ALL", "C").env("LANG", "C").arg(flag);
+        let mut command = limen_host_tools::env::parser_command(&self.e2fsck);
+        command.arg(flag);
         command
             .args([
                 "-E",
@@ -709,7 +709,7 @@ impl DiskRecoveryService {
                 .parent()
                 .context("recovery copy path has no parent")?,
         )?;
-        let mut command = Command::new(&self.clone_program);
+        let mut command = limen_host_tools::env::command(&self.clone_program);
         command.arg("-c").arg(recovery.disk_path()).arg(destination);
         recovery
             .prepare_child_inheritance()?

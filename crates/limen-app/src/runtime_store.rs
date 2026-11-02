@@ -1021,9 +1021,11 @@ impl RuntimeStore {
             let remaining = self.requirement.package_size.saturating_sub(received);
             let required = remaining.saturating_add(DOWNLOAD_MARGIN_BYTES);
             require_available_bytes(&self.cache, required, "download Limen")?;
-            let mut command = Command::new("/usr/bin/curl");
+            let mut command = limen_host_tools::env::command("/usr/bin/curl");
             command
                 .args([
+                    // Ignore ~/.curlrc first: it could add a proxy, output or option.
+                    "--disable",
                     "--fail",
                     "--location",
                     "--silent",

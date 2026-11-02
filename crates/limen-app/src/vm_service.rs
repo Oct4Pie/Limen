@@ -49,13 +49,13 @@ impl VmLaunchPlan {
     /// Construct the child command without spawning it.
     #[must_use]
     pub fn command(&self) -> Command {
-        let mut command = Command::new(&self.executable);
-        // Routine app launches must not inherit compile dumps from a developer
-        // shell. A diagnostic launch can opt in through its explicit plan.
-        command
-            .env_remove("LIMEN_KK_MSC_DUMP_DIR")
-            .args(&self.arguments)
-            .envs(&self.environment);
+        // The VMM and its renderer workers get the allowlisted helper
+        // environment plus trace switches, never the app's inherited loader,
+        // driver or dump variables such as a developer shell's
+        // LIMEN_KK_MSC_DUMP_DIR. A diagnostic launch opts in through its
+        // explicit plan.
+        let mut command = limen_host_tools::env::vmm_command(&self.executable);
+        command.args(&self.arguments).envs(&self.environment);
         command
     }
 }
@@ -112,14 +112,14 @@ pub fn prepare_title_direct_boot(
 ) -> Result<PreparedDirectBoot> {
     let app_id = steam_app_id(title_id)?;
     let mut prepared = prepare_steam_direct_boot(resources, runtime, disks, preferences, stack)?;
-    let output = Command::new(resources.debugfs())
-        .args(["-R", "cat /usr/local/bin/limen-steam-autostart"])
-        .arg(disks.default_disk_path())
-        .output()
-        .context("could not inspect the offline title-launch helper")?;
+    let helper = limen_host_tools::debugfs::read_file(
+        &resources.debugfs(),
+        &disks.default_disk_path(),
+        "/usr/local/bin/limen-steam-autostart",
+        AUTOSTART.len() as u64,
+    );
     anyhow::ensure!(
-        output.status.success()
-            && output.stdout == include_bytes!("../../../guest/runtime/limen-steam-autostart"),
+        helper.is_ok_and(|helper| helper == AUTOSTART),
         "this guest lacks the current title-launch helper; rebuild or migrate the developer guest before launching from Library"
     );
     prepared
@@ -153,6 +153,12 @@ pub fn steam_app_id(title_id: &str) -> Result<u32> {
     Ok(app_id)
 }
 
+/// The guest can rewrite its own disk, so offline reads of these guest files
+/// are bounded: each helper must equal this build's copy byte for byte.
+const AUTOSTART: &[u8] = include_bytes!("../../../guest/runtime/limen-steam-autostart");
+const ACCESS: &[u8] = include_bytes!("../../../guest/runtime/limen-developer-access");
+const GUEST_MANIFEST_MAX_BYTES: u64 = 1024 * 1024;
+
 fn prepare_direct_boot(
     resources: &BundleResources,
     runtime: &RuntimeResources,
@@ -174,28 +180,26 @@ fn prepare_direct_boot(
         PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path.clone(),
     };
     if preferences.vm.developer_ssh || preferences.vm.developer_console {
-        let output = Command::new(resources.debugfs())
-            .args(["-R", "cat /usr/local/sbin/limen-developer-access"])
-            .arg(&disk_path)
-            .output()
-            .context("could not inspect developer shell support")?;
+        let helper = limen_host_tools::debugfs::read_file(
+            &resources.debugfs(),
+            &disk_path,
+            "/usr/local/sbin/limen-developer-access",
+            ACCESS.len() as u64,
+        );
         anyhow::ensure!(
-            output.status.success()
-                && output.stdout == include_bytes!("../../../guest/runtime/limen-developer-access"),
+            helper.is_ok_and(|helper| helper == ACCESS),
             "this guest lacks current developer shell support; update the runtime before enabling SSH or the recovery console"
         );
     }
     if preferences.graphics.desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp {
-        let output = Command::new(resources.debugfs())
-            .args(["-R", "cat /usr/local/share/limen/runtime-manifest.toml"])
-            .arg(&disk_path)
-            .output()
-            .context("could not inspect the offline Zink desktop guest manifest")?;
-        anyhow::ensure!(
-            output.status.success(),
-            "could not read Zink desktop guest manifest"
-        );
-        validate_zink_desktop_manifest(std::str::from_utf8(&output.stdout)?)?;
+        let manifest = limen_host_tools::debugfs::read_file(
+            &resources.debugfs(),
+            &disk_path,
+            "/usr/local/share/limen/runtime-manifest.toml",
+            GUEST_MANIFEST_MAX_BYTES,
+        )
+        .context("could not read Zink desktop guest manifest")?;
+        validate_zink_desktop_manifest(std::str::from_utf8(&manifest)?)?;
     }
     let mut request = build_direct_boot_request_with_steam(
         preferences,
@@ -1552,7 +1556,15 @@ mod tests {
         let command = plan.command();
         let environment: BTreeMap<_, _> = command.get_envs().collect();
         let key = std::ffi::OsStr::new("LIMEN_KK_MSC_DUMP_DIR");
-        assert_eq!(environment.get(key), Some(&None));
+        // The environment is cleared, so only allowlisted keys are set.
+        assert!(!environment.contains_key(key));
+        assert!(environment.keys().all(|name| {
+            *name == "PATH"
+                || limen_host_tools::env::INHERITED
+                    .iter()
+                    .chain(limen_host_tools::env::VMM_DIAGNOSTICS)
+                    .any(|allowed| name == allowed)
+        }));
 
         plan.environment
             .insert(key.into(), OsString::from("/diagnostic/dumps"));

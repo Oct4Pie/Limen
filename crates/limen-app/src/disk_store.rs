@@ -14,7 +14,6 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
 };
 use tempfile::NamedTempFile;
 
@@ -999,7 +998,7 @@ fn parse_verbose_tar_size(line: &str) -> Result<u64> {
 }
 
 pub(crate) fn clone_or_copy(source: &Path, destination: &Path) -> Result<()> {
-    let output = Command::new("/bin/cp")
+    let output = limen_host_tools::env::command("/bin/cp")
         .arg("-c")
         .arg(source)
         .arg(destination)
@@ -1137,6 +1136,7 @@ mod tests {
 
     use super::*;
     use std::io::{Seek, SeekFrom, Write};
+    use std::process::Command;
     use tempfile::tempdir;
 
     fn write_disk(path: &Path, marker: u8) {

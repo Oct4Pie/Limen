@@ -138,7 +138,7 @@ fn xpc_presentation_cross_process_smoke() -> Result<(), String> {
             .parent()
             .ok_or_else(|| "Limen executable has no MacOS directory".to_owned())?
             .join("limen-vmm");
-        let mut command = std::process::Command::new(&vmm);
+        let mut command = limen_host_tools::env::vmm_command(&vmm);
         command.args([
             "xpc-presentation-probe",
             "--session",
