@@ -10,8 +10,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Version 2 adds public per-game totals and the 30-day limit. Version 3
 /// discloses the service's daily anonymous sender code
 /// (`services/telemetry/src/abuse.ts`). A new version asks everyone again.
-pub const PRIVACY_VERSION: u32 = 5;
-pub const PRIVACY_NOTICE: &str = "If you share, Limen sends a summary after each game: its Steam ID, how long it ran, whether it started, crashed or hung (with any Windows error code), its frame rate and shader preparation counts, the graphics settings used, the Limen and runtime versions, and a random ID so no summary is counted twice.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game, such as which settings work, are public. Individual summaries are deleted after 30 days.\n\nLimen also downloads recommended settings for all games once a day, even if you don't share summaries. That request sends no game choice or player details; the service sees your internet address but does not keep it.";
+pub const PRIVACY_VERSION: u32 = 6;
+pub const PRIVACY_NOTICE: &str = "If you share, Limen sends a summary after each game: its Steam ID, how long it ran, whether it started, crashed or hung (with any Windows error code), its frame rate and shader preparation counts, the graphics settings used, the Limen and runtime versions, and a random ID so no summary is counted twice. It also includes your Mac chip family, memory class and macOS major version; VM startup time, app or VM failures, memory pressure and time waiting for shaders; coarse display size and refresh rate, full screen or window, battery or plugged in, Low Power Mode and thermal pressure; route mismatches and counts of settings changes. Unavailable measurements stay empty.\n\nIf you rate a session, its rating is sent with that summary's random ID. Setup progress sends only the step reached, elapsed time and failure kind, with a separate random install ID that changes monthly. It never sends account details, serial numbers, exact memory, logs, file names or screenshots. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game are public. Individual summaries and setup events are deleted after 30 days.\n\nLimen downloads recommended settings, compatibility results and a prepared-shader list for all games, even if you don't share summaries. Prepared shader downloads tell the service which package you request. These requests send no account details; the service sees your internet address but does not keep it.\n\nShare Shaders is off for each game until you turn it on. It sends that game's shader recordings and game-build and graphics versions, checked for personal information, so the developers can prepare shaders for other players. Player uploads are never served directly and are deleted after 30 days.";
 
 /// Whether this build was given the service's address (`LIMEN_TELEMETRY_ENDPOINT`).
 /// Without it, sharing is recorded but nothing is ever sent.
@@ -458,6 +458,31 @@ impl SessionRecord {
                 .clone()
                 .filter(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit())),
             performance: self.performance.clone(),
+            mac_class: crate::community_insights::mac_class(),
+            health: Some(crate::community_insights::SessionHealth {
+                vm_start_ms: self
+                    .versions
+                    .get("vm-start-ms")
+                    .and_then(|v| v.parse().ok()),
+                vm_failed: Some(self.outcomes.iter().any(|o| o.class == Outcome::VmFailure)),
+                force_stopped: self.versions.get("force-stopped").map(|v| v == "true"),
+                out_of_memory_events: Some(u32::from(
+                    self.outcomes
+                        .iter()
+                        .any(|o| o.class == Outcome::OutOfMemory),
+                )),
+                shader_wait_us: self
+                    .route
+                    .compiler
+                    .as_ref()
+                    .map(|c| c.first_use_waits.values().map(|v| v.total_ns / 1000).sum()),
+                ..Default::default()
+            }),
+            conditions: Some(crate::community_insights::conditions()),
+            route_mismatch: approved_route(self.route.actual.get("stack"))
+                .zip(approved_route(self.route.requested.get("stack")))
+                .map(|(a, b)| a != b),
+            setting_changes: None,
         })
     }
 }
@@ -596,6 +621,16 @@ pub struct UploadEvent {
     pub compiler_policy: Option<CompilerPolicy>,
     pub windows_exception: Option<String>,
     pub performance: Performance,
+    #[serde(default)]
+    pub mac_class: Option<crate::community_insights::MacClass>,
+    #[serde(default)]
+    pub health: Option<crate::community_insights::SessionHealth>,
+    #[serde(default)]
+    pub conditions: Option<crate::community_insights::Conditions>,
+    #[serde(default)]
+    pub route_mismatch: Option<bool>,
+    #[serde(default)]
+    pub setting_changes: Option<crate::community_insights::SettingChanges>,
 }
 
 /// A watchdog needs fresh affirmative foreground AND process-alive evidence.
@@ -721,6 +756,14 @@ mod tests {
         ("graphics_pipeline_library", "graphics settings"),
         ("app_version", "Limen and runtime versions"),
         ("runtime_version", "Limen and runtime versions"),
+        (
+            "mac_class",
+            "Mac chip family, memory class and macOS major version",
+        ),
+        ("health", "VM startup time"),
+        ("conditions", "coarse display size"),
+        ("route_mismatch", "route mismatches"),
+        ("setting_changes", "counts of settings changes"),
     ];
     #[test]
     fn privacy_notice_names_every_uploaded_field() {

@@ -583,11 +583,15 @@ impl AppDelegate {
                     .is_some_and(|appid| id == format!("steam-{appid}"))
                     || s.route.requested.get("title_id") == Some(&id)
             });
-        views.hint.setStringValue(&NSString::from_str(if running {
-            "This app is running. Changes apply the next time it starts."
-        } else {
-            "Changes apply the next time the app starts."
-        }));
+        views.hint.setStringValue(&NSString::from_str(
+            if limen_app::community_compat::blocked(self.ivars().disks.data_root(), &id) {
+                "This game's anti-cheat may stop it from running in Limen."
+            } else if running {
+                "This app is running. Changes apply the next time it starts."
+            } else {
+                "Changes apply the next time the app starts."
+            },
+        ));
         self.layout_title_settings(&detected);
         Ok(())
     }

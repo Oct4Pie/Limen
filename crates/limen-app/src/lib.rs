@@ -19,6 +19,7 @@ pub mod machine_storage;
 mod metadata_undo;
 mod private_storage;
 pub mod qualification_persistence;
+pub mod rating_prompt;
 pub mod runtime_migration;
 pub mod runtime_store;
 mod session_log;
@@ -34,9 +35,13 @@ pub use storage_capacity::{
     memory_label,
 };
 pub mod cold_compilation;
+pub mod community_compat;
+pub mod community_events;
+pub mod community_insights;
 pub mod game_crashes;
 pub mod game_settings;
 pub mod online_multiplayer;
+mod service_download;
 mod storage_retention;
 pub mod telemetry;
 mod telemetry_present;

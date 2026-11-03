@@ -286,8 +286,10 @@ later in Settings → General → **Share anonymous summaries**.
 **What Limen shares** → **Show Details…** lists exactly what is and isn't sent.
 
 If you choose Share, each game session's summary is sent after the game
-ends. Summaries carry no account, file names, logs or anything that
-identifies you or your Mac, and the service keeps no addresses. To limit
+ends. Summaries carry no account details, serial numbers, file names or logs,
+and the service keeps no addresses. They include your chip family, a rounded
+memory class, macOS major version, coarse performance conditions and Limen's
+health and shader-wait counts. Missing measurements stay empty. To limit
 misuse, it turns your internet address into an anonymous code that changes
 every day. Totals for each game, such as which settings work and how often it
 crashes, are public once at least five sessions from at least three senders

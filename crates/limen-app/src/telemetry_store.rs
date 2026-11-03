@@ -104,6 +104,21 @@ struct QueuedEvent {
     queued_unix_seconds: u64,
     event: UploadEvent,
 }
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueuedCommunityEvent {
+    generation: u64,
+    queued_unix_seconds: u64,
+    event: crate::community_events::CommunityEvent,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupIdentity {
+    month: u64,
+    install_id: String,
+    started: u64,
+    completed: std::collections::BTreeSet<crate::community_events::SetupStep>,
+}
 
 impl TelemetryStore {
     /// Does not create directories or contact a server.
@@ -129,6 +144,180 @@ impl TelemetryStore {
     }
     fn queue_path(&self) -> PathBuf {
         self.root.join("TelemetryPending")
+    }
+    fn community_queue_path(&self) -> PathBuf {
+        self.root.join("CommunityPending")
+    }
+    /// Save the local rating even when sharing is off; queue only a current,
+    /// finalized known-title session within the service's seven-day window.
+    /// # Errors
+    /// Returns an error for an invalid session, poisoned queue or failed write.
+    pub fn rate_session(
+        &self,
+        record: &SessionRecord,
+        rating: crate::community_events::Rating,
+        now: u64,
+    ) -> Result<()> {
+        ensure!(
+            valid_id(&record.session_id) && record.finalized,
+            "invalid rated session"
+        );
+        let event = crate::community_events::RatingEvent {
+            schema_version: SCHEMA_VERSION,
+            event_id: record.session_id.clone(),
+            rating,
+        };
+        private_dir(&self.root.join("Ratings"))?;
+        atomic_json(
+            &self
+                .root
+                .join("Ratings")
+                .join(format!("{}.json", record.session_id)),
+            &event,
+        )?;
+        if record
+            .identity
+            .steam_app_id
+            .is_some_and(|id| id != 0 && id != 480)
+            && record.started_unix_seconds >= self.consent()?.decided_unix_seconds
+            && now.saturating_sub(
+                record
+                    .started_unix_seconds
+                    .saturating_add(record.duration_ms / 1000),
+            ) <= QUEUE_AGE_SECONDS
+        {
+            self.queue_community(crate::community_events::CommunityEvent::Rating(event), now)?;
+        }
+        Ok(())
+    }
+    /// # Errors
+    /// Returns an error when the local daily prompt history cannot be read.
+    pub fn rating_prompt_days(&self) -> Result<std::collections::BTreeMap<u32, u64>> {
+        let path = self.root.join("rating-prompts.json");
+        if path.try_exists()? {
+            read_json(&path)
+        } else {
+            Ok(std::collections::BTreeMap::new())
+        }
+    }
+    /// # Errors
+    /// Returns an error when the local daily prompt history cannot be saved.
+    pub fn record_rating_prompt(&self, game: u32, day: u64) -> Result<()> {
+        let mut shown = self.rating_prompt_days()?;
+        shown.insert(game, day);
+        shown.retain(|_, v| *v >= day.saturating_sub(2));
+        atomic_json(&self.root.join("rating-prompts.json"), &shown)
+    }
+    /// # Errors
+    /// Returns an error when a local rating is malformed or unreadable.
+    pub fn session_rating(&self, id: &str) -> Result<Option<crate::community_events::Rating>> {
+        ensure!(valid_id(id), "invalid session");
+        let path = self.root.join("Ratings").join(format!("{id}.json"));
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some(
+            read_json::<crate::community_events::RatingEvent>(&path)?.rating,
+        ))
+    }
+    fn queue_community(
+        &self,
+        event: crate::community_events::CommunityEvent,
+        now: u64,
+    ) -> Result<()> {
+        let _edit = QUEUE_EDITS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
+        if self.consent()?.choice != ConsentChoice::Granted {
+            return Ok(());
+        }
+        private_dir(&self.community_queue_path())?;
+        let key = event.key();
+        let path = self.community_queue_path().join(format!("{key}.json"));
+        if path.try_exists()? {
+            QUEUE_GENERATION.fetch_max(
+                read_json::<QueuedCommunityEvent>(&path)?.generation,
+                Ordering::Relaxed,
+            );
+        }
+        let generation = QUEUE_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut retained = Vec::new();
+        for existing in json_files(&self.community_queue_path())? {
+            let queued: QueuedCommunityEvent = read_json(&existing)?;
+            if now.saturating_sub(queued.queued_unix_seconds) > QUEUE_AGE_SECONDS {
+                fs::remove_file(existing)?;
+            } else {
+                retained.push((queued.queued_unix_seconds, existing));
+            }
+        }
+        retained.sort();
+        let dropped = retained.len().saturating_sub(MAX_PENDING - 1);
+        for (_, existing) in retained.into_iter().take(dropped) {
+            fs::remove_file(existing)?;
+        }
+        atomic_json(
+            &path,
+            &QueuedCommunityEvent {
+                generation,
+                queued_unix_seconds: now,
+                event,
+            },
+        )
+    }
+    /// First-run progress is opt-in only. An existing installation without a
+    /// funnel record isn't retroactively treated as a new setup after upgrade.
+    /// # Errors
+    /// Returns an error when consent/identity persistence or queueing fails.
+    pub fn setup_step(
+        &self,
+        step: crate::community_events::SetupStep,
+        failure_kind: Option<crate::community_events::SetupFailure>,
+        steam_signed_in: Option<bool>,
+        now: u64,
+    ) -> Result<()> {
+        use crate::community_events::{CommunityEvent, SetupEvent, SetupStep, month_id};
+        if self.consent()?.choice != ConsentChoice::Granted {
+            return Ok(());
+        }
+        let path = self.root.join("setup-progress.json");
+        let mut identity = if path.try_exists()? {
+            read_json::<SetupIdentity>(&path)?
+        } else {
+            if step != SetupStep::SetupStarted
+                || self
+                    .root
+                    .join("machines/default/runtime.ext4")
+                    .try_exists()?
+            {
+                return Ok(());
+            }
+            SetupIdentity {
+                month: month_id(now),
+                install_id: random_install_id()?,
+                started: now,
+                completed: std::collections::BTreeSet::default(),
+            }
+        };
+        if identity.month != month_id(now) {
+            identity.month = month_id(now);
+            identity.install_id = random_install_id()?;
+        }
+        if !identity.completed.insert(step) {
+            atomic_json(&path, &identity)?;
+            return Ok(());
+        }
+        self.queue_community(
+            CommunityEvent::Setup(SetupEvent {
+                schema_version: SCHEMA_VERSION,
+                install_id: identity.install_id.clone(),
+                step,
+                elapsed_seconds: now.saturating_sub(identity.started).min(31 * 86400),
+                failure_kind,
+                steam_signed_in,
+            }),
+            now,
+        )?;
+        atomic_json(&path, &identity)
     }
     /// # Errors
     ///
@@ -290,13 +479,17 @@ impl TelemetryStore {
         for path in json_files(&self.queue_path())? {
             fs::remove_file(path)?;
         }
+        for path in json_files(&self.community_queue_path())? {
+            fs::remove_file(path)?;
+        }
         Ok(())
     }
     pub(crate) fn has_pending(&self) -> Result<bool> {
         let _edit = QUEUE_EDITS
             .lock()
             .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
-        Ok(!json_files(&self.queue_path())?.is_empty())
+        Ok(!json_files(&self.queue_path())?.is_empty()
+            || !json_files(&self.community_queue_path())?.is_empty())
     }
     fn prune_pending(&self, now: u64) -> Result<()> {
         let mut retained = Vec::new();
@@ -417,8 +610,48 @@ impl TelemetryStore {
                 }
             }
         }
+        let community_paths = json_files(&self.community_queue_path())?;
+        for path in community_paths.iter().take(MAX_PENDING) {
+            if !allowed() {
+                break;
+            }
+            let queued: QueuedCommunityEvent = read_json(path)?;
+            if now.saturating_sub(queued.queued_unix_seconds) > QUEUE_AGE_SECONDS {
+                fs::remove_file(path)?;
+                continue;
+            }
+            let base = endpoint
+                .strip_suffix("/v1/events")
+                .context("community events need the approved service")?;
+            transport.post_controlled(
+                &format!("{base}/v1/{}", queued.event.endpoint()),
+                &queued.event.body()?,
+                &allowed,
+            )?;
+            let _edit = QUEUE_EDITS
+                .lock()
+                .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
+            if path.try_exists()?
+                && read_json::<QueuedCommunityEvent>(path)?.generation == queued.generation
+            {
+                fs::remove_file(path)?;
+                sent += 1;
+            }
+        }
         Ok(sent)
     }
+}
+
+fn random_install_id() -> Result<String> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut bytes = [0u8; 16];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut result = String::with_capacity(32);
+    for byte in bytes {
+        result.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        result.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    Ok(result)
 }
 
 /// The shipped default is no endpoint. HTTPS and an explicit consent check are
@@ -632,7 +865,28 @@ fn json_files(root: &Path) -> Result<Vec<PathBuf>> {
                 .path()
                 .file_stem()
                 .and_then(|v| v.to_str())
-                .is_some_and(valid_id)
+                .is_some_and(|name| {
+                    if root.file_name().is_some_and(|v| v == "CommunityPending") {
+                        name.strip_prefix("rating-").is_some_and(valid_id)
+                            || name
+                                .strip_prefix("setup-")
+                                .and_then(|v| v.split_once('-'))
+                                .is_some_and(|(id, step)| {
+                                    valid_id(id)
+                                        && [
+                                            "SetupStarted",
+                                            "RuntimeDownloaded",
+                                            "LinuxStarted",
+                                            "SteamSignedIn",
+                                            "FirstGameLaunched",
+                                            "FirstFrameShown",
+                                        ]
+                                        .contains(&step)
+                                })
+                    } else {
+                        valid_id(name)
+                    }
+                })
         {
             result.push(entry.path());
         }
@@ -916,6 +1170,97 @@ mod tests {
     use super::*;
     use crate::telemetry::{Outcome, OutcomeEvent, Performance, RouteSummary, SessionIdentity};
     use std::cell::Cell;
+    #[test]
+    fn ratings_are_local_with_sharing_off_and_retry_as_separate_events_with_current_consent() {
+        use crate::community_events::Rating;
+        struct RatingOnly(Cell<usize>);
+        impl SummaryTransport for RatingOnly {
+            fn post(&self, endpoint: &str, body: &[u8]) -> Result<()> {
+                assert_eq!(endpoint, "https://example.invalid/v1/ratings");
+                let event: crate::community_events::RatingEvent = serde_json::from_slice(body)?;
+                assert_eq!(event.rating, Rating::Playable);
+                self.0.set(self.0.get() + 1);
+                Ok(())
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(temp.path()).unwrap();
+        let mut rec = record();
+        rec.finalized = true;
+        store.set_consent(ConsentChoice::Declined, 1).unwrap();
+        store.rate_session(&rec, Rating::Perfect, 101).unwrap();
+        assert_eq!(
+            store.session_rating(&rec.session_id).unwrap(),
+            Some(Rating::Perfect)
+        );
+        assert!(!store.has_pending().unwrap());
+        store.set_consent(ConsentChoice::Granted, 1).unwrap();
+        store.rate_session(&rec, Rating::Playable, 102).unwrap();
+        let failing = Fake {
+            calls: Cell::new(0),
+            fail: true,
+        };
+        assert!(
+            store
+                .upload_pending("https://example.invalid/v1/events", &failing, 103)
+                .is_err()
+        );
+        assert!(store.has_pending().unwrap());
+        let transport = RatingOnly(Cell::new(0));
+        assert_eq!(
+            store
+                .upload_pending("https://example.invalid/v1/events", &transport, 104)
+                .unwrap(),
+            1
+        );
+        assert!(!store.has_pending().unwrap());
+        store.rate_session(&rec, Rating::Issues, 105).unwrap();
+        store.set_consent(ConsentChoice::Declined, 106).unwrap();
+        assert_eq!(
+            store
+                .upload_pending("bad endpoint", &transport, 107)
+                .unwrap(),
+            0
+        );
+        assert_eq!(transport.0.get(), 1);
+        assert!(!store.has_pending().unwrap());
+    }
+    #[test]
+    fn setup_progress_is_new_install_only_idempotent_coarse_and_rotates_monthly() {
+        use crate::community_events::{CommunityEvent, SetupStep};
+        let temp = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(temp.path()).unwrap();
+        store.set_consent(ConsentChoice::Granted, 1).unwrap();
+        store
+            .setup_step(SetupStep::SetupStarted, None, None, 100)
+            .unwrap();
+        store
+            .setup_step(SetupStep::SetupStarted, None, None, 101)
+            .unwrap();
+        assert_eq!(json_files(&store.community_queue_path()).unwrap().len(), 1);
+        let initial: SetupIdentity = read_json(&temp.path().join("setup-progress.json")).unwrap();
+        assert_eq!(initial.install_id.len(), 32);
+        store
+            .setup_step(SetupStep::SteamSignedIn, None, Some(false), 32 * 86400)
+            .unwrap();
+        let next: SetupIdentity = read_json(&temp.path().join("setup-progress.json")).unwrap();
+        assert_ne!(initial.install_id, next.install_id);
+        let events = json_files(&store.community_queue_path())
+            .unwrap()
+            .into_iter()
+            .map(|p| read_json::<QueuedCommunityEvent>(&p).unwrap().event)
+            .collect::<Vec<_>>();
+        assert!(events.iter().any(|e|matches!(e,CommunityEvent::Setup(s) if s.step==SetupStep::SteamSignedIn && s.steam_signed_in==Some(false))));
+        let upgraded = tempfile::tempdir().unwrap();
+        fs::create_dir_all(upgraded.path().join("machines/default")).unwrap();
+        fs::write(upgraded.path().join("machines/default/runtime.ext4"), []).unwrap();
+        let existing = TelemetryStore::open(upgraded.path()).unwrap();
+        existing.set_consent(ConsentChoice::Granted, 1).unwrap();
+        existing
+            .setup_step(SetupStep::SetupStarted, None, None, 100)
+            .unwrap();
+        assert!(!existing.has_pending().unwrap());
+    }
     fn record() -> SessionRecord {
         SessionRecord {
             schema_version: 1,

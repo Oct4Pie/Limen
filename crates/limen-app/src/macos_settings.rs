@@ -257,6 +257,8 @@ struct AppDelegateIvars {
     title_settings_views: OnceCell<TitleSettingsViews>,
     route_prompt_open: Cell<bool>,
     crash_sheet: RefCell<Option<crashes_ui::CrashSheet>>,
+    rating_panel: RefCell<Option<telemetry_ui::RatingPanel>>,
+    rating_checked: Cell<Option<Instant>>,
     crash_seen: RefCell<std::collections::BTreeSet<String>>,
     crash_since_ns: u64,
     diagnostics_pruned: Cell<Option<Instant>>,
@@ -1387,6 +1389,7 @@ define_class!(
 
         #[unsafe(method(pollRecoveryTimer:))]
         fn poll_recovery_timer(&self, _sender: &AnyObject) {
+            self.poll_rating_panel();
             self.poll_linux_games();
             self.poll_game_crashes();
             self.poll_app_update();
@@ -1573,6 +1576,18 @@ define_class!(
                 || NSApplication::sharedApplication(self.mtm())
                     .keyWindow()
                     .is_some_and(|window| self.is_secondary_window(&window))
+        }
+
+        #[unsafe(method(rateSession:))]
+        fn rate_session_action(&self, sender: &AnyObject) {
+            let tag:isize=unsafe{msg_send![sender, tag]};
+            if let Some(panel)=self.ivars().rating_panel.borrow_mut().take()
+                && let Ok(index)=usize::try_from(tag)
+                && let Some(rating)=limen_app::community_events::Rating::ALL.get(index)
+                && let Ok(store)=limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root()) {
+                    if let Err(error)=store.rate_session(&panel.record,*rating,telemetry_ui::now()) {eprintln!("Session rating: {error:#}");}
+                    self.ivars().controller.borrow().wake_telemetry_upload();
+                }
         }
 
         #[unsafe(method(showLibrary:))]
@@ -2231,6 +2246,8 @@ impl AppDelegate {
             title_settings_views: OnceCell::new(),
             route_prompt_open: Cell::new(false),
             crash_sheet: RefCell::new(None),
+            rating_panel: RefCell::new(None),
+            rating_checked: Cell::new(None),
             crash_seen: RefCell::new(std::collections::BTreeSet::new()),
             crash_since_ns: u64::try_from(
                 std::time::SystemTime::now()
@@ -2280,6 +2297,7 @@ impl AppDelegate {
             return;
         }
         limen_app::title_recommendations::start(self.ivars().application_support.clone());
+        limen_app::community_compat::start(self.ivars().application_support.clone());
         let mtm = self.mtm();
         let views = self.create_home_window(mtm);
         app.setMainMenu(Some(&self.create_main_menu(mtm)));
@@ -2379,8 +2397,15 @@ impl AppDelegate {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs());
-        limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root())?
-            .set_consent(choice, now)?;
+        let store =
+            limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root())?;
+        store.set_consent(choice, now)?;
+        store.setup_step(
+            limen_app::community_events::SetupStep::SetupStarted,
+            None,
+            None,
+            now,
+        )?;
         if let Some(views) = self.ivars().settings_views.get() {
             views
                 .preferences

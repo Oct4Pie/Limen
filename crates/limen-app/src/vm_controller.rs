@@ -81,6 +81,12 @@ pub struct VmController {
 }
 
 impl VmController {
+    /// Wake the existing consent-gated queue after an explicit local rating.
+    pub fn wake_telemetry_upload(&self) {
+        if let Some(worker) = &self.telemetry_upload {
+            worker.wakeup().notify();
+        }
+    }
     #[must_use]
     pub fn guest_windows(&self) -> Option<&limen_protocol::WindowReport> {
         self.window_report_at

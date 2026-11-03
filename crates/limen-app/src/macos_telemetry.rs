@@ -11,10 +11,89 @@ use limen_app::{
 };
 use objc2::{AnyThread, sel};
 use objc2_app_kit::{
-    NSAlert, NSBitmapImageFileType, NSBitmapImageRep, NSImageScaling, NSImageView, NSSavePanel,
-    NSTextView,
+    NSAccessibility, NSAlert, NSBitmapImageFileType, NSBitmapImageRep, NSImageScaling, NSImageView,
+    NSSavePanel, NSTextView,
 };
 use objc2_foundation::{NSData, NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+pub(super) fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub(super) struct RatingPanel {
+    view: Retained<NSView>,
+    pub(super) record: SessionRecord,
+    expires: Instant,
+    dismissed: Rc<Cell<bool>>,
+    monitor: Option<Retained<objc2::runtime::AnyObject>>,
+}
+impl Drop for RatingPanel {
+    fn drop(&mut self) {
+        self.view.removeFromSuperview();
+        if let Some(monitor) = &self.monitor {
+            unsafe {
+                objc2_app_kit::NSEvent::removeMonitor(monitor);
+            }
+        }
+    }
+}
+
+fn rating_view(
+    mtm: MainThreadMarker,
+    name: &str,
+    target: Option<&AppDelegate>,
+) -> Retained<NSView> {
+    use objc2_app_kit::{NSBox, NSBoxType, NSColor, NSTextField, NSTitlePosition};
+    let card = NSBox::initWithFrame(
+        NSBox::alloc(mtm),
+        NSRect::new(NSPoint::new(16.0, 16.0), NSSize::new(560.0, 96.0)),
+    );
+    card.setBoxType(NSBoxType::Custom);
+    card.setTitlePosition(NSTitlePosition::NoTitle);
+    card.setFillColor(&NSColor::windowBackgroundColor());
+    card.setCornerRadius(10.0);
+    let title =
+        NSTextField::labelWithString(&NSString::from_str(&format!("How did {name} run?")), mtm);
+    title.setFont(Some(&NSFont::boldSystemFontOfSize(14.0)));
+    title.setFrame(NSRect::new(
+        NSPoint::new(14.0, 61.0),
+        NSSize::new(490.0, 22.0),
+    ));
+    card.addSubview(&title);
+    for (index, label) in ["Perfect", "Playable", "Issues", "Broken", "×"]
+        .into_iter()
+        .enumerate()
+    {
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(label),
+                target.map(|v| &***v),
+                Some(sel!(rateSession:)),
+                mtm,
+            )
+        };
+        button.setTag(isize::try_from(index).unwrap_or(4));
+        let x = 14.0 + f64::from(u32::try_from(index).unwrap_or(4)) * 112.0;
+        button.setFrame(if index == 4 {
+            NSRect::new(NSPoint::new(516.0, 60.0), NSSize::new(30.0, 26.0))
+        } else {
+            NSRect::new(NSPoint::new(x, 16.0), NSSize::new(104.0, 30.0))
+        });
+        if index == 4 {
+            button.setAccessibilityLabel(Some(&NSString::from_str("Close")));
+        }
+        card.addSubview(&button);
+    }
+    Retained::into_super(card)
+}
 #[cfg(feature = "developer-tools")]
 use std::path::PathBuf;
 
@@ -182,6 +261,14 @@ fn report_review(
 #[allow(clippy::too_many_lines)] // One native fixture shares the prohibited-activation app.
 #[cfg(feature = "developer-tools")]
 pub(super) fn check_offscreen(mtm: MainThreadMarker) -> Result<()> {
+    let rating = rating_view(mtm, "Warframe", None);
+    super::snapshot_native_view(&rating, "rating-panel")?;
+    let warning = objc2_app_kit::NSTextField::wrappingLabelWithString(
+        &NSString::from_str("This game's anti-cheat may stop it from running in Limen."),
+        mtm,
+    );
+    warning.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(552.0, 40.0)));
+    super::snapshot_native_view(&warning, "anti-cheat-warning")?;
     let picker = NSPopUpButton::initWithFrame_pullsDown(
         NSPopUpButton::alloc(mtm),
         NSRect::new(NSPoint::ZERO, NSSize::new(580.0, 28.0)),
@@ -315,6 +402,115 @@ fn date(mtm: MainThreadMarker, seconds: u64) -> String {
 }
 
 impl AppDelegate {
+    #[allow(clippy::too_many_lines)] // One native prompt owns its lifetime, event monitor and queue record.
+    pub(super) fn poll_rating_panel(&self) {
+        if self
+            .ivars()
+            .rating_checked
+            .get()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.ivars().rating_checked.set(Some(Instant::now()));
+        let result = (|| -> Result<()> {
+            let store = TelemetryStore::open(self.ivars().disks.data_root())?;
+            let consent = store.consent()?.choice;
+            let running = self
+                .ivars()
+                .controller
+                .borrow()
+                .active_session_records()
+                .iter()
+                .any(|r| !r.finalized);
+            let mut panel = self.ivars().rating_panel.borrow_mut();
+            if panel.as_ref().is_some_and(|p| {
+                p.expires <= Instant::now()
+                    || p.dismissed.get()
+                    || running
+                    || consent != limen_app::telemetry::ConsentChoice::Granted
+            }) {
+                panel.take();
+            }
+            if panel.is_some() || running || consent != limen_app::telemetry::ConsentChoice::Granted
+            {
+                return Ok(());
+            }
+            let Some(home) = self
+                .ivars()
+                .home_views
+                .get()
+                .filter(|v| v.window.isVisible())
+            else {
+                return Ok(());
+            };
+            let shown = store.rating_prompt_days()?;
+            let now = now();
+            let Some(record) = store.sessions()?.into_iter().rev().find(|r| {
+                limen_app::rating_prompt::eligible(
+                    r,
+                    consent,
+                    running,
+                    now,
+                    self.ivars().crash_since_ns / 1_000_000_000,
+                    &shown,
+                ) && store.session_rating(&r.session_id).ok().flatten().is_none()
+            }) else {
+                return Ok(());
+            };
+            // The record is local and contains only Steam IDs and day numbers.
+            store.record_rating_prompt(
+                record.identity.steam_app_id.context("missing game")?,
+                now / 86400,
+            )?;
+            let name = if let LibrarySnapshot::Reported(report) = self.library_snapshot()? {
+                report
+                    .titles
+                    .iter()
+                    .find(|t| {
+                        Some(t.title_id.as_str())
+                            == record
+                                .identity
+                                .steam_app_id
+                                .map(|id| format!("steam-{id}"))
+                                .as_deref()
+                    })
+                    .map_or_else(|| "this game".into(), |t| t.display_name.clone())
+            } else {
+                "this game".into()
+            };
+            let view = rating_view(self.mtm(), &name, Some(self));
+            let host_view = home.window.contentView().context("missing Home content")?;
+            host_view.addSubview(&view);
+            let dismissed = Rc::new(Cell::new(false));
+            let flag = dismissed.clone();
+            let bounds = view.frame();
+            let number = home.window.windowNumber();
+            let block=block2::RcBlock::new(move |event:std::ptr::NonNull<objc2_app_kit::NSEvent>|->*mut objc2_app_kit::NSEvent {
+                let e=unsafe{event.as_ref()};
+                let point=e.locationInWindow();
+                if e.windowNumber()==number&&(point.x<bounds.origin.x||point.y<bounds.origin.y||point.x>bounds.origin.x+bounds.size.width||point.y>bounds.origin.y+bounds.size.height){flag.set(true);}
+                event.as_ptr()
+            });
+            let monitor = unsafe {
+                objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                    objc2_app_kit::NSEventMask::LeftMouseDown,
+                    &block,
+                )
+            };
+            *panel = Some(RatingPanel {
+                view,
+                record,
+                expires: Instant::now() + Duration::from_secs(60),
+                dismissed,
+                monitor,
+            });
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("Session rating prompt: {error:#}");
+        }
+    }
     pub(super) fn telemetry_error(&self, title: &str, error: &anyhow::Error) {
         eprintln!("{title}: {error:#}");
         alert(
@@ -396,15 +592,53 @@ impl AppDelegate {
                 self.mtm(),
             );
         }
+        let trend = records
+            .iter()
+            .take(8)
+            .map(|r| {
+                format!(
+                    "{} · {} · {} · Limen {}\n{}",
+                    date(self.mtm(), r.started_unix_seconds),
+                    labels::frame_rate(r),
+                    labels::outcome(r),
+                    r.versions.get("limen").map_or("unknown", String::as_str),
+                    labels::graphics_choice(r)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         loop {
             let choose = alert(
                 self.mtm(),
                 "History",
-                "Choose a session to see how it went.",
-                &["View Session", "Done"],
+                &format!("Choose a session to see how it went.\n\n{trend}"),
+                &["View Session", "Done", "Rate…"],
             );
             choose.setAccessoryView(Some(&picker));
-            if choose.runModal() != 1000 {
+            let response = choose.runModal();
+            if response == 1002 {
+                let index = usize::try_from(picker.indexOfSelectedItem())?;
+                if let Some(record) = records.get(index).filter(|r| r.finalized) {
+                    let rate = alert(
+                        self.mtm(),
+                        "How did it run?",
+                        "",
+                        &["Perfect", "Playable", "Issues", "Broken", "Cancel"],
+                    );
+                    if let Ok(choice) = usize::try_from(rate.runModal() - 1000)
+                        && let Some(rating) = limen_app::community_events::Rating::ALL.get(choice)
+                    {
+                        TelemetryStore::open(self.ivars().disks.data_root())?.rate_session(
+                            record,
+                            *rating,
+                            now(),
+                        )?;
+                        self.ivars().controller.borrow().wake_telemetry_upload();
+                    }
+                }
+                continue;
+            }
+            if response != 1000 {
                 break;
             }
             let index = usize::try_from(picker.indexOfSelectedItem())?;

@@ -472,6 +472,11 @@ what each folder holds, including Limen's own logs.
 
 ### 3. Make a report
 
+An early exit without a game frame is recorded as a launch failure. A nonzero
+game exit is a game failure even when Windows supplies no exception code.
+Stopping Limen deliberately remains an interruption. These outcomes help the
+anonymous compatibility totals distinguish a refusal to start from normal play.
+
 Choose **Help → Report a Problem…**, or select a game in the Library and
 choose **…** → **Report a Problem…**. Add a description and, if useful, an
 image with **Include a Screenshot** (Limen doesn't take one for you), then
