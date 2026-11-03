@@ -180,7 +180,7 @@ export function communityRoutes() {
       const id = c.req.param("id");
       if (id && !/^[1-9][0-9]{0,9}$/.test(id)) return c.json({ error: "not found" }, 404, PRIVATE);
       const minimum=floors(c.env);
-      const key = new Request(new URL(`/cache/compat-v1/${minimum.sessions}/${minimum.sources}`, c.req.url));
+      const key = new Request(new URL(`/cache/compat-v2/${minimum.sessions}/${minimum.sources}`, c.req.url));
       let cached = await caches.default.match(key);
       if (!cached) {
         cached = new Response(JSON.stringify(await compatibility(c.env,c.var.db,c.var.now)), { headers: { ...PUBLIC, "content-type": "application/json" } });

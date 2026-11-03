@@ -12,7 +12,7 @@ async function request(path: string, value?: unknown, address = ip(), at = now) 
 }
 beforeEach(async () => {
   await env.DB.batch(["daily_ratings","ratings","rating_sessions","request_votes","daily_requests","slice_sources","daily_slices","anti_cheat","setup_seen","daily_setup","alerts","daily_stats","daily_app_sources","daily_exceptions","daily_rejects","seen_events","source_caps","source_configs","daily_sources","configs"].map((t)=>env.DB.prepare(`DELETE FROM ${t}`)));
-  await caches.default.delete(new Request("https://community.test/cache/compat-v1/5/3"));
+  await caches.default.delete(new Request("https://community.test/cache/compat-v2/5/3"));
 });
 it("uses the documented status thresholds and anti-cheat priority",()=>{
   expect(compatibilityStatus(1,{},false,false)).toBe("Not enough reports");
@@ -77,8 +77,17 @@ it("accepts coarse hardware, rejects fine identifiers, and folds below-floor chi
     expect((await request("/v1/events",{schema_version:1,events:[{...old,mac_class}]})).status).toBe(400);
   }
   expect((await request("/v1/events",{schema_version:1,events:[{...old,event_id:"cd".repeat(16),mac_class:{...fixture.mac_class,chip:"M1"}}]})).status).toBe(200);
-  await caches.default.delete(new Request("https://community.test/cache/compat-v1/5/3"));
+  await caches.default.delete(new Request("https://community.test/cache/compat-v2/5/3"));
   result=await (await request("/v1/compat/570")).json();expect(result.sessions).toBe(7);expect(result.chips.some((c:any)=>c.tier==="M1")).toBe(false);
+});
+it("never lets unrelated games' sender tags clear another game's public floor",async()=>{
+  const same=ip();
+  expect((await request("/v1/events",{schema_version:1,events:Array.from({length:5},()=>({...fixture,event_id:crypto.randomUUID().replaceAll("-","")}))},same)).status).toBe(200);
+  for(let i=0;i<4;i++)expect((await request("/v1/events",{schema_version:1,events:[{...fixture,event_id:crypto.randomUUID().replaceAll("-",""),steam_app_id:730}]},ip())).status).toBe(200);
+  const data=await (await request("/v1/compat")).json() as any;
+  expect(data.games).toEqual([]);
+  const titles=await (await request("/v1/titles")).json() as any;
+  expect(titles.titles).toEqual([]);
 });
 it("counts setup steps once, validates their field list and retains only aggregates after 30 days",async()=>{
  const setup={schema_version:1,install_id:"12".repeat(16),step:"setup-started",elapsed_seconds:0,failure_kind:null,steam_signed_in:null};

@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { FPS_COLUMNS } from "./aggregate";
 import type { Database } from "./db";
-import { configs, dailyAppSources, dailyExceptions, dailySources, dailyStats } from "./db/schema";
+import { configs, dailyExceptions, dailyStats } from "./db/schema";
 
 /** Public answers cover the last 90 days. */
 export const WINDOW_DAYS = 90;
@@ -51,9 +51,12 @@ export interface Minimum { sessions: number; sources: number }
  */
 export async function titleSummary(db: Database, appId: number, today: number, minimum: Minimum) {
   const since = today - WINDOW_DAYS;
-  const sources = sql<number>`(SELECT COALESCE(SUM(${dailySources.sources}), 0) FROM ${dailySources}
-    WHERE ${dailySources.app_id} = ${dailyStats.app_id} AND ${dailySources.config_id} = ${dailyStats.config_id}
-      AND ${dailySources.day} >= ${since})`.mapWith(Number).as("sources");
+  // Explicit qualifiers are essential: Drizzle's single-table SELECT renderer
+  // strips Column qualifiers even inside a correlated subquery. That turns
+  // app_id=app_id into a tautology and sums unrelated games' senders.
+  const sources = sql<number>`(SELECT COALESCE(SUM(s.sources),0) FROM daily_sources s
+    WHERE s.app_id = daily_stats.app_id AND s.config_id = daily_stats.config_id
+      AND s.day >= ${since})`.mapWith(Number).as("sources");
   const rows = await db.select({ config_id: dailyStats.config_id, settings: configs.settings, ...totals, sources })
     .from(dailyStats).innerJoin(configs, eq(configs.config_id, dailyStats.config_id))
     .where(and(eq(dailyStats.app_id, appId), gte(dailyStats.day, since)))
@@ -77,8 +80,8 @@ export async function titleSummary(db: Database, appId: number, today: number, m
 
 export async function titleList(db: Database, today: number, minimum: Minimum) {
   const since = today - WINDOW_DAYS;
-  const sources = sql<number>`(SELECT COALESCE(SUM(${dailyAppSources.sources}), 0) FROM ${dailyAppSources}
-    WHERE ${dailyAppSources.app_id} = ${dailyStats.app_id} AND ${dailyAppSources.day} >= ${since})`
+  const sources = sql<number>`(SELECT COALESCE(SUM(s.sources),0) FROM daily_app_sources s
+    WHERE s.app_id = daily_stats.app_id AND s.day >= ${since})`
     .mapWith(Number).as("sources");
   const rows = await db.select({
     app_id: dailyStats.app_id, sessions: totals.sessions, worked: totals.worked, interrupted: totals.interrupted, sources,
