@@ -1433,7 +1433,8 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
     printf 'driver_layout=app-local-relative-manifest\n'
     printf 'spirv_tools_dependency=app-local\n'
 } > "$output_dir/build.lock"
-printf 'codegen_identity=%s\ncodegen_key_format=1\n' "$codegen_identity" >> "$output_dir/build.lock"
+codegen_key_format=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["key_format"])' "$output_dir/codegen-identity.json")
+printf 'codegen_identity=%s\ncodegen_key_format=%s\n' "$codegen_identity" "$codegen_key_format" >> "$output_dir/build.lock"
 printf 'codegen_identity_patch_sha256=%s\n' "$(shasum -a 256 "$codegen_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
 if test -n "$msc_sdk"; then
     printf 'portable_air_patch_sha256=%s\n' "$(shasum -a 256 "$portable_air_patch" | awk '{print $1}')" >> "$output_dir/build.lock"

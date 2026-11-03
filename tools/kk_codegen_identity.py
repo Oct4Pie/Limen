@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Declared KK code generation identity, independent of Mach-O link UUIDs.
 
-Patch deltas exclude unchanged context and mail metadata: editing context to
-follow a logging patch (0149 after 0147) cannot change generated code. Both
-the original file SHA and delta SHA are recorded. Unclassified inputs always
-affect codegen. Classification lives beside the builder's pins.
+Codegen patches are hashed whole, including context and hunk destinations.
+Only 0149's two reviewed diagnostic-context lines are normalized, to follow
+0147's logging changes without changing pipeline identity. Both raw and
+normalized SHA values are recorded. Unknown inputs always affect codegen.
 """
 import argparse
 import hashlib
@@ -13,16 +13,20 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-FORMAT = 1
+FORMAT = 2
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def patch_delta(data):
-    lines = data.decode().splitlines()
-    return "\n".join(line for line in lines if line.startswith(("+", "-"))).encode()
+def codegen_bytes(name, data):
+    if name == 'patches/kosmickrisp/0149-msc-pipeline-futures.patch':
+        # These are CONTEXT in kk_shader_compile_event(), not added/deleted
+        # pipeline code. No general context, metadata or hunk-number waiver.
+        data = re.sub(rb'^       strstr\(reason, "unsupported"\)(?: \|\| strstr\(reason, "stages only"\))? \? "unsupported" : "other";$', b'       <diagnostic fallback reason classification>', data, flags=re.M)
+        data = re.sub(rb'^    char line\[[0-9]+\];$', b'    char line[<diagnostic event buffer>];', data, flags=re.M)
+    return data
 
 
 def identity(revision, converter, inputs, classifications):
@@ -32,7 +36,7 @@ def identity(revision, converter, inputs, classifications):
         if classification not in {"codegen", "diagnostic"}:
             raise ValueError(f"invalid codegen classification: {name}")
         records.append(dict(path=name, classification=classification, sha256=sha(data),
-                            codegen_sha256=sha(patch_delta(data) if name.endswith(".patch") else data)))
+                            codegen_sha256=sha(codegen_bytes(name, data))))
     declared = dict(key_format=FORMAT, mesa_revision=revision, converter_sha256=converter,
                     inputs=[(r["path"], r["codegen_sha256"]) for r in records if r["classification"] == "codegen"])
     digest = sha(json.dumps(declared, sort_keys=True, separators=(",", ":")).encode())
