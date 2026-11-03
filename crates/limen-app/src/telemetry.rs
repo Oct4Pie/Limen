@@ -499,9 +499,7 @@ impl SessionRecord {
                 .versions
                 .get("conditions")
                 .and_then(|v| serde_json::from_str(v).ok()),
-            route_mismatch: approved_route(self.route.actual.get("stack"))
-                .zip(approved_route(self.route.requested.get("stack")))
-                .map(|(a, b)| a != b),
+            route_mismatch: route_mismatch(&self.route, self.identity.executable_name.as_deref()),
             setting_changes: self
                 .versions
                 .get("setting-changes")
@@ -545,6 +543,76 @@ fn approved_route(value: Option<&String>) -> Option<String> {
     value.filter(|s| ROUTES.contains(&s.as_str())).cloned()
 }
 
+/// Compare a known loader observation with that API's captured launch choice.
+fn process_route(route: &RouteSummary, value: &str) -> Option<(&'static str, String, bool)> {
+    let (family, tail) = value.split_once('|')?;
+    let (device, reason) = tail.split_once('|')?;
+    let api = match reason {
+        "standalone-d3d8" => "d3d8",
+        "standalone-d3d9" => "d3d9",
+        "d3d10-selection" => "d3d10",
+        "d3d11-selection" => "d3d11",
+        "d3d12-dxgi-rule" => "d3d12",
+        _ => return None,
+    };
+    let requested = approved_route(route.requested.get(&format!("api-{api}")))?;
+    if family != "dxmt" && !matches!(device, "kosmickrisp" | "moltenvk" | "lavapipe") {
+        return None;
+    }
+    let matches = match family {
+        "dxmt" => requested == "dxmt" && device.is_empty(),
+        "dxvk" => {
+            requested
+                == format!(
+                    "{}-{device}",
+                    if api == "d3d12" {
+                        "vkd3d-proton"
+                    } else {
+                        "dxvk"
+                    }
+                )
+        }
+        "wined3d" => {
+            requested
+                == format!(
+                    "{}-{device}",
+                    if api == "d3d12" {
+                        "wine-vkd3d"
+                    } else {
+                        "wined3d-zink"
+                    }
+                )
+        }
+        _ => return None,
+    };
+    Some((api, requested, matches))
+}
+
+fn route_mismatch(route: &RouteSummary, main: Option<&str>) -> Option<bool> {
+    let requested = approved_route(route.requested.get("stack"))?;
+    if requested != "composed" {
+        return approved_route(route.actual.get("stack"))
+            .filter(|a| a != "composed")
+            .map(|a| a != requested);
+    }
+    let mut main_seen = false;
+    let mut known = false;
+    let mut unknown = false;
+    for (key, value) in route
+        .actual
+        .iter()
+        .filter(|(k, _)| k.starts_with("process:"))
+    {
+        main_seen |= main.is_some_and(|m| key[8..].eq_ignore_ascii_case(m));
+        match process_route(route, value) {
+            Some((_, _, false)) => return Some(true),
+            Some((_, _, true)) => known = true,
+            None => unknown = true,
+        }
+    }
+    (known && main_seen && !unknown).then_some(false)
+}
+
 /// A composed launch can supply a single requested route only when every
 /// observed D3D consumer uses the same API and matches that API's captured
 /// launch selection. Mixed APIs, one-launch replacements and missing evidence
@@ -562,48 +630,8 @@ fn recommendation_route(route: &RouteSummary, main_program: Option<&str>) -> Opt
             continue;
         }
         saw_main |= main_program.is_some_and(|program| key[8..].eq_ignore_ascii_case(program));
-        let Some((family, tail)) = value.split_once('|') else {
+        let Some((api, requested, matches)) = process_route(route, value) else {
             return original;
-        };
-        let Some((device, reason)) = tail.split_once('|') else {
-            return original;
-        };
-        let api = match reason {
-            "standalone-d3d8" => "d3d8",
-            "standalone-d3d9" => "d3d9",
-            "d3d10-selection" => "d3d10",
-            "d3d11-selection" => "d3d11",
-            "d3d12-dxgi-rule" => "d3d12",
-            _ => return original,
-        };
-        let Some(requested) = approved_route(route.requested.get(&format!("api-{api}"))) else {
-            return original;
-        };
-        let matches = match family {
-            "dxmt" => requested == "dxmt" && device.is_empty(),
-            "dxvk" => {
-                requested
-                    == format!(
-                        "{}-{device}",
-                        if api == "d3d12" {
-                            "vkd3d-proton"
-                        } else {
-                            "dxvk"
-                        }
-                    )
-            }
-            "wined3d" => {
-                requested
-                    == format!(
-                        "{}-{device}",
-                        if api == "d3d12" {
-                            "wine-vkd3d"
-                        } else {
-                            "wined3d-zink"
-                        }
-                    )
-            }
-            _ => false,
         };
         if !matches
             || selected_api.is_some_and(|previous| previous != api)
@@ -736,7 +764,9 @@ mod tests {
             recommendation_route(&route, Some("launcher.exe")).as_deref(),
             Some("composed")
         );
+        assert_eq!(route_mismatch(&route, Some("game.exe")), Some(false));
         route.requested.insert("api-d3d11".into(), "dxmt".into());
+        assert_eq!(route_mismatch(&route, Some("game.exe")), Some(true));
         assert_eq!(
             recommendation_route(&route, Some("game.exe")).as_deref(),
             Some("composed")
@@ -755,7 +785,9 @@ mod tests {
             recommendation_route(&route, Some("game.exe")).as_deref(),
             Some("composed")
         );
+        assert_eq!(route_mismatch(&route, Some("game.exe")), Some(false));
         route.actual.clear();
+        assert_eq!(route_mismatch(&route, Some("game.exe")), None);
         assert_eq!(
             recommendation_route(&route, Some("game.exe")).as_deref(),
             Some("composed")
