@@ -303,7 +303,7 @@ def import_upload(source,output):
         length,=struct.unpack('<I',header[8:])
         if length>16384:raise ValueError('upload metadata too large')
         metadata=strict_json(stream.read(length));fields(metadata,'schema_version steam_app_id build_id route profile_sha256 files')
-        if (metadata['schema_version']!=1 or type(metadata['steam_app_id']) is not int or not 0<metadata['steam_app_id']<=0xffffffff or metadata['steam_app_id']==480 or not re.fullmatch('[0-9]{1,24}',metadata['build_id']) or metadata['route'] not in {'dxvk-kosmickrisp','vkd3d-proton-kosmickrisp','venus-kosmickrisp'} or len(metadata['files'])!=3):raise ValueError('invalid upload identity')
+        if (type(metadata['schema_version']) is not int or metadata['schema_version']!=1 or type(metadata['steam_app_id']) is not int or not 0<metadata['steam_app_id']<=0xffffffff or metadata['steam_app_id']==480 or not isinstance(metadata['build_id'],str) or not re.fullmatch('[0-9]{1,24}',metadata['build_id']) or not isinstance(metadata['route'],str) or metadata['route'] not in {'dxvk-kosmickrisp','vkd3d-proton-kosmickrisp','venus-kosmickrisp'} or not isinstance(metadata['files'],list) or len(metadata['files'])!=3 or not isinstance(metadata['profile_sha256'],str) or not re.fullmatch('[a-f0-9]{64}',metadata['profile_sha256'])):raise ValueError('invalid upload identity')
         output.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
         if output.exists():raise ValueError('import output exists')
         with tempfile.TemporaryDirectory(prefix='limen-shader-import-',dir=output.parent) as temporary:
