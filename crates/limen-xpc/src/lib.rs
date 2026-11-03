@@ -163,7 +163,9 @@ mod mach_relay_tests {
         release.send(()).unwrap();
         worker.join().unwrap();
         assert_eq!(status, 6);
-        assert!(elapsed >= std::time::Duration::from_millis(120));
+        // The C relay compares floored monotonic milliseconds. Its 120 ms
+        // deadline can precede this nanosecond clock by less than one ms.
+        assert!(elapsed >= std::time::Duration::from_millis(119));
         assert!(elapsed < std::time::Duration::from_secs(2));
         assert!(response.is_empty());
         assert!(surface.is_null());
