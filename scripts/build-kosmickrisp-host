@@ -155,6 +155,8 @@ mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
 # codegen-class: tools/limen_metal4_flexible.h codegen
 # codegen-class: tools/msc_compile_worker.c codegen
 codegen_patch="$project_dir/patches/kosmickrisp/0168-declared-codegen-identity.patch"
+# codegen-class: patches/kosmickrisp/0169-portable-air-cache-identity.patch codegen
+portable_air_patch="$project_dir/patches/kosmickrisp/0169-portable-air-cache-identity.patch"
 msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
 msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
 msc_patch_sha256=c7994264fff9f1d3439c5be511b51267ad0c578aa8c69e3282f4cb33a048c3f5
@@ -1047,6 +1049,8 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_idle_workers_patch" | awk '{print $1}')" = "$msc_idle_workers_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_idle_workers_patch"
     git -C "$build_source_dir" apply "$msc_idle_workers_patch"
+    git -C "$build_source_dir" apply --check "$portable_air_patch"
+    git -C "$build_source_dir" apply "$portable_air_patch"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.

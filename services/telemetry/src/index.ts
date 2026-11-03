@@ -19,6 +19,7 @@ import { titleDetail, titleList, titleSummary } from "./titles";
 import { recommendations, type Recommendations } from "./recommendations";
 import { type UploadBatch, validateBatch } from "./validate";
 import { communityRoutes, refreshAntiCheat } from "./community";
+import { shaderRoutes } from "./shaders";
 
 /** Bindings that a misconfigured deploy may lack; every use fails closed. */
 type Optional = "UPLOAD_LIMIT" | "GLOBAL_UPLOAD_LIMIT" | "READ_LIMIT" | "REPORT_LIMIT" | "ADMIN_TOKEN" | "SOURCE_TAG_SECRET";
@@ -325,7 +326,8 @@ export function createApp(clock: () => number = Date.now) {
       if (!object) return c.json({ error: "not found" }, 404, NO_STORE);
       return c.body(object.body, 200, NO_STORE);
     })
-    .route("/", communityRoutes());
+    .route("/", communityRoutes())
+    .route("/", shaderRoutes());
   // Outside the typed chain: an `all` route would hide `$post` from clients.
   app.all("/v1/events", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
   app.all("/v1/reports", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
@@ -420,6 +422,13 @@ export async function retain(env: Env, now: number): Promise<void> {
     ...["daily_ratings", "daily_requests", "daily_slices", "alerts"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(old)),
   ]);
   const reportCutoff = now - setting(env.REPORT_RETENTION_DAYS, 30) * 86_400_000;
+  let uploadCursor: string | undefined;
+  do {
+    const listing = await env.RAW.list({prefix:"shader-uploads/",cursor:uploadCursor,limit:1000});
+    const expired=listing.objects.filter((o)=>o.uploaded.getTime()<now-30*86_400_000).map((o)=>o.key);
+    if(expired.length)await env.RAW.delete(expired);
+    uploadCursor=listing.truncated?listing.cursor:undefined;
+  }while(uploadCursor);
   let reportCursor: string | undefined;
   do {
     const listing = await env.RAW.list({ prefix: "reports/", cursor: reportCursor, limit: 1000 });

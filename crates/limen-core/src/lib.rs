@@ -20,6 +20,7 @@ mod profile;
 mod qualification;
 mod selection;
 mod shader_activity;
+pub mod shader_package;
 mod steam_library;
 pub mod updates;
 
