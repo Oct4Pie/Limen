@@ -115,6 +115,10 @@ def prepare(games,source,app,package,components,output,seconds=180,resume=False)
             def inventory():
                 return json.loads(shell("from pathlib import Path\nimport json,re\np=Path.home()/'.local/share/Steam/steamapps/appmanifest_%d.acf'\nt=p.read_text()\nm=re.search(r'\\\"buildid\\\"\\s+\\\"([0-9]+)\\\"',t,re.I)\nprint(json.dumps(m[1] if m else None))\n"%appid))
             build=inventory()
+            # Normal exit imports completed recordings and retires the raw
+            # launch directory. Remember completed names before launch instead
+            # of requiring that already-retired launch.json afterwards.
+            baseline=json.loads(shell("from pathlib import Path\nimport json\nroot=Path.home()/'build/limen/shaders/v1/steam-%d/kosmickrisp/recordings'\nnames=[p.name for p in root.glob('capture-*')]\nif len(names)>4096:raise ValueError('too many existing captures')\nprint(json.dumps(names))\n"%appid))
             began=time.time();rpc(dict(action='launch-steam',app_id=appid))
             time.sleep(max(10,min(seconds,1800)))
             windows=rpc(dict(action='list')).get('windows',[])
@@ -133,16 +137,12 @@ import json,os,runpy
 m=runpy.run_path('/usr/local/bin/limen-shader-cache');m['recover_capture_stores'](dict(os.environ))
 root=Path.home()/'build/limen/shaders/v1/steam-APP/kosmickrisp/recordings'
 result=[]
-sessions=set()
-for launch in (Path.home()/'build/limen/shader-captures/v1').glob('capture-*/launch.json'):
- try:
-  context=json.loads(launch.read_bytes())
-  if launch.stat().st_mtime>=BEGAN and str(context.get('app_id'))=='APP':sessions.add(context['session'])
- except (OSError,ValueError,KeyError):pass
+baseline=set(BASELINE)
 for folder in root.glob('capture-*'):
  try:
+  if folder.name in baseline or (folder/'profile.json').stat().st_mtime<BEGAN:continue
   p=json.loads((folder/'profile.json').read_bytes())
-  if p.get('session') not in sessions:continue
+  if not folder.name.startswith(p.get('session','')+'-device-'):continue
   engine=p.get('application',{}).get('engine')
   if engine not in ('DXVK','vkd3d','Source2','Quantic Dream Engine'):continue
   if p.get('application',{}).get('name','').lower() in ('launcher.exe','explorer.exe'):continue
@@ -150,7 +150,7 @@ for folder in root.glob('capture-*'):
   result.append(dict(folder=str(folder),engine=engine,bytes=(folder/'recording.foz').stat().st_size))
  except (OSError,ValueError):continue
 print(json.dumps(sorted(result,key=lambda r:r['bytes'],reverse=True)))
-""".replace('APP',str(appid)).replace('BEGAN',str(began))
+""".replace('APP',str(appid)).replace('BEGAN',str(began)).replace('BASELINE',repr(baseline))
             captures=json.loads(shell(script,120))
             if not captures:raise ValueError('no closed game capture; launchers and empty runs are not packages')
             selected=captures[0];folder=selected['folder']
