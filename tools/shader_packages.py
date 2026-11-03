@@ -65,15 +65,15 @@ def valid_key(key):
     fields(key, "steam_app_id build_id route codegen_identity converter_sha256 translator_revision venus_revision transport_revision device_profile_sha256 runtime_sha256")
     if type(key["steam_app_id"]) is not int or not 0 < key["steam_app_id"] <= 0xffffffff or key["steam_app_id"] == 480:
         raise ValueError("invalid title")
-    if not re.fullmatch(r"[0-9]{1,24}", key["build_id"]) or key["route"] not in {"dxvk-kosmickrisp", "vkd3d-proton-kosmickrisp", "venus-kosmickrisp"}:
+    if not isinstance(key["build_id"],str) or not re.fullmatch(r"[0-9]{1,24}", key["build_id"]) or not isinstance(key["route"],str) or key["route"] not in {"dxvk-kosmickrisp", "vkd3d-proton-kosmickrisp", "venus-kosmickrisp"}:
         raise ValueError("unsupported build/route")
     for name in ("codegen_identity", "converter_sha256", "translator_revision", "venus_revision", "transport_revision", "device_profile_sha256", "runtime_sha256"):
-        if not re.fullmatch(r"[a-f0-9]{40}" if name.endswith("revision") else r"[a-f0-9]{64}", key[name]):
+        if not isinstance(key[name],str) or not re.fullmatch(r"[a-f0-9]{40}" if name.endswith("revision") else r"[a-f0-9]{64}", key[name]):
             raise ValueError("invalid component identity")
 
 
 def valid_path(name):
-    return bool(re.fullmatch(r"recordings/[0-9a-f]{64}/(?:profile\.json|complete\.json|recording\.foz)|air/mesa_shader_cache/[0-9a-f]{2}/[0-9a-f]{62}", name))
+    return isinstance(name,str) and bool(re.fullmatch(r"recordings/[0-9a-f]{64}/(?:profile\.json|complete\.json|recording\.foz)|air/mesa_shader_cache/[0-9a-f]{2}/[0-9a-f]{62}", name))
 
 
 def sign(payload, key=KEY):
@@ -91,7 +91,7 @@ def verify_document(data, public=PUBLIC):
         raise ValueError("document too large")
     signed = strict_json(data)
     fields(signed, "schema_version key_id payload signature")
-    if signed["schema_version"] != 1 or signed["key_id"] != KEY_ID:
+    if type(signed["schema_version"]) is not int or signed["schema_version"] != 1 or signed["key_id"] != KEY_ID:
         raise ValueError("wrong signing identity")
     payload = base64.b64decode(signed["payload"], validate=True)
     signature = base64.b64decode(signed["signature"], validate=True)
@@ -130,18 +130,20 @@ def verify(package, expected=None, public=PUBLIC, hygiene=True):
             raise ValueError("manifest too large")
         manifest = verify_document(source.read(length), public)
         fields(manifest, "schema_version document_type key pipeline_count files")
-        if manifest["schema_version"] != 1 or manifest["document_type"] != "shader-package":
+        if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1 or manifest["document_type"] != "shader-package":
             raise ValueError("wrong package manifest")
+        if type(manifest['pipeline_count']) is not int or not 0<manifest['pipeline_count']<=1000000:
+            raise ValueError('invalid pipeline count')
         valid_key(manifest["key"])
         if expected is not None and manifest["key"] != expected:
             raise ValueError("package key mismatch")
-        if not 0 < len(manifest["files"]) <= 65536:
+        if not isinstance(manifest['files'],list) or not 0 < len(manifest["files"]) <= 65536:
             raise ValueError("member count")
         seen, offsets = set(), []
         for member in manifest["files"]:
             fields(member, "path size sha256")
             name, size = member["path"], member["size"]
-            if not valid_path(name) or name in seen or type(size) is not int or not 0 < size <= MAX_PACKAGE or not re.fullmatch(r"[a-f0-9]{64}",member["sha256"]):
+            if not valid_path(name) or name in seen or type(size) is not int or not 0 < size <= MAX_PACKAGE or not isinstance(member['sha256'],str) or not re.fullmatch(r"[a-f0-9]{64}",member["sha256"]):
                 raise ValueError("unsafe package member")
             seen.add(name); offsets.append(source.tell())
             h = hashlib.sha256(); remaining = size

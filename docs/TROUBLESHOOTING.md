@@ -109,6 +109,14 @@ stutter while their graphics are prepared. Later launches reuse that work
 and are much faster. Let the first launch finish rather than force-quitting
 it.
 
+If a matching package exists, leave **Download Prepared Shaders** on and look
+for **Shaders ready** in the Library before starting the game. **Shaders partly
+ready** means preparation didn't finish; the game can still prepare what it
+needs normally. A game update or changed graphics setting can need new work.
+An empty shader label means there isn't a matching package yet. See
+[Prepared shaders](USER_GUIDE.md#prepared-shaders). Shared recordings are private
+inputs for the curator, not an instant public package.
+
 ### Graphics preparation counts in History
 
 History counts the graphics preparation seen during a launch, including work
@@ -210,6 +218,9 @@ allows it.
 Online games protected by anti-cheat are not expected to work, and some
 reviewed games start in an offline-practice mode. See
 [Games that are unlikely to work](COMPATIBILITY.md#games-that-are-unlikely-to-work).
+If community anti-cheat data marks a game as blocked, its **App Settings** says
+“This game's anti-cheat may stop it from running in Limen.” This warning isn't
+a claim that an unmarked game works or that protected online play is safe.
 
 ### Windows installers and components
 

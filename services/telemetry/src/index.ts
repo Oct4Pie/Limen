@@ -423,6 +423,7 @@ export async function retain(env: Env, now: number): Promise<void> {
     env.DB.prepare("DELETE FROM request_votes WHERE day < ?").bind(today),
     env.DB.prepare("DELETE FROM slice_sources WHERE day < ?").bind(today),
     env.DB.prepare("DELETE FROM setup_seen WHERE day < ?").bind(today-30),
+    env.DB.prepare("DELETE FROM daily_shader_uploads WHERE day < ?").bind(today-30),
     ...["daily_ratings", "daily_requests", "daily_slices", "daily_setup", "alerts"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(old)),
   ]);
   const reportCutoff = now - setting(env.REPORT_RETENTION_DAYS, 30) * 86_400_000;

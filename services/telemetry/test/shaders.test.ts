@@ -1,13 +1,14 @@
 import { env } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
 import { handle, retain } from "../src/index";
-import { MAX_SHADER_UPLOAD } from "../src/shaders";
+import { MAX_SHADER_UPLOAD, DAILY_SHADER_BYTES, DAILY_SHADER_UPLOADS } from "../src/shaders";
 let ip=0;
 const now=Date.now();
 function request(path:string,init:RequestInit={}){
   return handle(new Request(`https://shader.test${path}`,{...init,headers:{"cf-connecting-ip":`192.0.2.${++ip}`,...init.headers}}),env,now);
 }
 beforeEach(async()=>{
+ await env.DB.prepare('DELETE FROM daily_shader_uploads').run();
  const list=await env.RAW.list(); if(list.objects.length)await env.RAW.delete(list.objects.map((o)=>o.key));
 });
 it("streams immutable objects including ranges and keeps quarantine private",async()=>{
@@ -36,4 +37,18 @@ it("rejects oversized, wrong-type and paused recording uploads",async()=>{
  const response=await handle(new Request("https://shader.test/v1/shaders/uploads",{method:"POST",headers:{"cf-connecting-ip":"192.0.2.255"}}),{...env,UPLOADS_ENABLED:"false"},now);
  expect(response.status).toBe(503);
  expect((await env.RAW.list({prefix:"shader-uploads/"})).objects).toHaveLength(0);
+});
+it('caps daily bytes and object count before any R2 stream is stored',async()=>{
+ const day=Math.floor(now/86400000);
+ await env.DB.prepare('INSERT INTO daily_shader_uploads VALUES (?,1,?)').bind(day,DAILY_SHADER_BYTES-15).run();
+ const upload=()=>request('/v1/shaders/uploads',{method:'POST',headers:{'content-type':'application/octet-stream','content-length':'16'},body:'0123456789abcdef'});
+ expect((await upload()).status).toBe(429);
+ expect((await env.RAW.list({prefix:'shader-uploads/'})).objects).toHaveLength(0);
+ await env.DB.prepare('UPDATE daily_shader_uploads SET uploads=?,bytes=0').bind(DAILY_SHADER_UPLOADS).run();
+ expect((await upload()).status).toBe(429);
+ await env.DB.prepare('UPDATE daily_shader_uploads SET uploads=0,bytes=0').run();
+ expect((await upload()).status).toBe(201);
+ expect(await env.DB.prepare('SELECT bytes FROM daily_shader_uploads').first('bytes')).toBe(16);
+ await retain(env,now+31*86400000);
+ expect(await env.DB.prepare('SELECT COUNT(*) FROM daily_shader_uploads').first('COUNT(*)')).toBe(0);
 });

@@ -5,6 +5,8 @@ import type { App } from "./index";
 import { authorized } from "./index";
 const HASH = /^[0-9a-f]{64}$/;
 export const MAX_SHADER_UPLOAD = 64 * 1024 * 1024;
+export const DAILY_SHADER_BYTES = 2 * 1024 * 1024 * 1024;
+export const DAILY_SHADER_UPLOADS = 1000;
 const PRIVATE = { "cache-control": "no-store" };
 export function shaderRoutes() {
   return new Hono<App>()
@@ -51,6 +53,11 @@ export function shaderRoutes() {
       if(c.req.header("content-type")!=="application/octet-stream") return c.json({error:"expected binary recording"},415,PRIVATE);
       const size=Number(c.req.header("content-length"));
       if(!Number.isSafeInteger(size)||size<16||size>MAX_SHADER_UPLOAD) return c.json({error:"recording too large or missing size"},413,PRIVATE);
+      // Reserve capacity atomically, even if the sender later aborts. A
+      // global requests/minute limiter alone permits tens of TiB per day.
+      const quota=await c.env.DB.prepare("INSERT INTO daily_shader_uploads(day,uploads,bytes) VALUES (?,1,?) ON CONFLICT(day) DO UPDATE SET uploads=uploads+1,bytes=bytes+excluded.bytes WHERE bytes+excluded.bytes<=? AND uploads<? RETURNING bytes")
+        .bind(Math.floor(c.var.now/86400000),size,DAILY_SHADER_BYTES,DAILY_SHADER_UPLOADS).first();
+      if(!quota)return c.json({error:"daily shader capacity reached"},429,{...PRIVATE,"retry-after":"3600"});
       // Quarantine is opaque and never replayed/served. Enforce the declared
       // length while streaming; R2 aborts the object if its stream fails.
       let received=0;

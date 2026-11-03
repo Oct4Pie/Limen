@@ -48,6 +48,9 @@ class ShaderPackages(unittest.TestCase):
         with self.assertRaises(ValueError):shaders.strict_json(b'{"a":1,"a":2}')
         self.key.chmod(0o644)
         with self.assertRaises(ValueError):shaders.sign(b'hello',self.key)
+    def test_identity_types_fail_as_invalid_input(self):
+        for field in self.identity:
+            with self.subTest(field=field),self.assertRaises(ValueError):shaders.valid_key({**self.identity,field:[]})
 
 
 if __name__=='__main__':unittest.main()

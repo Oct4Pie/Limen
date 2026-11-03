@@ -256,6 +256,7 @@ Limen's curator are used. Final preparation happens on your Mac.
 In the game's **App Settings**, **Share Shaders** sends the shaders this game
 prepares on your Mac so other players can get them. Nothing personal is
 included. It's a separate per-game choice, off by default. Shared recordings
+include the game's program name and the graphics features it requested. They
 are checked before upload and kept privately for the curator to rebuild and
 verify; they are never served directly to other players. Unused uploads are
 deleted after 30 days. Turn it off to stop pending shader uploads for that game.

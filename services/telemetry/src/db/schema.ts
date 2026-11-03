@@ -181,3 +181,8 @@ export const setupSeen = sqliteTable("setup_seen", {
 export const dailySetup = sqliteTable("daily_setup", {
   day:integer().notNull(),step:text().notNull(),failure:text().notNull(),elapsed:text().notNull(),signed_in:text().notNull(),count:count(),
 },(t)=>[primaryKey({columns:[t.day,t.step,t.failure,t.elapsed,t.signed_in]})]);
+
+/** Quarantine capacity reserved before streaming; no address or recording ID. */
+export const dailyShaderUploads=sqliteTable("daily_shader_uploads",{
+  day:integer().primaryKey(),uploads:count(),bytes:count(),
+});
