@@ -4,6 +4,7 @@
   "name": "limen-telemetry",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-15",
+  "minify": true,
   "workers_dev": true,
   "send_metrics": false,
   "preview_urls": false,
@@ -24,7 +25,9 @@
     { "name": "GLOBAL_UPLOAD_LIMIT", "namespace_id": "4102", "simple": { "limit": 600, "period": 60 } },
     { "name": "READ_LIMIT", "namespace_id": "4103", "simple": { "limit": 60, "period": 60 } }
   ],
-  // Secrets (not here): ADMIN_TOKEN, SOURCE_TAG_SECRET.
+  // Values are set with `wrangler secret put`; listed here so `wrangler types`
+  // declares them.
+  "secrets": { "required": ["ADMIN_TOKEN", "SOURCE_TAG_SECRET"] },
   "vars": {
     // "false" rejects uploads with 503. Without a deploy, use the D1
     // `controls` row instead.

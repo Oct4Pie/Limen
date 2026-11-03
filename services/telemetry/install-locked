@@ -24,4 +24,5 @@ for name in NODE_EXTRA_CA_CERTS HTTPS_PROXY https_proxy NO_PROXY no_proxy; do
         set -- "$name=$value" "$@"
     fi
 done
-env -i "$@"
+# The full path: a user directory early in PATH may hold another `env`.
+/usr/bin/env -i "$@"

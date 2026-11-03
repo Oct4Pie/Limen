@@ -2,47 +2,33 @@
 // caller's address, user agent or cookies. The address is a transient rate-limiter
 // key and the input of a keyed, daily sender tag (src/abuse.ts); only the tag
 // reaches D1, for at most two days.
+import { and, desc, eq, gte, lt, notInArray, sql } from "drizzle-orm";
+import { union } from "drizzle-orm/sqlite-core";
+import { type Context, Hono } from "hono";
+import { createMiddleware } from "hono/factory";
 import { MIN_SECRET_LENGTH, PROOF_HEADER, proofValid, sourceTag } from "./abuse";
 import { dayNumber, type Limits, sessionOutcome, sessionStatements, statementCount } from "./aggregate";
+import { type Database, database } from "./db";
+import {
+  configs, controls, dailyAppSources, dailyExceptions, dailyRejects, dailyReports, dailySources, dailyStats,
+  seenEvents, sourceCaps, sourceConfigs,
+} from "./db/schema";
 import { RAW_VERSION, type RawLine } from "./rebuild";
 import { titleDetail, titleList, titleSummary } from "./titles";
-import { Invalid, type Json, validateBatch } from "./validate";
+import { type UploadBatch, validateBatch } from "./validate";
 
-export interface Env {
-  DB: D1Database;
-  RAW: R2Bucket;
-  /** Per address. Uploads and reads fail closed without these bindings. */
-  UPLOAD_LIMIT?: RateLimit;
-  /** One shared key; Cloudflare counts it per location, so it is approximate. */
-  GLOBAL_UPLOAD_LIMIT?: RateLimit;
-  READ_LIMIT?: RateLimit;
-  ADMIN_TOKEN?: string;
-  /** Secret key for sender tags; uploads fail closed without it. */
-  SOURCE_TAG_SECRET?: string;
-  /** "false" rejects uploads (the `controls` row does the same without a deploy). */
-  UPLOADS_ENABLED: string;
-  REQUIRE_PROOF_OF_WORK: string;
-  PROOF_OF_WORK_BITS: string;
-  RAW_RETENTION_DAYS: string;
-  AGGREGATE_RETENTION_DAYS: string;
-  PUBLIC_MINIMUM_SESSIONS: string;
-  PUBLIC_MINIMUM_SOURCES: string;
-  SOURCE_DAILY_SESSIONS: string;
-  MAX_DAILY_ROWS: string;
-  MAX_DAILY_TITLES: string;
-  MAX_DAILY_EXCEPTION_KEYS: string;
-}
+/** Bindings that a misconfigured deploy may lack; every use fails closed. */
+type Optional = "UPLOAD_LIMIT" | "GLOBAL_UPLOAD_LIMIT" | "READ_LIMIT" | "ADMIN_TOKEN" | "SOURCE_TAG_SECRET";
+/** The Worker's bindings, generated from wrangler.jsonc into worker-configuration.d.ts. */
+export type Env = Omit<Cloudflare.Env, Optional> & Partial<Pick<Cloudflare.Env, Optional>>;
+type App = { Bindings: Env; Variables: { now: number; db: Database } };
 
 const MAX_BODY = 1024 * 1024;
 
-function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers },
-  });
-}
-
-const PUBLIC = { "access-control-allow-origin": "*", "cache-control": "public, max-age=3600" };
+const NO_STORE = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+const PUBLIC = { ...NO_STORE, "access-control-allow-origin": "*", "cache-control": "public, max-age=3600" };
+const UNAVAILABLE = { ...NO_STORE, "retry-after": "3600" };
+const retryAfter = (seconds: number) => ({ ...NO_STORE, "retry-after": String(seconds) });
 
 async function readBody(request: Request): Promise<Uint8Array | null> {
   const declared = Number(request.headers.get("content-length") ?? "0");
@@ -84,74 +70,75 @@ function limits(env: Env): Limits {
 }
 
 /** Rejected uploads/sessions per day and reason, for the daily report. */
-async function countRejects(env: Env, day: number, reasons: Record<string, number>): Promise<void> {
-  const entries = Object.entries(reasons).filter(([, n]) => n > 0);
-  if (!entries.length) return;
-  await env.DB.batch(entries.map(([reason, n]) => env.DB.prepare(
-    `INSERT INTO daily_rejects (day, reason, count) VALUES (?, ?, ?)
-     ON CONFLICT (day, reason) DO UPDATE SET count = count + excluded.count`,
-  ).bind(day, reason, n)));
+async function countRejects(db: Database, day: number, reasons: Record<string, number>): Promise<void> {
+  const [first, ...rest] = Object.entries(reasons).filter(([, n]) => n > 0).map(([reason, n]) => db.insert(dailyRejects)
+    .values({ day, reason, count: n })
+    .onConflictDoUpdate({ target: [dailyRejects.day, dailyRejects.reason], set: { count: sql`${dailyRejects.count} + excluded.count` } }));
+  if (first) await db.batch([first, ...rest]);
 }
 
-const UNAVAILABLE = { "retry-after": "3600" };
+/** The upload's body type for clients; the handler reads and checks the raw bytes itself. */
+type UploadInput = { in: { json: UploadBatch }; out: { json: UploadBatch } };
 
-async function acceptEvents(request: Request, env: Env, now: number): Promise<Response> {
-  if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) {
-    return json({ error: "expected application/json" }, 415);
+async function acceptEvents(c: Context<App, "/v1/events", UploadInput>) {
+  const { env } = c;
+  const { db, now } = c.var;
+  if (!(c.req.header("content-type") ?? "").startsWith("application/json")) {
+    return c.json({ error: "expected application/json" }, 415, NO_STORE);
   }
-  if (env.UPLOADS_ENABLED === "false") return json({ error: "uploads paused" }, 503, UNAVAILABLE);
+  if (env.UPLOADS_ENABLED === "false") return c.json({ error: "uploads paused" }, 503, UNAVAILABLE);
   const secret = env.SOURCE_TAG_SECRET;
   if (!env.UPLOAD_LIMIT || !env.GLOBAL_UPLOAD_LIMIT || !secret || secret.length < MIN_SECRET_LENGTH) {
-    return json({ error: "uploads unavailable" }, 503, UNAVAILABLE);
+    return c.json({ error: "uploads unavailable" }, 503, UNAVAILABLE);
   }
   // Cloudflare always sets this at the edge; without it there is no sender to limit.
-  const address = request.headers.get("cf-connecting-ip");
-  if (!address) return json({ error: "forbidden" }, 403);
+  const address = c.req.header("cf-connecting-ip");
+  if (!address) return c.json({ error: "forbidden" }, 403, NO_STORE);
   // Not counted in D1: a flood must not turn into database writes.
   if (!(await env.UPLOAD_LIMIT.limit({ key: address })).success) {
-    return json({ error: "too many uploads" }, 429, { "retry-after": "60" });
+    return c.json({ error: "too many uploads" }, 429, retryAfter(60));
   }
   const day = dayNumber(now);
   if (!(await env.GLOBAL_UPLOAD_LIMIT.limit({ key: "all" })).success) {
-    await countRejects(env, day, { "global-limit": 1 });
-    return json({ error: "too many uploads" }, 429, { "retry-after": "300" });
+    await countRejects(db, day, { "global-limit": 1 });
+    return c.json({ error: "too many uploads" }, 429, retryAfter(300));
   }
-  const paused = await env.DB.prepare("SELECT value FROM controls WHERE name = 'uploads'").first<string>("value");
-  if (paused === "paused") return json({ error: "uploads paused" }, 503, UNAVAILABLE);
+  const paused = await db.select({ value: controls.value }).from(controls).where(eq(controls.name, "uploads")).get();
+  if (paused?.value === "paused") return c.json({ error: "uploads paused" }, 503, UNAVAILABLE);
   let bytes: Uint8Array | null;
   let text: string;
   try {
-    bytes = await readBody(request);
+    bytes = await readBody(c.req.raw);
     text = bytes === null ? "" : new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
   } catch {
-    await countRejects(env, day, { invalid: 1 });
-    return json({ error: "body is not UTF-8" }, 400);
+    await countRejects(db, day, { invalid: 1 });
+    return c.json({ error: "body is not UTF-8" }, 400, NO_STORE);
   }
   if (bytes === null) {
-    await countRejects(env, day, { "too-large": 1 });
-    return json({ error: "batch too large" }, 413);
+    await countRejects(db, day, { "too-large": 1 });
+    return c.json({ error: "batch too large" }, 413, NO_STORE);
   }
-  let sessions;
-  let events: Json[];
+  let parsed: { events?: unknown[] };
   try {
-    const parsed = JSON.parse(text) as Json;
-    sessions = validateBatch(parsed);
-    events = (parsed as { events: Json[] }).events;
-  } catch (error) {
-    if (error instanceof Invalid || error instanceof SyntaxError) {
-      await countRejects(env, day, { invalid: 1 });
-      return json({ error: "invalid batch" }, 400);
-    }
-    throw error;
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = {};
   }
-  const proof = request.headers.get(PROOF_HEADER);
+  const sessions = validateBatch(parsed);
+  if (!sessions) {
+    await countRejects(db, day, { invalid: 1 });
+    return c.json({ error: "invalid batch" }, 400, NO_STORE);
+  }
+  const events = parsed.events!;
+  const proof = c.req.header(PROOF_HEADER) ?? null;
   if ((proof !== null || env.REQUIRE_PROOF_OF_WORK === "true")
       && !(await proofValid(proof, bytes, now, setting(env.PROOF_OF_WORK_BITS, 20)))) {
-    await countRejects(env, day, { proof: 1 });
-    return json({ error: "proof of work required" }, 400);
+    await countRejects(db, day, { proof: 1 });
+    return c.json({ error: "proof of work required" }, 400, NO_STORE);
   }
   const source = await sourceTag(secret, address, day);
   const limit = limits(env);
+  // One D1 batch is one transaction; src/aggregate.ts explains the statements.
   const results = await env.DB.batch(
     (await Promise.all(sessions.map((s) => sessionStatements(env.DB, s, day, source, limit)))).flat(),
   );
@@ -184,14 +171,15 @@ async function acceptEvents(request: Request, env: Env, now: number): Promise<Re
       rejects["raw-write-failed"] = raw.length;
     }
   }
-  await countRejects(env, day, rejects);
-  return json({ accepted: tally.accepted, duplicates: tally.duplicate, limited: tally.capped + tally["over-limit"] });
+  await countRejects(db, day, rejects);
+  return c.json(
+    { accepted: tally.accepted, duplicates: tally.duplicate, limited: tally.capped + tally["over-limit"] }, 200, NO_STORE,
+  );
 }
 
-function authorized(request: Request, env: Env): boolean {
+function authorized(header: string | undefined, env: Env): boolean {
   const token = env.ADMIN_TOKEN;
-  const header = request.headers.get("authorization") ?? "";
-  if (!token || token.length < 32 || !header.startsWith("Bearer ")) return false;
+  if (!token || token.length < 32 || !header?.startsWith("Bearer ")) return false;
   const given = new TextEncoder().encode(header.slice(7));
   const expected = new TextEncoder().encode(token);
   if (given.byteLength !== expected.byteLength) return false;
@@ -204,98 +192,130 @@ function appId(text: string): number | null {
   return id <= 0xffffffff ? id : null;
 }
 
-export async function handle(request: Request, env: Env, now = Date.now()): Promise<Response> {
-  const url = new URL(request.url);
-  const minimum = { sessions: setting(env.PUBLIC_MINIMUM_SESSIONS, 5, 5), sources: setting(env.PUBLIC_MINIMUM_SOURCES, 3, 3) };
-  const today = dayNumber(now);
-  if (url.pathname === "/v1/events") {
-    return request.method === "POST" ? acceptEvents(request, env, now) : json({ error: "use POST" }, 405);
+/** Every read queries D1, so reads are limited per address before that. */
+const readLimit = createMiddleware<App>(async (c, next) => {
+  const address = c.req.header("cf-connecting-ip");
+  if (!c.env.READ_LIMIT || !address) return c.json({ error: "unavailable" }, 503, UNAVAILABLE);
+  if (!(await c.env.READ_LIMIT.limit({ key: address })).success) {
+    return c.json({ error: "too many requests" }, 429, retryAfter(60));
   }
-  if (request.method === "OPTIONS" && url.pathname.startsWith("/v1/titles")) {
-    return new Response(null, { status: 204, headers: { ...PUBLIC, "access-control-allow-methods": "GET" } });
-  }
-  if (request.method !== "GET") return json({ error: "not found" }, 404);
-  const title = url.pathname.match(/^\/v1\/titles\/([0-9]+)$/);
-  const admin = url.pathname.match(/^\/v1\/admin\/titles\/([0-9]+)$/);
-  if (url.pathname !== "/v1/titles" && !title && !admin) return json({ error: "not found" }, 404);
-  // Every read queries D1, so reads are limited per address before that.
-  const address = request.headers.get("cf-connecting-ip");
-  if (!env.READ_LIMIT || !address) return json({ error: "unavailable" }, 503, UNAVAILABLE);
-  if (!(await env.READ_LIMIT.limit({ key: address })).success) {
-    return json({ error: "too many requests" }, 429, { "retry-after": "60" });
-  }
-  if (url.pathname === "/v1/titles") return json(await titleList(env.DB, today, minimum), 200, PUBLIC);
-  if (title) {
-    const id = appId(title[1]);
-    return id ? json(await titleSummary(env.DB, id, today, minimum), 200, PUBLIC) : json({ error: "not found" }, 404);
-  }
-  if (!admin || !authorized(request, env)) return json({ error: "not found" }, 404);
-  const id = appId(admin[1]);
-  return id ? json(await titleDetail(env.DB, id, today)) : json({ error: "not found" }, 404);
+  await next();
+});
+
+function minimum(env: Env) {
+  return { sessions: setting(env.PUBLIC_MINIMUM_SESSIONS, 5, 5), sources: setting(env.PUBLIC_MINIMUM_SOURCES, 3, 3) };
+}
+
+const preflight = (c: Context<App>) => c.body(null, 204, { ...PUBLIC, "access-control-allow-methods": "GET" });
+
+/** The service's routes. `AppType` gives clients its typed contract (src/client.ts). */
+export function createApp(clock: () => number = Date.now) {
+  const app = new Hono<App>()
+    .use(async (c, next) => {
+      c.set("now", clock());
+      c.set("db", database(c.env.DB));
+      await next();
+    })
+    .post("/v1/events", acceptEvents)
+    .options("/v1/titles", preflight)
+    .options("/v1/titles/*", preflight)
+    .get("/v1/titles", readLimit, async (c) => c.json(
+      await titleList(c.var.db, dayNumber(c.var.now), minimum(c.env)), 200, PUBLIC,
+    ))
+    .get("/v1/titles/:id{[0-9]+}", readLimit, async (c) => {
+      const id = appId(c.req.param("id"));
+      if (!id) return c.json({ error: "not found" }, 404, NO_STORE);
+      return c.json(await titleSummary(c.var.db, id, dayNumber(c.var.now), minimum(c.env)), 200, PUBLIC);
+    })
+    .get("/v1/admin/titles/:id{[0-9]+}", readLimit, async (c) => {
+      const id = appId(c.req.param("id"));
+      if (!authorized(c.req.header("authorization"), c.env) || !id) return c.json({ error: "not found" }, 404, NO_STORE);
+      return c.json(await titleDetail(c.var.db, id, dayNumber(c.var.now)), 200, NO_STORE);
+    });
+  // Outside the typed chain: an `all` route would hide `$post` from clients.
+  app.all("/v1/events", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
+  app.notFound((c) => c.json({ error: "not found" }, 404, NO_STORE));
+  return app;
+}
+
+export type AppType = ReturnType<typeof createApp>;
+
+const app = createApp();
+
+export function handle(request: Request, env: Env, now?: number): Response | Promise<Response> {
+  return (now === undefined ? app : createApp(() => now)).fetch(request, env);
 }
 
 const SOURCE_BUCKETS: [string, number][] = [["1", 1], ["2-3", 3], ["4-9", 9], ["10-31", 31], ["32+", Infinity]];
+const sum = (column: typeof sourceCaps.sessions) => sql<number>`SUM(${column})`.mapWith(Number);
+const most = (column: typeof sourceCaps.sessions) => sql<number>`MAX(${column})`.mapWith(Number);
 
 /**
  * The anomaly summary for one finished day, from that day's tag rows before
  * they are deleted. It holds counts only: no tags, no event IDs.
  */
 export async function dailyReport(env: Env, day: number) {
+  const db = database(env.DB);
   const cap = limits(env).sourceSessions;
-  const count = (sql: string) => env.DB.prepare(sql).bind(day).first<number>("n");
-  const perSource = await env.DB.prepare(
-    "SELECT SUM(sessions) AS n, MAX(sessions) AS top FROM source_caps WHERE day = ? GROUP BY source",
-  ).bind(day).all<{ n: number; top: number }>();
+  const perSource = await db.select({ n: sum(sourceCaps.sessions) }).from(sourceCaps)
+    .where(eq(sourceCaps.day, day)).groupBy(sourceCaps.source);
   const buckets = Object.fromEntries(SOURCE_BUCKETS.map(([name]) => [name, 0]));
-  for (const { n } of perSource.results) buckets[SOURCE_BUCKETS.find(([, high]) => n <= high)![0]] += 1;
+  for (const { n } of perSource) buckets[SOURCE_BUCKETS.find(([, high]) => n <= high)![0]] += 1;
   // Games where one source supplied more than half of at least ten sessions.
-  const concentrated = await env.DB.prepare(
-    `SELECT app_id, SUM(sessions) AS sessions, MAX(sessions) AS top FROM source_caps WHERE day = ?
-     GROUP BY app_id HAVING SUM(sessions) >= 10 AND MAX(sessions) * 2 > SUM(sessions)
-     ORDER BY SUM(sessions) DESC LIMIT 20`,
-  ).bind(day).all<{ app_id: number; sessions: number; top: number }>();
-  const rejects = await env.DB.prepare("SELECT reason, count FROM daily_rejects WHERE day = ? ORDER BY reason")
-    .bind(day).all<{ reason: string; count: number }>();
+  const concentrated = await db.select({
+    app_id: sourceCaps.app_id, sessions: sum(sourceCaps.sessions), top: most(sourceCaps.sessions),
+  }).from(sourceCaps).where(eq(sourceCaps.day, day)).groupBy(sourceCaps.app_id)
+    .having(and(gte(sum(sourceCaps.sessions), 10), sql`${most(sourceCaps.sessions)} * 2 > ${sum(sourceCaps.sessions)}`))
+    .orderBy(desc(sum(sourceCaps.sessions))).limit(20);
+  const rejects = await db.select({ reason: dailyRejects.reason, count: dailyRejects.count }).from(dailyRejects)
+    .where(eq(dailyRejects.day, day)).orderBy(dailyRejects.reason);
+  const accepted = await db.select({ n: sql<number>`COALESCE(SUM(${dailyStats.sessions}), 0)`.mapWith(Number) })
+    .from(dailyStats).where(eq(dailyStats.day, day)).get();
   return {
     day: new Date(day * 86_400_000).toISOString().slice(0, 10),
-    accepted_sessions: (await count("SELECT COALESCE(SUM(sessions), 0) AS n FROM daily_stats WHERE day = ?")) ?? 0,
-    sources: perSource.results.length,
+    accepted_sessions: accepted?.n ?? 0,
+    sources: perSource.length,
     sessions_per_source: buckets,
-    sources_at_game_cap: (await env.DB.prepare("SELECT COUNT(*) AS n FROM source_caps WHERE day = ? AND sessions >= ?")
-      .bind(day, cap).first<number>("n")) ?? 0,
-    concentrated_titles: concentrated.results,
-    rejects: Object.fromEntries(rejects.results.map((r) => [r.reason, r.count])),
+    sources_at_game_cap: await db.$count(sourceCaps, and(eq(sourceCaps.day, day), gte(sourceCaps.sessions, cap))),
+    concentrated_titles: concentrated,
+    rejects: Object.fromEntries(rejects.map((r) => [r.reason, r.count])),
     size: {
-      rows: (await count("SELECT COUNT(*) AS n FROM daily_stats WHERE day = ?")) ?? 0,
-      titles: (await count("SELECT COUNT(*) AS n FROM daily_app_sources WHERE day = ?")) ?? 0,
-      exception_keys: (await count("SELECT COUNT(*) AS n FROM daily_exceptions WHERE day = ?")) ?? 0,
+      rows: await db.$count(dailyStats, eq(dailyStats.day, day)),
+      titles: await db.$count(dailyAppSources, eq(dailyAppSources.day, day)),
+      exception_keys: await db.$count(dailyExceptions, eq(dailyExceptions.day, day)),
     },
   };
 }
 
 /** Daily cron: reports finished days, drops their sender tags, then applies retention. */
 export async function retain(env: Env, now: number): Promise<void> {
+  const db = database(env.DB);
   const today = dayNumber(now);
   const aggregateDays = setting(env.AGGREGATE_RETENTION_DAYS, 730);
   const rawDays = setting(env.RAW_RETENTION_DAYS, 30);
-  const pending = await env.DB.prepare(
-    `SELECT day FROM (SELECT day FROM source_caps UNION SELECT day FROM daily_rejects)
-     WHERE day < ? AND day NOT IN (SELECT day FROM daily_reports) ORDER BY day`,
-  ).bind(today).all<{ day: number }>();
-  for (const { day } of pending.results) {
-    await env.DB.prepare("INSERT OR REPLACE INTO daily_reports (day, report) VALUES (?, ?)")
-      .bind(day, JSON.stringify(await dailyReport(env, day))).run();
+  const reported = db.select({ day: dailyReports.day }).from(dailyReports);
+  const pending = await union(
+    db.select({ day: sourceCaps.day }).from(sourceCaps).where(and(lt(sourceCaps.day, today), notInArray(sourceCaps.day, reported))),
+    db.select({ day: dailyRejects.day }).from(dailyRejects).where(and(lt(dailyRejects.day, today), notInArray(dailyRejects.day, reported))),
+  );
+  for (const { day } of pending.sort((a, b) => a.day - b.day)) {
+    const report = JSON.stringify(await dailyReport(env, day));
+    await db.insert(dailyReports).values({ day, report }).onConflictDoUpdate({ target: dailyReports.day, set: { report } });
   }
   const old = today - aggregateDays;
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM source_caps WHERE day < ?").bind(today),
-    env.DB.prepare("DELETE FROM source_configs WHERE day < ?").bind(today),
+  await db.batch([
+    db.delete(sourceCaps).where(lt(sourceCaps.day, today)),
+    db.delete(sourceConfigs).where(lt(sourceConfigs.day, today)),
     // Event IDs outlive raw copies, so an event cannot be counted twice
     // while a rebuild could still see it.
-    env.DB.prepare("DELETE FROM seen_events WHERE day < ?").bind(today - Math.max(14, rawDays)),
-    ...["daily_stats", "daily_exceptions", "daily_sources", "daily_app_sources", "daily_rejects", "daily_reports"]
-      .map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(old)),
-    env.DB.prepare("DELETE FROM configs WHERE config_id NOT IN (SELECT DISTINCT config_id FROM daily_stats)"),
+    db.delete(seenEvents).where(lt(seenEvents.day, today - Math.max(14, rawDays))),
+    db.delete(dailyStats).where(lt(dailyStats.day, old)),
+    db.delete(dailyExceptions).where(lt(dailyExceptions.day, old)),
+    db.delete(dailySources).where(lt(dailySources.day, old)),
+    db.delete(dailyAppSources).where(lt(dailyAppSources.day, old)),
+    db.delete(dailyRejects).where(lt(dailyRejects.day, old)),
+    db.delete(dailyReports).where(lt(dailyReports.day, old)),
+    db.delete(configs).where(notInArray(configs.config_id, db.selectDistinct({ id: dailyStats.config_id }).from(dailyStats))),
   ]);
   // Sweep a month of expired day prefixes, so a missed run is caught up later.
   for (let age = rawDays + 1; age <= rawDays + 31; age += 1) {
@@ -310,7 +330,7 @@ export async function retain(env: Env, now: number): Promise<void> {
 }
 
 export default {
-  fetch: (request: Request, env: Env) => handle(request, env),
+  fetch: (request: Request, env: Env) => app.fetch(request, env),
   scheduled: (_controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
     ctx.waitUntil(retain(env, Date.now()));
   },

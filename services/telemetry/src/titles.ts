@@ -1,41 +1,41 @@
+import { and, desc, eq, gte, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { FPS_COLUMNS } from "./aggregate";
+import type { Database } from "./db";
+import { configs, dailyAppSources, dailyExceptions, dailySources, dailyStats } from "./db/schema";
 
 /** Public answers cover the last 90 days. */
 export const WINDOW_DAYS = 90;
 const FAILURES = ["game_crash", "launch_failure", "hang", "renderer_failure", "other_failure"] as const;
-const COUNTS = ["sessions", "worked", "clean_exit", ...FAILURES, "interrupted", "played_seconds", ...FPS_COLUMNS, "fps_unknown"];
+const COUNTS = ["sessions", "worked", "clean_exit", ...FAILURES, "interrupted", "played_seconds", ...FPS_COLUMNS, "fps_unknown"] as const;
+type Totals = Record<(typeof COUNTS)[number], number>;
 
-type Row = Record<string, number | string | null>;
+const total = (column: SQLWrapper) => sql<number>`SUM(${column})`.mapWith(Number);
+const totals = Object.fromEntries(COUNTS.map((key) => [key, total(dailyStats[key])])) as { [K in keyof Totals]: SQL<number> };
 
 function share(part: number, whole: number): number {
   return whole > 0 ? Math.round((part / whole) * 1000) / 1000 : 0;
 }
 
-function describe(row: Row) {
-  const n = (key: string) => Number(row[key] ?? 0);
+function describe(row: Totals & { settings: string; sources?: number }) {
   // Interrupted sessions (Limen or the Mac stopped) say nothing about the game.
-  const judged = n("sessions") - n("interrupted");
-  const measured = FPS_COLUMNS.reduce((sum, key) => sum + n(key), 0);
+  const judged = row.sessions - row.interrupted;
+  const measured = FPS_COLUMNS.reduce((sum, key) => sum + row[key], 0);
   let running = 0;
-  const median = FPS_COLUMNS.find((key) => (running += n(key)) * 2 >= measured && measured > 0) ?? null;
+  const median = FPS_COLUMNS.find((key) => (running += row[key]) * 2 >= measured && measured > 0) ?? null;
   return {
-    settings: JSON.parse(String(row.settings)),
-    sessions: n("sessions"),
-    ...(row.sources === undefined ? {} : { sources: n("sources") }),
-    worked: share(n("worked"), judged),
-    failures: Object.fromEntries(FAILURES.map((key) => [key.replaceAll("_", "-"), share(n(key), judged)])),
-    hours_played: Math.round(n("played_seconds") / 360) / 10,
+    settings: JSON.parse(row.settings) as Record<string, unknown>,
+    sessions: row.sessions,
+    ...(row.sources === undefined ? {} : { sources: row.sources }),
+    worked: share(row.worked, judged),
+    failures: Object.fromEntries(FAILURES.map((key) => [key.replaceAll("_", "-"), share(row[key], judged)])),
+    hours_played: Math.round(row.played_seconds / 360) / 10,
     frame_rate: measured > 0
       ? {
           median: median?.replace("fps_", "").replaceAll("_", "-") ?? null,
-          shares: Object.fromEntries(FPS_COLUMNS.map((key) => [key.replace("fps_", "").replaceAll("_", "-"), share(n(key), measured)])),
+          shares: Object.fromEntries(FPS_COLUMNS.map((key) => [key.replace("fps_", "").replaceAll("_", "-"), share(row[key], measured)])),
         }
       : null,
   };
-}
-
-function totals(groupBy: string): string {
-  return COUNTS.map((key) => `SUM(${key}) AS ${key}`).join(", ") + ` FROM daily_stats WHERE ${groupBy}`;
 }
 
 /** Public answers need both: sessions, and distinct daily senders behind them. */
@@ -49,64 +49,73 @@ export interface Minimum { sessions: number; sources: number }
  * address on different days, also reach three. They limit how far a single
  * sender can move an answer; they do not prove separate people.
  */
-export async function titleSummary(db: D1Database, appId: number, today: number, minimum: Minimum) {
+export async function titleSummary(db: Database, appId: number, today: number, minimum: Minimum) {
   const since = today - WINDOW_DAYS;
-  const { results } = await db.prepare(
-    `SELECT s.config_id, c.settings, ${totals("app_id = ? AND day >= ?").replace("FROM daily_stats", `,
-       (SELECT COALESCE(SUM(sources), 0) FROM daily_sources d WHERE d.app_id = s.app_id AND d.config_id = s.config_id AND d.day >= ?) AS sources
-     FROM daily_stats s JOIN configs c USING (config_id)`)}
-     GROUP BY s.config_id HAVING SUM(sessions) >= ? AND sources >= ? ORDER BY SUM(sessions) DESC LIMIT 50`,
-  ).bind(since, appId, since, minimum.sessions, minimum.sources).all<Row>();
-  const configs = results.map(describe);
-  const working = [...configs].filter((c) => c.worked > 0)
+  const sources = sql<number>`(SELECT COALESCE(SUM(${dailySources.sources}), 0) FROM ${dailySources}
+    WHERE ${dailySources.app_id} = ${dailyStats.app_id} AND ${dailySources.config_id} = ${dailyStats.config_id}
+      AND ${dailySources.day} >= ${since})`.mapWith(Number).as("sources");
+  const rows = await db.select({ config_id: dailyStats.config_id, settings: configs.settings, ...totals, sources })
+    .from(dailyStats).innerJoin(configs, eq(configs.config_id, dailyStats.config_id))
+    .where(and(eq(dailyStats.app_id, appId), gte(dailyStats.day, since)))
+    .groupBy(dailyStats.config_id)
+    .having(and(gte(totals.sessions, minimum.sessions), gte(sql`sources`, minimum.sources)))
+    .orderBy(desc(totals.sessions)).limit(50);
+  const found = rows.map(describe);
+  const working = [...found].filter((c) => c.worked > 0)
     .sort((a, b) => b.worked - a.worked || b.sessions - a.sessions)[0] ?? null;
   return {
     steam_app_id: appId,
     window_days: WINDOW_DAYS,
     minimum_sessions: minimum.sessions,
     minimum_sources: minimum.sources,
-    sessions: configs.reduce((sum, c) => sum + c.sessions, 0),
-    popular: configs[0] ?? null,
+    sessions: found.reduce((sum, c) => sum + c.sessions, 0),
+    popular: found[0] ?? null,
     working,
-    configs,
+    configs: found,
   };
 }
 
-export async function titleList(db: D1Database, today: number, minimum: Minimum) {
+export async function titleList(db: Database, today: number, minimum: Minimum) {
   const since = today - WINDOW_DAYS;
-  const { results } = await db.prepare(
-    `SELECT app_id, SUM(sessions) AS sessions, SUM(worked) AS worked, SUM(interrupted) AS interrupted,
-       (SELECT COALESCE(SUM(sources), 0) FROM daily_app_sources a WHERE a.app_id = s.app_id AND a.day >= ?) AS sources
-     FROM daily_stats s WHERE day >= ? GROUP BY app_id HAVING SUM(sessions) >= ? AND sources >= ?
-     ORDER BY SUM(sessions) DESC LIMIT 1000`,
-  ).bind(since, since, minimum.sessions, minimum.sources).all<Row>();
+  const sources = sql<number>`(SELECT COALESCE(SUM(${dailyAppSources.sources}), 0) FROM ${dailyAppSources}
+    WHERE ${dailyAppSources.app_id} = ${dailyStats.app_id} AND ${dailyAppSources.day} >= ${since})`
+    .mapWith(Number).as("sources");
+  const rows = await db.select({
+    app_id: dailyStats.app_id, sessions: totals.sessions, worked: totals.worked, interrupted: totals.interrupted, sources,
+  }).from(dailyStats).where(gte(dailyStats.day, since)).groupBy(dailyStats.app_id)
+    .having(and(gte(totals.sessions, minimum.sessions), gte(sql`sources`, minimum.sources)))
+    .orderBy(desc(totals.sessions)).limit(1000);
   return {
     window_days: WINDOW_DAYS,
     minimum_sessions: minimum.sessions,
     minimum_sources: minimum.sources,
-    titles: results.map((r) => ({
-      steam_app_id: Number(r.app_id),
-      sessions: Number(r.sessions),
-      sources: Number(r.sources),
-      worked: share(Number(r.worked), Number(r.sessions) - Number(r.interrupted)),
+    titles: rows.map((r) => ({
+      steam_app_id: r.app_id,
+      sessions: r.sessions,
+      sources: r.sources,
+      worked: share(r.worked, r.sessions - r.interrupted),
     })),
   };
 }
 
 /** Everything for one game, unfiltered, for developers holding the admin token. */
-export async function titleDetail(db: D1Database, appId: number, today: number) {
-  const configs = await db.prepare(
-    `SELECT s.config_id, s.runtime_version, c.settings, ${totals("app_id = ? AND day >= ?").replace("FROM daily_stats", "FROM daily_stats s JOIN configs c USING (config_id)")}
-     GROUP BY s.config_id, s.runtime_version ORDER BY SUM(sessions) DESC LIMIT 500`,
-  ).bind(appId, today - WINDOW_DAYS).all<Row>();
-  const exceptions = await db.prepare(
-    `SELECT exception, SUM(count) AS count FROM daily_exceptions WHERE app_id = ? AND day >= ?
-     GROUP BY exception ORDER BY SUM(count) DESC LIMIT 50`,
-  ).bind(appId, today - WINDOW_DAYS).all<Row>();
+export async function titleDetail(db: Database, appId: number, today: number) {
+  const since = today - WINDOW_DAYS;
+  const rows = await db.select({
+    config_id: dailyStats.config_id, runtime_version: dailyStats.runtime_version, settings: configs.settings, ...totals,
+  }).from(dailyStats).innerJoin(configs, eq(configs.config_id, dailyStats.config_id))
+    .where(and(eq(dailyStats.app_id, appId), gte(dailyStats.day, since)))
+    .groupBy(dailyStats.config_id, dailyStats.runtime_version)
+    .orderBy(desc(totals.sessions)).limit(500);
+  const exceptions = await db.select({ exception: dailyExceptions.exception, count: total(dailyExceptions.count) })
+    .from(dailyExceptions)
+    .where(and(eq(dailyExceptions.app_id, appId), gte(dailyExceptions.day, since)))
+    .groupBy(dailyExceptions.exception)
+    .orderBy(desc(total(dailyExceptions.count))).limit(50);
   return {
     steam_app_id: appId,
     window_days: WINDOW_DAYS,
-    configs: configs.results.map((row) => ({ runtime_version: row.runtime_version || null, ...describe(row) })),
-    windows_exceptions: exceptions.results,
+    configs: rows.map((row) => ({ runtime_version: row.runtime_version || null, ...describe(row) })),
+    windows_exceptions: exceptions,
   };
 }
