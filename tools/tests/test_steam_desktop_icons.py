@@ -125,6 +125,27 @@ class SteamDesktopIcons(unittest.TestCase):
         self.assertIn('FallbackIconThemeName=Papirus',
                       (ROOT / 'guest/runtime/pcmanfm-qt-settings.conf').read_text())
 
+    def test_desktop_shortcuts_open_without_the_execute_question_once(self):
+        import subprocess, tempfile
+        self.assertIn('QuickExec=true',
+                      (ROOT / 'guest/runtime/pcmanfm-qt-settings.conf').read_text())
+        autostart = (ROOT / 'guest/runtime/labwc-autostart').read_text()
+        start = autostart.index('    quick_exec_marker=')
+        block = autostart[start:autostart.index('    fi\n', start) + len('    fi\n')]
+        with tempfile.TemporaryDirectory() as home:
+            settings = Path(home) / 'pcmanfm-qt/limen/settings.conf'
+            settings.parent.mkdir(parents=True)
+            settings.write_text('[Behavior]\nQuickExec=false\n')
+            run = lambda: subprocess.run(
+                ['/bin/sh', '-ec', f'desktop_settings="{settings}"\n{block}'],
+                env={'XDG_CONFIG_HOME': home, 'PATH': '/usr/bin:/bin'}, check=True)
+            run()
+            self.assertIn('QuickExec=true', settings.read_text())
+            # A player who turns the question back on keeps it.
+            settings.write_text('[Behavior]\nQuickExec=false\n')
+            run()
+            self.assertIn('QuickExec=false', settings.read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

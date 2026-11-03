@@ -17,6 +17,16 @@ desktop_settings="${XDG_CONFIG_HOME:-$HOME/.config}/pcmanfm-qt/limen/settings.co
 /usr/local/bin/limen-steam-icons --watch >> "$log_dir/steam-icons.log" 2>&1 &
 if test -f "$desktop_settings"; then
     sed -i 's/^WorkAreaMargins=12, 12, 12, 12$/WorkAreaMargins=12, 46, 12, 66/' "$desktop_settings"
+    # Older settings files hold the stock QuickExec=false, which asks
+    # Open/Execute for every desktop shortcut. Switch it once, so a player
+    # who later turns the question back on in Preferences keeps that choice.
+    quick_exec_marker="${XDG_CONFIG_HOME:-$HOME/.config}/pcmanfm-qt/limen/.limen-quick-exec"
+    if ! test -e "$quick_exec_marker"; then
+        sed 's/^QuickExec=false$/QuickExec=true/' "$desktop_settings" \
+            > "$desktop_settings.limen-new" &&
+            mv "$desktop_settings.limen-new" "$desktop_settings" &&
+            : > "$quick_exec_marker"
+    fi
 fi
 QT_QPA_PLATFORM=wayland pcmanfm-qt --desktop --profile=limen \
     > "$log_dir/desktop-icons.log" 2>&1 &
