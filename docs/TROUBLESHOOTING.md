@@ -117,6 +117,11 @@ An empty shader label means there isn't a matching package yet. See
 [Prepared shaders](USER_GUIDE.md#prepared-shaders). Shared recordings are private
 inputs for the curator, not an instant public package.
 
+Log-only driver rebuilds keep prepared work. A change to shader generation,
+the converter or the guest runtime can require preparation again. Limen also
+saves pending Metal work during compilation, so a game crash can retain useful
+progress; this doesn't guarantee that the next launch needs no new shaders.
+
 ### Graphics preparation counts in History
 
 History counts the graphics preparation seen during a launch, including work

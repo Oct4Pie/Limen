@@ -253,6 +253,11 @@ shaders. Packages match the game's build and graphics settings; changing them
 can require more preparation. Only signed packages prepared and checked by
 Limen's curator are used. Final preparation happens on your Mac.
 
+The first packages cover captured startup shaders for Warframe, Resident Evil
+Revelations Demo, Shadow of the Tomb Raider Trial, Detroit Demo, Black Myth's
+benchmark and Dota 2 on the default graphics paths. Availability depends on
+your installed game build; a menu capture doesn't cover unseen gameplay.
+
 In the game's **App Settings**, **Share Shaders** sends the shaders this game
 prepares on your Mac so other players can get them. Nothing personal is
 included. It's a separate per-game choice, off by default. Shared recordings
