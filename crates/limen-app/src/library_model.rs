@@ -259,6 +259,27 @@ pub struct LibraryModel {
 }
 
 impl LibraryModel {
+    /// The same local recommendation used by the launch-policy publisher.
+    /// # Errors
+    /// Returns preference/history read failures.
+    pub fn title_recommendation(
+        &self,
+        title_id: &str,
+        capabilities: Option<&RuntimeCapabilities>,
+    ) -> Result<Option<(crate::title_recommendations::Recommendation, bool)>> {
+        let saved = self.store.load_title(title_id)?;
+        Ok(crate::title_recommendations::recommendation(
+            &self.root,
+            title_id,
+            &self.catalogue,
+            capabilities,
+        )?
+        .map(|r| {
+            let different = crate::title_recommendations::customized(saved.as_ref())
+                && saved.as_ref().is_some_and(|s| s.graphics != r.settings);
+            (r, different)
+        }))
+    }
     #[must_use]
     pub fn stack_id_for_profile(
         &self,
@@ -625,8 +646,25 @@ impl LibraryModel {
         &self,
         title_id: Option<&str>,
     ) -> Result<Vec<GraphicsOptionSetting>> {
+        self.title_compatibility_settings_with_capabilities(title_id, None)
+    }
+
+    /// # Errors
+    /// Returns preference/history failures while resolving the launch choices.
+    pub fn title_compatibility_settings_with_capabilities(
+        &self,
+        title_id: Option<&str>,
+        capabilities: Option<&RuntimeCapabilities>,
+    ) -> Result<Vec<GraphicsOptionSetting>> {
         let title = title_id
-            .map(|id| self.store.load_title(id))
+            .map(|id| {
+                crate::title_recommendations::effective_title(
+                    &self.root,
+                    id,
+                    &self.catalogue,
+                    capabilities,
+                )
+            })
             .transpose()?
             .flatten();
         self.compatibility_settings_for(title_id, title.as_ref())
@@ -638,7 +676,18 @@ impl LibraryModel {
     /// # Errors
     /// Returns an error for invalid app preferences or catalogue values.
     pub fn title_default_settings(&self, title_id: &str) -> Result<Vec<GraphicsOptionSetting>> {
-        self.compatibility_settings_for(Some(title_id), None)
+        let title = crate::title_recommendations::recommendation(
+            &self.root,
+            title_id,
+            &self.catalogue,
+            None,
+        )?
+        .map(|r| TitlePreferences {
+            schema_version: 1,
+            title_id: title_id.into(),
+            graphics: r.settings,
+        });
+        self.compatibility_settings_for(Some(title_id), title.as_ref())
     }
 
     fn compatibility_settings_for(
@@ -827,7 +876,12 @@ impl LibraryModel {
         let capabilities =
             capabilities.context("Limen hasn’t finished checking this Mac’s graphics support. Start Limen, then try again in a moment.")?;
         let app = self.store.load_app()?;
-        let title = self.store.load_title(title_id)?;
+        let title = crate::title_recommendations::effective_title(
+            &self.root,
+            title_id,
+            &self.catalogue,
+            Some(capabilities),
+        )?;
         let resolved = resolve_graphics_preferences(&self.catalogue, &app, title.as_ref())?;
         let eligible = self
             .catalogue

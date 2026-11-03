@@ -10,8 +10,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Version 2 adds public per-game totals and the 30-day limit. Version 3
 /// discloses the service's daily anonymous sender code
 /// (`services/telemetry/src/abuse.ts`). A new version asks everyone again.
-pub const PRIVACY_VERSION: u32 = 4;
-pub const PRIVACY_NOTICE: &str = "If you share, Limen sends a summary after each game: its Steam ID, how long it ran, whether it started, crashed or hung (with any Windows error code), its frame rate and shader preparation counts, the graphics settings used, the Limen and runtime versions, and a random ID so no summary is counted twice.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game, such as which settings work, are public. Individual summaries are deleted after 30 days.";
+pub const PRIVACY_VERSION: u32 = 5;
+pub const PRIVACY_NOTICE: &str = "If you share, Limen sends a summary after each game: its Steam ID, how long it ran, whether it started, crashed or hung (with any Windows error code), its frame rate and shader preparation counts, the graphics settings used, the Limen and runtime versions, and a random ID so no summary is counted twice.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game, such as which settings work, are public. Individual summaries are deleted after 30 days.\n\nLimen also downloads recommended settings for all games once a day, even if you don't share summaries. That request sends no game choice or player details; the service sees your internet address but does not keep it.";
 
 /// Whether this build was given the service's address (`LIMEN_TELEMETRY_ENDPOINT`).
 /// Without it, sharing is recorded but nothing is ever sent.
@@ -440,7 +440,10 @@ impl SessionRecord {
             outcomes: self.outcomes.iter().map(|v| v.class).collect(),
             app_version: approved_version(self.versions.get("limen")),
             runtime_version: approved_version(self.versions.get("runtime")),
-            requested_route: approved_route(self.route.requested.get("stack")),
+            requested_route: recommendation_route(
+                &self.route,
+                self.identity.executable_name.as_deref(),
+            ),
             actual_route: approved_route(self.route.actual.get("stack")),
             lean: self.route.lean,
             graphics_pipeline_library: self.route.graphics_pipeline_library,
@@ -492,6 +495,84 @@ fn approved_route(value: Option<&String>) -> Option<String> {
         "composed",
     ];
     value.filter(|s| ROUTES.contains(&s.as_str())).cloned()
+}
+
+/// A composed launch can supply a single requested route only when every
+/// observed D3D consumer uses the same API and matches that API's captured
+/// launch selection. Mixed APIs, one-launch replacements and missing evidence
+/// stay `composed`; never reconstruct old uploads from a guessed actual route.
+fn recommendation_route(route: &RouteSummary, main_program: Option<&str>) -> Option<String> {
+    let original = approved_route(route.requested.get("stack"));
+    if original.as_deref() != Some("composed") {
+        return original;
+    }
+    let mut selected = None;
+    let mut selected_api = None;
+    let mut saw_main = false;
+    for (key, value) in &route.actual {
+        if !key.starts_with("process:") {
+            continue;
+        }
+        saw_main |= main_program.is_some_and(|program| key[8..].eq_ignore_ascii_case(program));
+        let Some((family, tail)) = value.split_once('|') else {
+            return original;
+        };
+        let Some((device, reason)) = tail.split_once('|') else {
+            return original;
+        };
+        let api = match reason {
+            "standalone-d3d8" => "d3d8",
+            "standalone-d3d9" => "d3d9",
+            "d3d10-selection" => "d3d10",
+            "d3d11-selection" => "d3d11",
+            "d3d12-dxgi-rule" => "d3d12",
+            _ => return original,
+        };
+        let Some(requested) = approved_route(route.requested.get(&format!("api-{api}"))) else {
+            return original;
+        };
+        let matches = match family {
+            "dxmt" => requested == "dxmt" && device.is_empty(),
+            "dxvk" => {
+                requested
+                    == format!(
+                        "{}-{device}",
+                        if api == "d3d12" {
+                            "vkd3d-proton"
+                        } else {
+                            "dxvk"
+                        }
+                    )
+            }
+            "wined3d" => {
+                requested
+                    == format!(
+                        "{}-{device}",
+                        if api == "d3d12" {
+                            "wine-vkd3d"
+                        } else {
+                            "wined3d-zink"
+                        }
+                    )
+            }
+            _ => false,
+        };
+        if !matches
+            || selected_api.is_some_and(|previous| previous != api)
+            || selected
+                .as_ref()
+                .is_some_and(|previous| previous != &requested)
+        {
+            return original;
+        }
+        selected_api = Some(api);
+        selected = Some(requested);
+    }
+    if saw_main {
+        selected.or(original)
+    } else {
+        original
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -576,6 +657,52 @@ impl HangWatchdog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn composed_summaries_need_matching_main_loader_and_captured_request() {
+        let mut route = RouteSummary {
+            requested: BTreeMap::from([
+                ("stack".into(), "composed".into()),
+                ("api-d3d11".into(), "dxvk-kosmickrisp".into()),
+            ]),
+            actual: BTreeMap::from([(
+                "process:game.exe".into(),
+                "dxvk|kosmickrisp|d3d11-selection".into(),
+            )]),
+            ..Default::default()
+        };
+        assert_eq!(
+            recommendation_route(&route, Some("Game.exe")).as_deref(),
+            Some("dxvk-kosmickrisp")
+        );
+        assert_eq!(
+            recommendation_route(&route, Some("launcher.exe")).as_deref(),
+            Some("composed")
+        );
+        route.requested.insert("api-d3d11".into(), "dxmt".into());
+        assert_eq!(
+            recommendation_route(&route, Some("game.exe")).as_deref(),
+            Some("composed")
+        );
+        route
+            .requested
+            .insert("api-d3d11".into(), "dxvk-kosmickrisp".into());
+        route
+            .requested
+            .insert("api-d3d12".into(), "vkd3d-proton-kosmickrisp".into());
+        route.actual.insert(
+            "process:child.exe".into(),
+            "dxvk|kosmickrisp|d3d12-dxgi-rule".into(),
+        );
+        assert_eq!(
+            recommendation_route(&route, Some("game.exe")).as_deref(),
+            Some("composed")
+        );
+        route.actual.clear();
+        assert_eq!(
+            recommendation_route(&route, Some("game.exe")).as_deref(),
+            Some("composed")
+        );
+    }
     /// Every field of an upload, with the words the notice uses for it.
     const NOTICE_FIELDS: &[(&str, &str)] = &[
         ("schema_version", ""),

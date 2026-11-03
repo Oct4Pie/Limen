@@ -515,7 +515,7 @@ fn run_upload_command(
 }
 
 /// Runs one bounded curl whose `--write-out` is the HTTP status, and returns it.
-fn run_curl(
+pub(crate) fn run_curl(
     command: &mut Command,
     body: &[u8],
     keep_running: &dyn Fn() -> bool,
@@ -562,7 +562,7 @@ fn run_curl(
     }
 }
 
-fn validate_endpoint(endpoint: &str) -> Result<()> {
+pub(crate) fn validate_endpoint(endpoint: &str) -> Result<()> {
     let Some(rest) = endpoint.strip_prefix("https://") else {
         bail!("telemetry endpoint must use HTTPS");
     };

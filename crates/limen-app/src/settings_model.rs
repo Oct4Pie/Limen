@@ -2002,7 +2002,8 @@ pub fn friendly_stack_label(label: &str) -> String {
 
 /// Picker label: the short name, plus a warning where one applies. Status
 /// words like "Experimental" add nothing when every choice carries them.
-pub(crate) fn api_stack_label(
+#[must_use]
+pub fn api_stack_label(
     api: limen_core::GraphicsApiFamily,
     stack: &limen_core::GraphicsStack,
 ) -> String {

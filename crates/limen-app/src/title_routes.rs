@@ -95,20 +95,14 @@ fn load_title_preferences(
             bail!("The {option:?} option applies to all apps. Change it in Settings instead.");
         }
     }
-    if title.graphics.stack.is_none()
-        && title.graphics.api_stacks.is_empty()
-        && title.graphics.option_values.is_empty()
-        && title.graphics.cold_draws.is_none()
-        && title.graphics.faster_shader_preparation.is_none()
-        && title.graphics.shader_preparation() == limen_core::BackgroundShaderMode::Off
-        && title.graphics.compute_at_load.is_none()
-    {
+    if !crate::title_recommendations::customized(Some(&title)) {
         return Ok(None);
     }
     Ok(Some(title))
 }
 
 fn title_route(
+    recommendation: Option<&crate::title_recommendations::Recommendation>,
     store: &PreferencesStore,
     title_id: &str,
     catalogue: &GraphicsCatalogue,
@@ -116,7 +110,13 @@ fn title_route(
     lane: &str,
     capabilities: Option<&limen_core::RuntimeCapabilities>,
 ) -> Result<Option<TitleRoute>> {
-    let Some(title) = load_title_preferences(store, title_id)? else {
+    let Some(title) = load_title_preferences(store, title_id)?.or_else(|| {
+        recommendation.map(|r| limen_core::TitlePreferences {
+            schema_version: 1,
+            title_id: title_id.into(),
+            graphics: r.settings.clone(),
+        })
+    }) else {
         return Ok(None);
     };
     // The shared resolver validates the stored types and catalogue values.
@@ -203,6 +203,7 @@ fn title_route(
 }
 
 fn title_overrides(
+    data_root: &Path,
     store: &PreferencesStore,
     catalogue: &GraphicsCatalogue,
     app: &limen_core::AppPreferences,
@@ -210,6 +211,7 @@ fn title_overrides(
     capabilities: Option<&limen_core::RuntimeCapabilities>,
 ) -> Result<BTreeMap<String, TitleRoute>> {
     let mut titles = BTreeMap::new();
+    let recommendations = crate::title_recommendations::all(data_root, catalogue, capabilities)?;
     let games = store.titles_directory();
     if games.exists() {
         anyhow::ensure!(
@@ -228,7 +230,15 @@ fn title_overrides(
                 continue;
             };
             let route = if entry.file_type()?.is_dir() {
-                match title_route(store, title, catalogue, app, lane, capabilities) {
+                match title_route(
+                    recommendations.get(title),
+                    store,
+                    title,
+                    catalogue,
+                    app,
+                    lane,
+                    capabilities,
+                ) {
                     Ok(Some(route)) => route,
                     Ok(None) => continue,
                     Err(error) => TitleRoute::Rejected {
@@ -241,6 +251,26 @@ fn title_overrides(
                 }
             };
             titles.insert(app_id.into(), route);
+        }
+    }
+    for title in recommendations.keys() {
+        let Some(id) = canonical_app_id(title)
+            .or_else(|| valid_executable_id(title).then_some(title.as_str()))
+        else {
+            continue;
+        };
+        if !titles.contains_key(id)
+            && let Some(route) = title_route(
+                recommendations.get(title),
+                store,
+                title,
+                catalogue,
+                app,
+                lane,
+                capabilities,
+            )?
+        {
+            titles.insert(id.into(), route);
         }
     }
     Ok(titles)
@@ -461,7 +491,7 @@ pub fn publish_with_capabilities(
         titles: BTreeMap::new(),
         failed_routes: crate::game_settings::failed_routes(data_root, &catalogue)?,
     };
-    snapshot.titles = title_overrides(&store, &catalogue, &app, lane, capabilities)?;
+    snapshot.titles = title_overrides(data_root, &store, &catalogue, &app, lane, capabilities)?;
     publish_linux_title_compilation(&dir, &snapshot)?;
     if current_snapshot
         .as_ref()
@@ -654,7 +684,10 @@ mod tests {
         publish(root.path(), &disk).unwrap();
         let snapshot: serde_json::Value =
             serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap();
-        assert!(snapshot["titles"].as_object().unwrap().is_empty());
+        assert_eq!(
+            snapshot["titles"]["12210"]["profiles"]["LIMEN_API_D3D9_PROFILE"],
+            "dxvk-kosmickrisp"
+        );
         assert_eq!(snapshot["generation"], 2);
         let mut changed = app;
         changed.graphics.desktop = DesktopProfile::VirglCgl;
@@ -930,7 +963,10 @@ mod tests {
         publish(root.path(), &disk).unwrap();
         let snapshot: serde_json::Value =
             serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap();
-        assert_eq!(snapshot["titles"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            snapshot["titles"].as_object().unwrap().len(),
+            1 + crate::title_recommendations::title_ids(root.path()).len()
+        );
         assert!(snapshot["titles"]["7"]["error"].is_string());
         assert!(publish_selected(root.path(), &disk, "steam-7").is_err());
         assert_eq!(

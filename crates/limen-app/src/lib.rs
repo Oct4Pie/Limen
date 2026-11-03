@@ -46,6 +46,7 @@ pub mod telemetry_store;
 mod telemetry_upload;
 #[cfg(any(test, feature = "developer-tools"))]
 pub mod test_runtime_setup;
+pub mod title_recommendations;
 pub mod title_routes;
 pub mod vm_controller;
 mod vm_output;

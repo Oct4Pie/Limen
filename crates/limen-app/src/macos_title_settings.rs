@@ -31,6 +31,10 @@ pub(super) struct TitleSettingsViews {
     pub(super) version_download: Retained<NSButton>,
     pub(super) version_pending: Cell<bool>,
     graphics_heading: Retained<NSTextField>,
+    recommendation_row: Retained<NSView>,
+    pub(super) recommendation_text: Retained<NSTextField>,
+    recommendation_source: Retained<NSTextField>,
+    pub(super) recommended: Retained<NSButton>,
     performance_heading: Retained<NSTextField>,
     /// Indexed like `API_FAMILIES`.
     pub(super) apis: Vec<Retained<NSPopUpButton>>,
@@ -197,6 +201,36 @@ impl AppDelegate {
             content.addSubview(&hint);
             let graphics_heading = heading(mtm, "Graphics");
             content.addSubview(&graphics_heading);
+            let recommendation_row = NSView::initWithFrame(
+                NSView::alloc(mtm),
+                NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, 88.0)),
+            );
+            let recommendation_text =
+                NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+            recommendation_text.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+            recommendation_text.setFrame(NSRect::new(
+                NSPoint::new(24.0, 46.0),
+                NSSize::new(WIDTH - 48.0, 36.0),
+            ));
+            recommendation_row.addSubview(&recommendation_text);
+            let recommendation_source =
+                NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+            recommendation_source.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+            recommendation_source.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            recommendation_source.setFrame(NSRect::new(
+                NSPoint::new(24.0, 8.0),
+                NSSize::new(410.0, 34.0),
+            ));
+            recommendation_row.addSubview(&recommendation_source);
+            let recommended =
+                self.sheet_button(mtm, "Use Recommended", sel!(useRecommendedTitleSettings:));
+            recommended.setFrame(NSRect::new(
+                NSPoint::new(440.0, 10.0),
+                NSSize::new(140.0, 28.0),
+            ));
+            recommendation_row.addSubview(&recommended);
+            recommendation_row.setHidden(true);
+            content.addSubview(&recommendation_row);
             let performance_heading = heading(mtm, "Performance");
             content.addSubview(&performance_heading);
 
@@ -355,6 +389,10 @@ impl AppDelegate {
                 version_download,
                 version_pending: Cell::new(false),
                 graphics_heading,
+                recommendation_row,
+                recommendation_text,
+                recommendation_source,
+                recommended,
                 performance_heading,
                 apis,
                 api_rows,
@@ -412,8 +450,42 @@ impl AppDelegate {
         );
         let model = self.library_model()?;
         let capabilities = self.ivars().controller.borrow().capabilities().cloned();
+        let recommendation = model.title_recommendation(&id, capabilities.as_ref())?;
+        views.recommendation_row.setHidden(recommendation.is_none());
+        if let Some((recommendation, different)) = &recommendation {
+            views
+                .recommendation_text
+                .setStringValue(&NSString::from_str(&if *different {
+                    format!(
+                        "Recommended for this game: {}.",
+                        recommendation.route_summary
+                    )
+                } else {
+                    "Using the recommended settings for this game.".into()
+                }));
+            views
+                .recommendation_source
+                .setStringValue(&NSString::from_str(&recommendation.source_line));
+            views.recommended.setHidden(!different);
+        }
         let rows = model.title_api_settings(&id, capabilities.as_ref())?;
-        let defaults = model.default_api_stack_labels(capabilities.as_ref())?;
+        let mut defaults = model.default_api_stack_labels(capabilities.as_ref())?;
+        if let Some((recommendation, _)) = &recommendation {
+            for (api, id) in &recommendation.settings.api_stacks {
+                if let Some(stack) = self
+                    .ivars()
+                    .model
+                    .borrow()
+                    .as_ref()
+                    .and_then(|m| m.catalogue().stacks.iter().find(|s| &s.id == id))
+                {
+                    defaults.insert(
+                        *api,
+                        limen_app::settings_model::api_stack_label(*api, stack),
+                    );
+                }
+            }
+        }
         let mut values = Vec::new();
         for (index, (api, choices, selected)) in rows.iter().enumerate() {
             let picker = &views.apis[index];
@@ -449,7 +521,8 @@ impl AppDelegate {
         }
         *views.choices.borrow_mut() = values;
 
-        let options = model.title_compatibility_settings(Some(&id))?;
+        let options = model
+            .title_compatibility_settings_with_capabilities(Some(&id), capabilities.as_ref())?;
         let baseline = model.title_default_settings(&id)?;
         let mut advanced_changed = false;
         for (index, (option, row)) in options.iter().zip(&views.compatibility).enumerate() {
@@ -548,6 +621,10 @@ impl AppDelegate {
         }
         placed.push((&views.graphics_heading, y, 18.0));
         y += 24.0;
+        if !views.recommendation_row.isHidden() {
+            placed.push((&views.recommendation_row, y, 88.0));
+            y += 88.0;
+        }
         let mut ordered: Vec<usize> = detected.to_vec();
         ordered.extend((0..views.api_rows.len()).filter(|index| !detected.contains(index)));
         for index in ordered {

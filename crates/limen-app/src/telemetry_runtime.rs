@@ -267,6 +267,47 @@ fn record_process_routes(record: &mut SessionRecord, routes: Vec<ProcessRoute>) 
     Ok(())
 }
 
+/// Capture the host's published selection once, at the first launch handoff.
+/// This is local metadata, not a new upload field. The upload additionally
+/// requires matching loader evidence before using a concrete requested route.
+fn captured_title_profiles(control: &Path, event: &GuestSession) -> BTreeMap<String, String> {
+    let path = control
+        .with_file_name("guest-settings")
+        .join(crate::title_routes::TITLE_ROUTES_FILE);
+    let read = || -> Option<BTreeMap<String, String>> {
+        let info = std::fs::symlink_metadata(&path).ok()?;
+        if !info.is_file() || info.len() > 4 * 1024 * 1024 {
+            return None;
+        }
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        if value["schema_version"] != 3 {
+            return None;
+        }
+        let id = event
+            .steam_app_id
+            .map(|id| id.to_string())
+            .or_else(|| event.title_id.clone())?;
+        let title = &value["titles"][&id];
+        let profiles = if title.is_null() {
+            &value["profiles"]
+        } else {
+            &title["profiles"]
+        };
+        Some(
+            crate::settings_model::API_FAMILIES
+                .into_iter()
+                .filter_map(|api| {
+                    let name = format!("{api:?}").to_lowercase();
+                    let profile =
+                        profiles[format!("LIMEN_API_{}_PROFILE", name.to_uppercase())].as_str()?;
+                    Some((format!("api-{name}"), profile.to_owned()))
+                })
+                .collect(),
+        )
+    };
+    read().unwrap_or_default()
+}
+
 impl SessionTelemetry {
     /// # Errors
     ///
@@ -527,14 +568,22 @@ impl SessionTelemetry {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One handoff updates its launch capture, routes and lifecycle together.
     fn observe_guest(&mut self, name: &str, event: GuestSession, now: Instant) -> Result<()> {
         event.validate(name)?;
         if self.finished.contains(name) {
             return Ok(());
         }
         self.admit(name)?;
+        let requested_profiles =
+            if !self.active.contains_key(name) && event.requested_route == "composed" {
+                captured_title_profiles(&self.game_logs, &event)
+            } else {
+                BTreeMap::new()
+            };
         let active = self.active.entry(name.to_owned()).or_insert_with(|| {
             let mut route = self.requested.clone();
+            route.requested.extend(requested_profiles);
             record_cold_draw_policy(&mut route, &event);
             if let Some(title) = &event.title_id
                 && crate::game_settings::valid_title(title)
@@ -927,6 +976,39 @@ impl SessionTelemetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn captures_the_title_request_at_first_handoff_and_does_not_follow_later_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let control = root.path().join("guest-control");
+        let settings = root.path().join("guest-settings");
+        std::fs::create_dir_all(&settings).unwrap();
+        let path = settings.join(crate::title_routes::TITLE_ROUTES_FILE);
+        std::fs::write(&path, br#"{"schema_version":3,"profiles":{"LIMEN_API_D3D11_PROFILE":"dxvk-moltenvk"},"titles":{"7":{"profiles":{"LIMEN_API_D3D11_PROFILE":"dxvk-kosmickrisp"}}}}"#).unwrap();
+        let event: GuestSession = serde_json::from_value(serde_json::json!({
+            "schema_version":1,"session_id":"a".repeat(32),"started_unix_seconds":100,
+            "duration_ms":1000,"steam_app_id":7,"executable_name":"game.exe",
+            "process_role":"game","requested_route":"composed","status":null
+        }))
+        .unwrap();
+        let store = TelemetryStore::open(root.path()).unwrap();
+        let mut runtime =
+            SessionTelemetry::new(store, &control, "5", RouteSummary::default()).unwrap();
+        runtime
+            .observe_guest(&event.session_id, event.clone(), Instant::now())
+            .unwrap();
+        std::fs::write(
+            &path,
+            br#"{"schema_version":3,"profiles":{"LIMEN_API_D3D11_PROFILE":"dxmt"}}"#,
+        )
+        .unwrap();
+        runtime
+            .observe_guest(&event.session_id, event.clone(), Instant::now())
+            .unwrap();
+        assert_eq!(
+            runtime.active_records()[0].route.requested["api-d3d11"],
+            "dxvk-kosmickrisp"
+        );
+    }
     use crate::telemetry::ConsentChoice;
     use std::fs;
     #[test]

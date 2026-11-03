@@ -16,6 +16,13 @@ public results and explains what they mean.
 Exact game versions weren't recorded for every check, so a game update can
 change the result. Games that aren't in this table have no public result yet.
 
+Limen can recommend startup settings in each game's **App Settings…** sheet.
+The shipped list currently covers Windows Teeworlds (OpenGL through
+Zink/KosmicKrisp), Warframe and Path of Exile (D3D11 through DXVK/KosmicKrisp),
+and GTA IV (D3D9 through DXVK/KosmicKrisp). PoE's native Vulkan path has no
+recommendation. See [per-game settings](USER_GUIDE.md#app-settings) for how
+recommendations and your own choices interact.
+
 ## What a result means
 
 - A result applies only to the Limen version and settings that were tested.

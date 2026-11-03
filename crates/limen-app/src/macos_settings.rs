@@ -1827,6 +1827,18 @@ define_class!(
             self.title_settings_result(result);
         }
 
+        #[unsafe(method(useRecommendedTitleSettings:))]
+        fn use_recommended_title_settings(&self, _sender: &AnyObject) {
+            let result = (|| -> Result<()> {
+                let views = self.ivars().title_settings_views.get().context("Settings closed")?;
+                let id = views.title_id.borrow().clone();
+                self.library_model()?.revert_title_graphics_stack(&id)?;
+                self.publish_selected_title_routes(&id)?;
+                self.refresh_title_settings()
+            })();
+            self.title_settings_result(result);
+        }
+
         #[unsafe(method(resetTitleSettings:))]
         fn reset_title_settings(&self, _sender: &AnyObject) {
             let result = (|| -> Result<()> {
@@ -2267,6 +2279,7 @@ impl AppDelegate {
         if self.ivars().launch_bootstrapped.replace(true) {
             return;
         }
+        limen_app::title_recommendations::start(self.ivars().application_support.clone());
         let mtm = self.mtm();
         let views = self.create_home_window(mtm);
         app.setMainMenu(Some(&self.create_main_menu(mtm)));
@@ -4957,6 +4970,7 @@ impl AppDelegate {
         views
     }
 
+    #[allow(clippy::too_many_lines)] // Refresh the launch policy, then handle one guest question.
     fn poll_route_prompt(&self) {
         if self.ivars().route_prompt_open.get() || !self.ivars().controller.borrow().owns_process()
         {
@@ -4971,6 +4985,7 @@ impl AppDelegate {
             let revision = std::fs::metadata(history).and_then(|m| m.modified()).ok();
             let capability_revision = self.ivars().controller.borrow().library_revision();
             if self.ivars().route_history_revision.replace(revision) != revision
+                || limen_app::title_recommendations::take_changed()
                 || self
                     .ivars()
                     .route_capability_revision
@@ -6690,6 +6705,24 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
     delegate.toggle_title_apis(sel!(toggleTitleApis:), &views.window);
     delegate.toggle_title_advanced(sel!(toggleTitleAdvanced:), &views.window);
     snapshot_native_view(content, "game-settings-custom")?;
+    anyhow::ensure!(
+        !views.recommended.isHidden()
+            && views
+                .recommendation_text
+                .stringValue()
+                .to_string()
+                .starts_with("Recommended for this game:"),
+        "custom state lost the recommendation"
+    );
+    snapshot_native_view(content, "game-settings-recommendation-custom")?;
+    delegate.use_recommended_title_settings(sel!(useRecommendedTitleSettings:), &views.window);
+    anyhow::ensure!(
+        views.recommended.isHidden()
+            && views.recommendation_text.stringValue().to_string()
+                == "Using the recommended settings for this game.",
+        "Use Recommended did not restore inheritance"
+    );
+    snapshot_native_view(content, "game-settings-recommendation-using")?;
     delegate.library_model()?.set_title_compatibility_option(
         "steam-230410",
         "cold-scene-effects",

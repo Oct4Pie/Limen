@@ -12,6 +12,7 @@ mod settings_form;
 mod setup_view;
 
 #[cfg(target_os = "macos")]
+#[allow(clippy::too_many_lines)] // Entrypoint dispatches independent developer checks before starting AppKit.
 fn main() {
     #[cfg(feature = "developer-tools")]
     if std::env::args_os().nth(1).as_deref()
@@ -35,6 +36,22 @@ fn main() {
     {
         if let Err(error) = presentation_host::check_offscreen_capture_release() {
             eprintln!("Offscreen input check failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(feature = "developer-tools")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--refresh-recommendations"))
+    {
+        let result = (|| -> anyhow::Result<()> {
+            let root = std::env::args_os()
+                .nth(2)
+                .ok_or_else(|| anyhow::anyhow!("provide a disposable app-state root"))?;
+            limen_app::title_recommendations::developer_refresh(std::path::Path::new(&root))
+        })();
+        if let Err(error) = result {
+            eprintln!("Recommendations check failed: {error:#}");
             std::process::exit(1);
         }
         return;

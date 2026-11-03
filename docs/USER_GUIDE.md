@@ -206,6 +206,19 @@ running, the window says so.
   off; it can add pauses) and finer control of cold-scene effects. It opens by
   itself if one of them is changed.
 
+When a recommendation is available, the sheet says which settings it uses
+and whether Limen tested them or players reported them working. **Use Limen
+Settings** uses the recommendation; your explicit per-game choices take
+priority. **Use Recommended** removes those choices and returns to Limen's
+recommendation. Changes apply on the next launch.
+
+Limen prefers players' working settings once they have at least 20 sessions,
+then its tested list, then smaller public results. It ignores settings that
+this version or your Mac can't use, and routes that failed for this game on
+your Mac. Without a recommendation, the game uses your global settings.
+Frame-rate bands describe reported sessions; reaching a menu doesn't prove
+that a game plays well for a whole session.
+
 **Reset to Defaults** removes this game's changes. Your saves and Windows
 setup stay. These settings also apply to Windows programs started outside
 Steam, and they survive Limen updates. The desktop, browser, Files and Steam
@@ -282,6 +295,13 @@ used the same settings. Individual summaries are deleted after 30 days; daily
 totals after two years. Builds without an upload destination never send
 anything. Problem reports are separate from these summaries, and nothing in a
 report is sent automatically.
+
+Builds with the service address also download one document of recommended
+settings for all games, at most once a day, even when **Don't Share** is
+selected. The request sends no game choice or player details. The service
+sees your internet address to limit requests but doesn't keep it. Downloads
+happen in the background; if one fails, Limen keeps its last copy and its
+shipped tested list.
 
 ### History
 

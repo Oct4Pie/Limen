@@ -1,0 +1,30 @@
+# Reviewed menu/normal-exit results on the native AArch64 Proton runtime.
+# These are startup recommendations, not sustained-gameplay qualification.
+# No FPS band until a comparable gameplay measurement is available.
+[[games]]
+title_id = "steam-380840" # Teeworlds, Windows
+result = "runs-with-issues"
+date = "2026-10-29"
+[games.settings.api_stacks]
+open-gl = "wined3d-zink-kosmickrisp"
+
+[[games]]
+title_id = "steam-230410" # Warframe, title/sign-in screen
+result = "runs-with-issues"
+date = "2026-10-29"
+[games.settings.api_stacks]
+d3d11 = "dxvk-kosmickrisp"
+
+[[games]]
+title_id = "steam-238960" # Path of Exile, D3D11 (Vulkan is not recommended)
+result = "runs-with-issues"
+date = "2026-10-29"
+[games.settings.api_stacks]
+d3d11 = "dxvk-kosmickrisp"
+
+[[games]]
+title_id = "steam-12210" # Grand Theft Auto IV, title selector and helper cleanup
+result = "runs-with-issues"
+date = "2026-10-29"
+[games.settings.api_stacks]
+d3d9 = "dxvk-kosmickrisp"

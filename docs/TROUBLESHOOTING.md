@@ -437,6 +437,12 @@ the choices. To undo a game's choices, open its **App Settings…** in the Libra
 and choose **Reset to Defaults**. If a setting keeps failing,
 [report it](#reporting-a-problem).
 
+If a game has a recommendation, **Use Recommended** returns it to Limen's
+choice for its next launch. A recommendation can disappear after that route
+fails on your Mac or becomes unavailable. Your explicit per-game choices
+still take priority. A failed daily recommendations download keeps the last
+copy; it doesn't stop games from starting.
+
 ## Reporting a problem
 
 ### 1. Look at the session in History
