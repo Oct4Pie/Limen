@@ -16,6 +16,7 @@ const ratingSchema = z.strictObject({
   rating: z.enum(["perfect", "playable", "issues", "broken"]),
 });
 const requestSchema = z.strictObject({ steam_app_id: z.int().check(z.minimum(1), z.maximum(0xffffffff), z.refine((n) => n !== 480)) });
+const setupSchema=z.strictObject({schema_version:z.literal(1),install_id:z.string().check(z.regex(/^[0-9a-f]{32}$/)),step:z.enum(["setup-started","runtime-downloaded","linux-started","steam-signed-in","first-game-launched","first-frame-shown"]),elapsed_seconds:z.int().check(z.minimum(0),z.maximum(31*86400)),failure_kind:z.nullable(z.enum(["download","storage","network","vm","steam","launch","renderer","other"])),steam_signed_in:z.nullable(z.boolean())});
 type Rating = "perfect" | "playable" | "issues" | "broken";
 
 /** Fails wins over Issues; anti-cheat wins over sample size. No threshold tuning. */
@@ -63,15 +64,15 @@ export async function compatibility(env: Env, db: Context<App>["var"]["db"], now
   const list = await titleList(db, today, minimum);
   const recs = await recommendations(db, now, minimum);
   // Bounded by the daily ingestion caps and the 90-day window. No individual events returned.
-  const [codes, slices, rated, cheats, outcomes] = await Promise.all([
+  const [codes, slices, rated, cheats, outcomes, recent] = await Promise.all([
     env.DB.prepare("SELECT app_id, exception, SUM(count) AS n FROM daily_exceptions WHERE day >= ? GROUP BY app_id, exception").bind(today - 90).all<{app_id: number; exception: string; n: number}>(),
     env.DB.prepare(`SELECT app_id, kind, value, ${sumColumns.map((c) => `SUM(${c}) AS ${c}`).join(",")} FROM daily_slices WHERE day >= ? GROUP BY app_id, kind, value HAVING SUM(sessions) >= ? AND SUM(sources) >= ?`).bind(today - 90, minimum.sessions, minimum.sources).all<Record<string, string | number>>(),
     env.DB.prepare("SELECT app_id, rating, SUM(count) AS n FROM daily_ratings WHERE day >= ? GROUP BY app_id, rating").bind(today - 90).all<{app_id: number; rating: Rating; n: number}>(),
     env.DB.prepare("SELECT app_id, status FROM anti_cheat").all<{app_id: number; status: string}>(),
     env.DB.prepare("SELECT app_id, SUM(game_crash) AS crash, SUM(hang) AS hang, SUM(launch_failure) AS launch, SUM(renderer_failure) AS renderer, SUM(sessions)-SUM(interrupted) AS judged FROM daily_stats WHERE day >= ? GROUP BY app_id").bind(today - 90).all<{app_id:number;crash:number;hang:number;launch:number;renderer:number;judged:number}>(),
+    env.DB.prepare("SELECT app_id, CASE WHEN day>=? THEN 7 ELSE 30 END AS period, SUM(sessions) AS sessions,SUM(sources) AS sources,SUM(played_seconds) AS seconds FROM daily_slices WHERE kind='all' AND day>=? GROUP BY app_id,period").bind(today-6,today-29).all<{app_id:number;period:number;sessions:number;sources:number;seconds:number}>(),
   ]);
-  const games = [];
-  for (const t of list.titles) {
+  const games = list.titles.map((t) => {
     const rows = slices.results.filter((r) => r.app_id === t.steam_app_id);
     const ratingSlice = rows.find((r) => r.kind === "rating");
     const ratings = ratingSlice ? Object.fromEntries(rated.results.filter((r) => r.app_id === t.steam_app_id).map((r) => [r.rating, r.n])) : {};
@@ -87,21 +88,49 @@ export async function compatibility(env: Env, db: Context<App>["var"]["db"], now
     // Error codes need their own sender/session floor, like chip and version slices.
     const exceptions = codes.results.filter((r) => r.app_id === t.steam_app_id && rows.some((s) => s.kind === "exception" && s.value === r.exception))
       .sort((a, b) => b.n - a.n).slice(0, 10).map((r) => ({ code: r.exception, share: share(r.n, t.sessions) }));
-    games.push({ ...t, status: compatibilityStatus(t.worked, ratings, true, anti_cheat === "blocked"), ratings,
+    const windows=[7,30].flatMap((days)=>{
+      const matching=recent.results.filter((r)=>r.app_id===t.steam_app_id&&(days===30||r.period===7));
+      const sessions=matching.reduce((n,r)=>n+r.sessions,0),sources=matching.reduce((n,r)=>n+r.sources,0);
+      return sessions>=minimum.sessions&&sources>=minimum.sources?[{days,sessions,hours_played:Math.round(matching.reduce((n,r)=>n+r.seconds,0)/360)/10}]:[];
+    });
+    const versions=rows.filter((r)=>r.kind==="version").map((r)=>({version:String(r.value),sessions:Number(r.sessions),worked:share(Number(r.worked),Number(r.sessions)-Number(r.interrupted))})).sort((a,b)=>a.version.localeCompare(b.version,undefined,{numeric:true}));
+    const latest=versions.at(-1),previous=versions.at(-2);
+    const newly_working=anti_cheat!=="blocked"&&latest&&previous&&latest.worked>=0.8&&previous.worked<0.8?{since_version:latest.version,previous_worked:previous.worked,worked:latest.worked}:null;
+    return { ...t, status: compatibilityStatus(t.worked, ratings, true, anti_cheat === "blocked"), ratings,
       anti_cheat, working: choice?.working ?? null, popular: choice?.popular ?? null,
       chips: rows.filter((r) => r.kind === "chip" || r.kind === "chip-memory").map((r) => ({ tier: r.value, sessions: r.sessions,
         worked: share(Number(r.worked), Number(r.sessions) - Number(r.interrupted)), frame_rate_band: measured(r, "fps_") })),
       time_to_first_frame_band: rows.find((r) => r.kind === "all") ? measured(rows.find((r) => r.kind === "all")!, "first_") : null,
       failures: failure ? { crash: share(failure.crash,failure.judged), hang: share(failure.hang,failure.judged), "failed-launch": share(failure.launch,failure.judged), renderer: share(failure.renderer,failure.judged) } : {}, windows_errors: exceptions,
-      versions: rows.filter((r) => r.kind === "version").map((r) => ({ version: r.value, sessions: r.sessions, worked: share(Number(r.worked), Number(r.sessions) - Number(r.interrupted)) })),
+      versions, newly_working, recent:windows,
       hours_played: rows.find((r) => r.kind === "all") ? Math.round(Number(rows.find((r) => r.kind === "all")!.played_seconds) / 360) / 10 : null,
-    });
-  }
-  return { generated: new Date(now).toISOString(), window_days: 90, minimum_sessions: minimum.sessions, minimum_sources: minimum.sources, games };
+    };
+  });
+  const tiers=[...new Set(games.flatMap((g)=>g.chips.map((c)=>String(c.tier))))].sort();
+  const buyer_view=tiers.map((tier)=>{
+    const tested=games.flatMap((g)=>g.chips.filter((c)=>c.tier===tier).map((c)=>({game:g.steam_app_id,...c})));
+    const bands=tested.flatMap((c)=>c.frame_rate_band?[c.frame_rate_band]:[]).sort();
+    return {tier,tested_games:tested.length,runs_share:share(tested.filter((c)=>c.worked>=0.8).length,tested.length),frame_rate_bands:Object.fromEntries([...new Set(bands)].map((band)=>[band,bands.filter((b)=>b===band).length]))};
+  });
+  // A memory warning needs its own floor, then joins only public games.
+  const memory_pressure=slices.results.filter((r)=>r.kind==="memory-pressure"&&r.value==="true"&&games.some((g)=>g.steam_app_id===r.app_id)).map((r)=>({steam_app_id:r.app_id,sessions:r.sessions}));
+  return { generated: new Date(now).toISOString(), window_days: 90, minimum_sessions: minimum.sessions, minimum_sources: minimum.sources, games,buyer_view,memory_pressure,anti_cheat:cheats.results.filter((r)=>r.status==="blocked") };
 }
 
 export function communityRoutes() {
   return new Hono<App>()
+    .post("/v1/setup-events",async(c)=>{
+      const rejected=await writeGate(c,"setup-events");if(rejected)return c.json({error:"unavailable"},rejected,PRIVATE);
+      const parsed=setupSchema.safeParse(await body(c));if(!parsed.success)return c.json({error:"invalid setup event"},400,PRIVATE);
+      const s=parsed.data,day=dayNumber(c.var.now);
+      if((s.step==="steam-signed-in")!==(s.steam_signed_in!==null))return c.json({error:"unexpected sign-in field"},400,PRIVATE);
+      const elapsed=s.elapsed_seconds<10?"under-10s":s.elapsed_seconds<60?"10-60s":s.elapsed_seconds<300?"1-5m":s.elapsed_seconds<1800?"5-30m":"30m-up";
+      const result=await c.env.DB.batch([
+        c.env.DB.prepare("INSERT OR IGNORE INTO setup_seen SELECT ?,?,? WHERE (SELECT COUNT(*) FROM setup_seen WHERE day=?) < 10000").bind(s.install_id,s.step,day,day),
+        c.env.DB.prepare("INSERT INTO daily_setup SELECT ?,?,?,?,?,1 WHERE changes()=1 ON CONFLICT(day,step,failure,elapsed,signed_in) DO UPDATE SET count=count+1").bind(day,s.step,s.failure_kind??"none",elapsed,s.steam_signed_in===null?"unknown":String(s.steam_signed_in)),
+      ]);
+      return c.json({counted:result[0].meta.changes===1},200,PRIVATE);
+    })
     .post("/v1/ratings", async (c) => {
       const rejected = await writeGate(c, "ratings");
       if (rejected) return c.json({ error: "unavailable" }, rejected, PRIVATE);
@@ -150,7 +179,8 @@ export function communityRoutes() {
       if (rejected) return c.json({ error: "unavailable" }, rejected, PRIVATE);
       const id = c.req.param("id");
       if (id && !/^[1-9][0-9]{0,9}$/.test(id)) return c.json({ error: "not found" }, 404, PRIVATE);
-      const key = new Request(new URL("/cache/compat-v1/5/3", c.req.url));
+      const minimum=floors(c.env);
+      const key = new Request(new URL(`/cache/compat-v1/${minimum.sessions}/${minimum.sources}`, c.req.url));
       let cached = await caches.default.match(key);
       if (!cached) {
         cached = new Response(JSON.stringify(await compatibility(c.env,c.var.db,c.var.now)), { headers: { ...PUBLIC, "content-type": "application/json" } });

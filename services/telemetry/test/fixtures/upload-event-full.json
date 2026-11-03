@@ -102,5 +102,10 @@
     "pipeline_cache_hits": 900,
     "pipeline_cache_misses": 351,
     "msl_fallbacks": 2
-  }
+  },
+  "mac_class": {"chip":"M5 Max","memory_gb":64,"macos_major":26},
+  "health": {"vm_start_ms":8400,"limen_failed":null,"vm_failed":false,"force_stopped":false,"memory_pressure_events":0,"out_of_memory_events":0,"shader_wait_us":1200000},
+  "conditions": {"resolution":"up-to1080p","refresh":"up-to60","window":"fullscreen","power":"plugged-in","low_power_mode":false,"thermal_pressure":false},
+  "route_mismatch": false,
+  "setting_changes": {"graphics":1,"compilation":2,"display":0}
 }

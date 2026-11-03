@@ -174,3 +174,10 @@ export const dailySlices = sqliteTable("daily_slices", {
   first_unknown: count(), first_under_10: count(), first_10_30: count(), first_30_60: count(), first_60_up: count(),
   converted: count(), fallback: count(), shader_wait_us: count(),
 }, (t) => [primaryKey({ columns: [t.day, t.app_id, t.kind, t.value] })]);
+/** Monthly random onboarding IDs, unrelated to session IDs; deleted after 30 days. */
+export const setupSeen = sqliteTable("setup_seen", {
+  install_id:text().notNull(),step:text().notNull(),day:integer().notNull(),
+},(t)=>[primaryKey({columns:[t.install_id,t.step]})]);
+export const dailySetup = sqliteTable("daily_setup", {
+  day:integer().notNull(),step:text().notNull(),failure:text().notNull(),elapsed:text().notNull(),signed_in:text().notNull(),count:count(),
+},(t)=>[primaryKey({columns:[t.day,t.step,t.failure,t.elapsed,t.signed_in]})]);

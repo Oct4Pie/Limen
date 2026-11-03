@@ -98,6 +98,10 @@ const compilerPolicy = z.strictObject({
 
 const maybeTiming = z.nullable(timing);
 const maybeCount = z.nullable(count);
+export const CHIPS = ["M1","M1 Pro","M1 Max","M1 Ultra","M2","M2 Pro","M2 Max","M2 Ultra","M3","M3 Pro","M3 Max","M3 Ultra","M4","M4 Pro","M4 Max","M4 Ultra","M5","M5 Pro","M5 Max","M5 Ultra","other"] as const;
+const macClass=z.strictObject({chip:z.enum(CHIPS),memory_gb:z.union([z.literal(8),z.literal(16),z.literal(18),z.literal(24),z.literal(32),z.literal(36),z.literal(48),z.literal(64),z.literal(96),z.literal(128)]),macos_major:range(0,255)});
+const health=z.strictObject({vm_start_ms:maybeCount,limen_failed:z.nullable(z.boolean()),vm_failed:z.nullable(z.boolean()),force_stopped:z.nullable(z.boolean()),memory_pressure_events:maybeCount,out_of_memory_events:maybeCount,shader_wait_us:maybeCount});
+const conditions=z.strictObject({resolution:z.nullable(z.enum(["up-to1080p","p1440","k4-or-more"])),refresh:z.nullable(z.enum(["up-to60","up-to120","over120"])),window:z.nullable(z.enum(["fullscreen","windowed"])),power:z.nullable(z.enum(["battery","plugged-in"])),low_power_mode:z.nullable(z.boolean()),thermal_pressure:z.nullable(z.boolean())});
 const performance = z.strictObject({
   game_frame_times: maybeTiming,
   present_call_durations: maybeTiming,
@@ -136,6 +140,11 @@ export const uploadEvent = z.strictObject({
   compiler_policy: z.nullish(compilerPolicy),
   windows_exception: z.nullable(pattern(/^[0-9a-fA-F]{8}$/)),
   performance,
+  mac_class:z.nullish(macClass),
+  health:z.nullish(health),
+  conditions:z.nullish(conditions),
+  route_mismatch:z.nullish(z.boolean()),
+  setting_changes:z.nullish(z.strictObject({graphics:count,compilation:count,display:count})),
 }).check(z.refine((e) => e.outcomes[0] === e.outcome, "invalid outcome"));
 export type UploadEvent = z.input<typeof uploadEvent>;
 
@@ -169,6 +178,13 @@ export interface Session {
   frame_source: string | null;
   frame_p50_us: number | null;
   first_frame_ms: number | null;
+  mac_class?: z.output<typeof macClass> | null;
+  health?: z.output<typeof health> | null;
+  conditions?: z.output<typeof conditions> | null;
+  route_mismatch?: boolean | null;
+  setting_changes?: {graphics:number;compilation:number;display:number} | null;
+  converted?: number;
+  fallback?: number;
 }
 
 function session(e: z.output<typeof uploadEvent>): Session {
@@ -196,6 +212,8 @@ function session(e: z.output<typeof uploadEvent>): Session {
     frame_source: e.performance.frame_time_source,
     frame_p50_us: frames && frames.samples > 0 && frames.p50_us > 0 ? frames.p50_us : null,
     first_frame_ms: e.performance.time_to_first_frame_ms,
+    mac_class:e.mac_class ?? null,health:e.health ?? null,conditions:e.conditions ?? null,route_mismatch:e.route_mismatch ?? null,setting_changes:e.setting_changes ?? null,
+    converted:e.compiler?.msc ?? 0,fallback:e.compiler?.msl ?? 0,
   };
 }
 

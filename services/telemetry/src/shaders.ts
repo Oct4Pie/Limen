@@ -2,7 +2,7 @@
 // Only the curator (Wrangler's authenticated R2 client) publishes packages.
 import { Hono } from "hono";
 import type { App } from "./index";
-import { authorized, readBody } from "./index";
+import { authorized } from "./index";
 const HASH = /^[0-9a-f]{64}$/;
 export const MAX_SHADER_UPLOAD = 64 * 1024 * 1024;
 const PRIVATE = { "cache-control": "no-store" };
@@ -26,6 +26,12 @@ export function shaderRoutes() {
       const range=c.req.header("range");
       // R2 streams the requested range; never buffer a package in the Worker.
       if (range && !/^bytes=\d+-\d*$/.test(range)) return c.json({error:"invalid range"},416,PRIVATE);
+      if (range) {
+        const parts=range.slice(6).split("-").map(Number);
+        const head=await c.env.RAW.head(`shader-packages/packages/${hash}`);
+        if(!head)return c.json({error:"not found"},404,PRIVATE);
+        if(!Number.isSafeInteger(parts[0])||parts[0]>=head.size||(range.endsWith("-")?false:!Number.isSafeInteger(parts[1])||parts[1]<parts[0]))return c.json({error:"invalid range"},416,{...PRIVATE,"content-range":`bytes */${head.size}`});
+      }
       const object=await c.env.RAW.get(`shader-packages/packages/${hash}`,range?{range:c.req.raw.headers}:{});
       if (!object) return c.json({error:"not found"},404,PRIVATE);
       const headers:Record<string,string>={"content-type":"application/octet-stream","cache-control":"public, max-age=31536000, immutable","access-control-allow-origin":"*","accept-ranges":"bytes",etag:object.httpEtag};
@@ -63,6 +69,9 @@ export function shaderRoutes() {
     })
     .get("/v1/admin/shaders/uploads",async(c)=>{
       if(!authorized(c.req.header("authorization"),c.env))return c.json({error:"not found"},404,PRIVATE);
+      const ip=c.req.header("cf-connecting-ip");
+      if(!ip||!c.env.READ_LIMIT)return c.json({error:"unavailable"},503,PRIVATE);
+      if(!(await c.env.READ_LIMIT.limit({key:ip})).success)return c.json({error:"too many requests"},429,PRIVATE);
       const listing=await c.env.RAW.list({prefix:"shader-uploads/",limit:1000,cursor:c.req.query("cursor")});
       return c.json({uploads:listing.objects.map((o)=>({key:o.key,size:o.size,uploaded:o.uploaded.toISOString()})),cursor:listing.truncated?listing.cursor:null},200,PRIVATE);
     });

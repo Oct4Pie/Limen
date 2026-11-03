@@ -20,11 +20,13 @@ import { recommendations, type Recommendations } from "./recommendations";
 import { type UploadBatch, validateBatch } from "./validate";
 import { communityRoutes, refreshAntiCheat } from "./community";
 import { shaderRoutes } from "./shaders";
+import { dashboardRoutes } from "./dashboard";
+import { detectAlerts } from "./alerts";
 
 /** Bindings that a misconfigured deploy may lack; every use fails closed. */
 type Optional = "UPLOAD_LIMIT" | "GLOBAL_UPLOAD_LIMIT" | "READ_LIMIT" | "REPORT_LIMIT" | "ADMIN_TOKEN" | "SOURCE_TAG_SECRET";
 /** The Worker's bindings, generated from wrangler.jsonc into worker-configuration.d.ts. */
-export type Env = Omit<Cloudflare.Env, Optional> & Partial<Pick<Cloudflare.Env, Optional>>;
+export type Env = Omit<Cloudflare.Env, Optional> & Partial<Pick<Cloudflare.Env, Optional>> & { ALERT_WEBHOOK_URL?: string };
 export type App = { Bindings: Env; Variables: { now: number; db: Database } };
 
 const MAX_BODY = 1024 * 1024;
@@ -327,7 +329,8 @@ export function createApp(clock: () => number = Date.now) {
       return c.body(object.body, 200, NO_STORE);
     })
     .route("/", communityRoutes())
-    .route("/", shaderRoutes());
+    .route("/", shaderRoutes())
+    .route("/", dashboardRoutes());
   // Outside the typed chain: an `all` route would hide `$post` from clients.
   app.all("/v1/events", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
   app.all("/v1/reports", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
@@ -419,7 +422,8 @@ export async function retain(env: Env, now: number): Promise<void> {
     env.DB.prepare("DELETE FROM ratings WHERE day < ?").bind(today - 7),
     env.DB.prepare("DELETE FROM request_votes WHERE day < ?").bind(today),
     env.DB.prepare("DELETE FROM slice_sources WHERE day < ?").bind(today),
-    ...["daily_ratings", "daily_requests", "daily_slices", "alerts"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(old)),
+    env.DB.prepare("DELETE FROM setup_seen WHERE day < ?").bind(today-30),
+    ...["daily_ratings", "daily_requests", "daily_slices", "daily_setup", "alerts"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(old)),
   ]);
   const reportCutoff = now - setting(env.REPORT_RETENTION_DAYS, 30) * 86_400_000;
   let uploadCursor: string | undefined;
@@ -453,5 +457,6 @@ export default {
   scheduled: (_controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
     ctx.waitUntil(retain(env, Date.now()));
     ctx.waitUntil(refreshAntiCheat(env, Date.now()));
+    ctx.waitUntil(detectAlerts(env, Date.now()));
   },
 } satisfies ExportedHandler<Env>;

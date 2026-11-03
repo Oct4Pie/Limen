@@ -70,13 +70,38 @@ export interface Outcome {
   exception_recorded: boolean;
   new_title_source: boolean;
   new_config_source: boolean;
+  new_slice_sources?: Record<string, boolean>;
+}
+
+/** Fixed dimensions; no paths, account identifiers or typed player values. */
+export function sessionSlices(session: Session): [string,string][] {
+  const slices:[string,string][]=[["all","all"]];
+  if(session.app_version)slices.push(["version",session.app_version]);
+  if(session.mac_class) {
+    slices.push(["chip",session.mac_class.chip],["chip-memory",`${session.mac_class.chip}/${session.mac_class.memory_gb}`]);
+  }
+  if(session.windows_exception)slices.push(["exception",session.windows_exception]);
+  const h=session.health,c=session.conditions;
+  for(const [kind,value] of Object.entries({
+    resolution:c?.resolution,refresh:c?.refresh,window:c?.window,power:c?.power,
+    "low-power":c?.low_power_mode,"thermal-pressure":c?.thermal_pressure,
+    "vm-failed":h?.vm_failed,"limen-failed":h?.limen_failed,"force-stopped":h?.force_stopped,
+    "memory-pressure":h?.memory_pressure_events==null?null:h.memory_pressure_events>0,
+    "out-of-memory":h?.out_of_memory_events==null?null:h.out_of_memory_events>0,
+    "route-mismatch":session.route_mismatch,
+  }))if(value!=null)slices.push([kind,String(value)]);
+  return slices;
+}
+
+export function firstFrameColumn(ms:number|null):string {
+  return ms===null?"first_unknown":ms<10000?"first_under_10":ms<30000?"first_10_30":ms<60000?"first_30_60":"first_60_up";
 }
 
 /** Index of each meaningful statement in a session's group. */
 const STEP = { seen: 0, overLimit: 1, cap: 2, exception: 6, appSource: 6, configSource: 8 } as const;
 
 export function statementCount(session: Session): number {
-  return session.windows_exception ? 12 : 11;
+  return (session.windows_exception ? 12 : 11) + 2*sessionSlices(session).length;
 }
 
 /**
@@ -152,6 +177,23 @@ export async function sessionStatements(
       `INSERT INTO daily_sources (day, app_id, config_id, sources) SELECT ?, ?, ?, 1 WHERE changes() = 1
        ON CONFLICT (day, app_id, config_id) DO UPDATE SET sources = sources + 1`,
     ).bind(day, app, id),
+  );
+  for(const [kind,value] of sessionSlices(session)) {
+    const first=firstFrameColumn(session.first_frame_ms);
+    // Cap novel dimensions as well as the original settings rows. Missing
+    // slices fold into their parent; they never stop a valid summary counting.
+    const room="(EXISTS (SELECT 1 FROM daily_slices WHERE day=? AND app_id=? AND kind=? AND value=?) OR (SELECT COUNT(*) FROM daily_slices WHERE day=?) < 20000)";
+    statements.push(
+      db.prepare(`INSERT OR IGNORE INTO slice_sources (day,app_id,kind,value,source) SELECT ?,?,?,?,? WHERE ${counted} AND ${room}`).bind(day,app,kind,value,source,event,day,app,kind,value,day),
+      db.prepare(`INSERT INTO daily_slices (day,app_id,kind,value,sessions,sources,worked,interrupted,played_seconds,${fps},${first},converted,fallback,shader_wait_us)
+        SELECT ?,?,?,?,1,changes(),?,?,?,1,1,?,?,? WHERE ${counted} AND ${room}
+        ON CONFLICT(day,app_id,kind,value) DO UPDATE SET sessions=sessions+1,sources=sources+excluded.sources,worked=worked+excluded.worked,
+        interrupted=interrupted+excluded.interrupted,played_seconds=played_seconds+excluded.played_seconds,${fps}=${fps}+1,${first}=${first}+1,
+        converted=converted+excluded.converted,fallback=fallback+excluded.fallback,shader_wait_us=shader_wait_us+excluded.shader_wait_us`)
+        .bind(day,app,kind,value,worked(session)?1:0,session.outcome==="interrupted"?1:0,session.duration_seconds,session.converted??0,session.fallback??0,session.health?.shader_wait_us??0,event,day,app,kind,value,day),
+    );
+  }
+  statements.push(
     db.prepare(`INSERT OR IGNORE INTO rating_sessions (event_id,day,app_id) SELECT ?,?,? WHERE ${counted}`).bind(event,day,app,event),
     db.prepare("UPDATE seen_events SET state = 'accepted' WHERE event_id = ? AND state = 'counted'").bind(event),
   );
@@ -170,5 +212,6 @@ export function sessionOutcome(session: Session, results: D1Result[], offset: nu
     exception_recorded: state === "accepted" && shift === 1 && changed(STEP.exception),
     new_title_source: state === "accepted" && changed(STEP.appSource + shift),
     new_config_source: state === "accepted" && changed(STEP.configSource + shift),
+    new_slice_sources: Object.fromEntries(sessionSlices(session).map(([kind,value],index)=>[`${kind}|${value}`,state==="accepted"&&changed(9+shift+index*2)])),
   };
 }
