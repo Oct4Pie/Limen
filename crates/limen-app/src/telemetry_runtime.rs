@@ -785,14 +785,12 @@ impl SessionTelemetry {
                 || active.record.versions.contains_key("first-displayed-frame");
             let outcome = if self.host_stopping {
                 Outcome::Interrupted
-            } else if event.launch_failure {
+            } else if event.launch_failure || (event.duration_ms < 30_000 && !has_frame) {
                 Outcome::LaunchFailure
             } else if event.status.is_some_and(|status| status != 0)
                 || active.record.windows_exception.is_some()
             {
                 Outcome::GameCrash
-            } else if event.duration_ms < 30_000 && !has_frame {
-                Outcome::LaunchFailure
             } else if event.status == Some(0) {
                 Outcome::CleanExit
             } else {
@@ -2157,6 +2155,7 @@ mod tests {
     fn self_abort_short_no_frame_and_host_stop_are_different() {
         for (status, duration, stopped, expected) in [
             (3, 300_000, false, Outcome::GameCrash),
+            (3, 6_000, false, Outcome::LaunchFailure),
             (0, 6_000, false, Outcome::LaunchFailure),
             (0, 30_000, false, Outcome::CleanExit),
             (3, 6_000, true, Outcome::Interrupted),
