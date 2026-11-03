@@ -76,12 +76,18 @@ export interface Outcome {
 /** Fixed dimensions; no paths, account identifiers or typed player values. */
 export function sessionSlices(session: Session): [string,string][] {
   const slices:[string,string][]=[["all","all"]];
+  slices.push(["outcome",outcomeColumn(session)]);
   if(session.app_version)slices.push(["version",session.app_version]);
   if(session.mac_class) {
     slices.push(["chip",session.mac_class.chip],["chip-memory",`${session.mac_class.chip}/${session.mac_class.memory_gb}`]);
+    if(session.frame_p50_us!==null)slices.push(["chip-fps",session.mac_class.chip],["chip-memory-fps",`${session.mac_class.chip}/${session.mac_class.memory_gb}`]);
+    if((session.health?.memory_pressure_events??0)>0)slices.push(["memory-pressure-memory",`${session.mac_class.chip}/${session.mac_class.memory_gb}`]);
   }
+  if(session.first_frame_ms!==null)slices.push(["first-frame","all"]);
   if(session.windows_exception)slices.push(["exception",session.windows_exception]);
+  for(const [name,count] of Object.entries(session.setting_changes??{}))if(count>0)slices.push(["setting-change",name]);
   const h=session.health,c=session.conditions;
+  if(h?.vm_start_ms!=null)slices.push(["vm-start",h.vm_start_ms<10000?"under-10s":h.vm_start_ms<30000?"10-30s":h.vm_start_ms<60000?"30-60s":"60s-up"]);
   for(const [kind,value] of Object.entries({
     resolution:c?.resolution,refresh:c?.refresh,window:c?.window,power:c?.power,
     "low-power":c?.low_power_mode,"thermal-pressure":c?.thermal_pressure,

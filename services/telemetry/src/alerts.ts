@@ -35,7 +35,7 @@ export async function detectAlerts(env:Env,now:number,fetcher:typeof fetch=fetch
   const pending=await env.DB.prepare("SELECT id,kind,detail FROM alerts WHERE delivered=0 ORDER BY day,id LIMIT 50").all<{id:string;kind:string;detail:string}>();
   for(const alert of pending.results) {
     const message=`Limen: ${alert.kind}\n${alert.detail}`.slice(0,1900);
-    const response=await fetcher(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({text:message,content:message}),redirect:"error",signal:AbortSignal.timeout(10000)});
+    const response=await fetcher(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({text:message,content:message}),redirect:"manual",signal:AbortSignal.timeout(10000)});
     if(response.ok)await env.DB.prepare("UPDATE alerts SET delivered=1 WHERE id=?").bind(alert.id).run();
   }
 }

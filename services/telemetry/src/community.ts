@@ -99,9 +99,9 @@ export async function compatibility(env: Env, db: Context<App>["var"]["db"], now
     return { ...t, status: compatibilityStatus(t.worked, ratings, true, anti_cheat === "blocked"), ratings,
       anti_cheat, working: choice?.working ?? null, popular: choice?.popular ?? null,
       chips: rows.filter((r) => r.kind === "chip" || r.kind === "chip-memory").map((r) => ({ tier: r.value, sessions: r.sessions,
-        worked: share(Number(r.worked), Number(r.sessions) - Number(r.interrupted)), frame_rate_band: measured(r, "fps_") })),
-      time_to_first_frame_band: rows.find((r) => r.kind === "all") ? measured(rows.find((r) => r.kind === "all")!, "first_") : null,
-      failures: failure ? { crash: share(failure.crash,failure.judged), hang: share(failure.hang,failure.judged), "failed-launch": share(failure.launch,failure.judged), renderer: share(failure.renderer,failure.judged) } : {}, windows_errors: exceptions,
+        worked: share(Number(r.worked), Number(r.sessions) - Number(r.interrupted)), frame_rate_band: rows.find((m)=>m.kind===r.kind+'-fps'&&m.value===r.value)?measured(rows.find((m)=>m.kind===r.kind+'-fps'&&m.value===r.value)!, "fps_"):null })),
+      time_to_first_frame_band: rows.find((r) => r.kind === "first-frame") ? measured(rows.find((r) => r.kind === "first-frame")!, "first_") : null,
+      failures: failure ? Object.fromEntries(([['crash','game_crash',failure.crash],['hang','hang',failure.hang],['failed-launch','launch_failure',failure.launch],['renderer','renderer_failure',failure.renderer]] as const).filter(([,kind])=>rows.some((r)=>r.kind==='outcome'&&r.value===kind)).map(([name,,count])=>[name,share(count,failure.judged)])) : {}, windows_errors: exceptions,
       versions, newly_working, recent:windows,
       hours_played: rows.find((r) => r.kind === "all") ? Math.round(Number(rows.find((r) => r.kind === "all")!.played_seconds) / 360) / 10 : null,
     };
@@ -113,12 +113,20 @@ export async function compatibility(env: Env, db: Context<App>["var"]["db"], now
     return {tier,tested_games:tested.length,runs_share:share(tested.filter((c)=>c.worked>=0.8).length,tested.length),frame_rate_bands:Object.fromEntries([...new Set(bands)].map((band)=>[band,bands.filter((b)=>b===band).length]))};
   });
   // A memory warning needs its own floor, then joins only public games.
-  const memory_pressure=slices.results.filter((r)=>r.kind==="memory-pressure"&&r.value==="true"&&games.some((g)=>g.steam_app_id===r.app_id)).map((r)=>({steam_app_id:r.app_id,sessions:r.sessions}));
-  return { generated: new Date(now).toISOString(), window_days: 90, minimum_sessions: minimum.sessions, minimum_sources: minimum.sources, games,buyer_view,memory_pressure,anti_cheat:cheats.results.filter((r)=>r.status==="blocked") };
+  const memory_pressure=slices.results.filter((r)=>r.kind==="memory-pressure-memory"&&games.some((g)=>g.steam_app_id===r.app_id)).map((r)=>({steam_app_id:r.app_id,tier:r.value,sessions:r.sessions}));
+  const memory_guidance=games.filter((g)=>memory_pressure.some((p)=>p.steam_app_id===g.steam_app_id&&String(p.tier).endsWith('/8'))&&g.chips.some((c)=>Number(String(c.tier).split('/')[1])>=16&&c.worked>=0.8)).map((g)=>({steam_app_id:g.steam_app_id,recommended_memory_gb:16,reason:"Memory pressure on 8 GB; better results on 16 GB or more."}));
+  return { generated: new Date(now).toISOString(), window_days: 90, minimum_sessions: minimum.sessions, minimum_sources: minimum.sources, games,buyer_view,memory_pressure,memory_guidance,anti_cheat:cheats.results.filter((r)=>r.status==="blocked"),anti_cheat_source:{name:"AreWeAntiCheatYet",url:"https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet",license:"MIT",license_url:"https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet/blob/master/LICENSE"} };
 }
 
 export function communityRoutes() {
   return new Hono<App>()
+    .post("/v1/admin/community/refresh",async(c)=>{
+      if(!authorized(c.req.header("authorization"),c.env))return c.json({error:"not found"},404,PRIVATE);
+      const rejected=await readGate(c);if(rejected)return c.json({error:"unavailable"},rejected,PRIVATE);
+      try {await refreshAntiCheat(c.env,c.var.now);}
+      catch(error){return c.json({error:error instanceof Error?error.message:"anti-cheat refresh failed"},503,PRIVATE);}
+      return c.json({refreshed:true},200,PRIVATE);
+    })
     .post("/v1/setup-events",async(c)=>{
       const rejected=await writeGate(c,"setup-events");if(rejected)return c.json({error:"unavailable"},rejected,PRIVATE);
       const parsed=setupSchema.safeParse(await body(c));if(!parsed.success)return c.json({error:"invalid setup event"},400,PRIVATE);
@@ -180,7 +188,7 @@ export function communityRoutes() {
       const id = c.req.param("id");
       if (id && !/^[1-9][0-9]{0,9}$/.test(id)) return c.json({ error: "not found" }, 404, PRIVATE);
       const minimum=floors(c.env);
-      const key = new Request(new URL(`/cache/compat-v2/${minimum.sessions}/${minimum.sources}`, c.req.url));
+      const key = new Request(new URL(`/cache/compat-v3/${minimum.sessions}/${minimum.sources}`, c.req.url));
       let cached = await caches.default.match(key);
       if (!cached) {
         cached = new Response(JSON.stringify(await compatibility(c.env,c.var.db,c.var.now)), { headers: { ...PUBLIC, "content-type": "application/json" } });
@@ -202,7 +210,9 @@ export function communityRoutes() {
 
 /** MIT data, only ID/status reused. Fetch/parse before replacing the last good copy. */
 export async function refreshAntiCheat(env: Env, now: number, fetcher: typeof fetch = fetch) {
-  const response = await fetcher("https://raw.githubusercontent.com/AreWeAntiCheatYet/AreWeAntiCheatYet/master/games.json", { redirect: "error", signal: AbortSignal.timeout(30000) });
+  // Workers implements manual/follow, but rejects the browser's error mode.
+  // An HTTP redirect is rejected by the same !ok gate as every fetch error.
+  const response = await fetcher("https://raw.githubusercontent.com/AreWeAntiCheatYet/AreWeAntiCheatYet/master/games.json", { redirect: "manual",headers:{"user-agent":"Limen compatibility service","accept":"application/json"}, signal: AbortSignal.timeout(30000) });
   if (!response.ok || Number(response.headers.get("content-length")) > 4*1024*1024) throw new Error("anti-cheat fetch failed");
   const bytes = await readBody(new Request("https://data.invalid", {method:"POST",body:response.body,duplex:"half"} as RequestInit),4*1024*1024);
   if (!bytes) throw new Error("anti-cheat data too large");
@@ -210,6 +220,12 @@ export async function refreshAntiCheat(env: Env, now: number, fetcher: typeof fe
   if (!Array.isArray(parsed) || parsed.length < 100 || parsed.length > 10000) throw new Error("invalid anti-cheat data");
   const rows = parsed.filter((r) => /^[1-9][0-9]{0,9}$/.test(r.storeIds?.steam ?? "") && ["Denied","Broken","Supported","Running","Planned"].includes(r.status ?? ""));
   if (rows.length < 50) throw new Error("invalid anti-cheat catalogue");
-  const statements = [env.DB.prepare("DELETE FROM anti_cheat"), ...rows.map((r) => env.DB.prepare("INSERT OR REPLACE INTO anti_cheat VALUES (?,?,?)").bind(Number(r.storeIds!.steam),["Denied","Broken"].includes(r.status!) ? "blocked" : "not-blocked",dayNumber(now)))];
+  const statements = [env.DB.prepare("DELETE FROM anti_cheat")];
+  // D1 allows at most 100 bound parameters per statement. Small multi-row
+  // inserts also keep a full catalogue refresh within the Worker's CPU budget.
+  for(let offset=0;offset<rows.length;offset+=30) {
+    const chunk=rows.slice(offset,offset+30);
+    statements.push(env.DB.prepare("INSERT OR REPLACE INTO anti_cheat VALUES "+chunk.map(()=>"(?,?,?)").join(",")).bind(...chunk.flatMap((r)=>[Number(r.storeIds!.steam),["Denied","Broken"].includes(r.status!)?"blocked":"not-blocked",dayNumber(now)])));
+  }
   await env.DB.batch(statements);
 }
