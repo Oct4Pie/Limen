@@ -121,6 +121,58 @@ struct SetupIdentity {
 }
 
 impl TelemetryStore {
+    /// Counts only the three fixed setting categories, never typed values.
+    /// # Errors
+    /// Returns an error if the local counter cannot be read or saved.
+    pub fn note_settings_change(&self, game: Option<u32>, category: &str) -> Result<()> {
+        let path = self.root.join("setting-changes.json");
+        let mut counts: std::collections::BTreeMap<
+            String,
+            crate::community_insights::SettingChanges,
+        > = if path.try_exists()? {
+            read_json(&path)?
+        } else {
+            std::collections::BTreeMap::default()
+        };
+        ensure!(counts.len() <= 2000, "too many setting counters");
+        let count = counts
+            .entry(game.map_or_else(|| "all".into(), |id| id.to_string()))
+            .or_default();
+        let value = match category {
+            "graphics" => &mut count.graphics,
+            "compilation" => &mut count.compilation,
+            "display" => &mut count.display,
+            _ => anyhow::bail!("invalid setting category"),
+        };
+        *value = value.saturating_add(1).min(1_000_000);
+        atomic_json(&path, &counts)
+    }
+    pub(crate) fn take_settings_changes(
+        &self,
+        game: Option<u32>,
+    ) -> Result<crate::community_insights::SettingChanges> {
+        let path = self.root.join("setting-changes.json");
+        if !path.try_exists()? {
+            return Ok(crate::community_insights::SettingChanges::default());
+        }
+        let mut counts: std::collections::BTreeMap<
+            String,
+            crate::community_insights::SettingChanges,
+        > = read_json(&path)?;
+        let mut total = counts.remove("all").unwrap_or_default();
+        if let Some(game) = game
+            && let Some(c) = counts.remove(&game.to_string())
+        {
+            total.graphics = total.graphics.saturating_add(c.graphics).min(1_000_000);
+            total.compilation = total
+                .compilation
+                .saturating_add(c.compilation)
+                .min(1_000_000);
+            total.display = total.display.saturating_add(c.display).min(1_000_000);
+        }
+        atomic_json(&path, &counts)?;
+        Ok(total)
+    }
     /// Does not create directories or contact a server.
     ///
     /// # Errors

@@ -812,7 +812,8 @@ impl SettingsModel {
             .find(|candidate| candidate.id == resolved.stack)
             .context("resolved graphics stack disappeared from catalogue")?;
 
-        self.catalogue
+        let mut options: Vec<GraphicsOptionSetting> = self
+            .catalogue
             .options
             .iter()
             .map(|(id, option)| {
@@ -833,7 +834,12 @@ impl SettingsModel {
                     restart_required: option_restart_required(option),
                 })
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        let path = self.store.app_preferences_path();
+        let root = path.parent().context("missing preferences root")?;
+        let pref = crate::prepared_shaders::preferences(root)?;
+        options.push(GraphicsOptionSetting{id:"download-prepared-shaders".into(),label:"Download Prepared Shaders".into(),description:"Gets shaders other players already prepared, so games stutter less the first time you play.".into(),values:vec!["On".into(),"Off".into()],selected_index:usize::from(!pref.download),supported:true,restart_required:false});
+        Ok(options)
     }
 
     #[must_use]
@@ -1527,6 +1533,14 @@ impl SettingsModel {
     /// Returns an error when the selected stack does not support the option,
     /// the option is absent from the catalogue, or the picker index is invalid.
     pub fn select_graphics_option(&mut self, option_id: &str, index: usize) -> Result<()> {
+        if option_id == "download-prepared-shaders" {
+            anyhow::ensure!(index <= 1, "invalid prepared shader choice");
+            let path = self.store.app_preferences_path();
+            let root = path.parent().context("missing preferences root")?;
+            let mut pref = crate::prepared_shaders::preferences(root)?;
+            pref.download = index == 0;
+            return crate::prepared_shaders::save(root, &pref);
+        }
         let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
         let stack = self
             .catalogue
@@ -3885,6 +3899,7 @@ mod tests {
                 "drawable-count",
                 "graphics-debug",
                 "reported-gpu",
+                "download-prepared-shaders",
             ]
         );
         assert!(options.iter().all(|option| option.supported));
