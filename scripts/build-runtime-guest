@@ -915,6 +915,7 @@ write_runtime_manifest() {
         /usr/local/bin/limen-app-discovery \
         /usr/local/bin/limen-add-app \
         /usr/local/bin/limen-shader-cache \
+        /usr/local/bin/limen-prepared-shaders \
         /usr/local/bin/limen-steam-prefix \
         /opt/limen/steam-compat/proton \
         /opt/limen/steam-compat/toolmanifest.vdf \
@@ -1115,6 +1116,7 @@ install -m 0755 "$project_dir/guest/runtime/limen-title-routes" "$stage/usr/loca
 install -m 0755 "$project_dir/guest/runtime/limen-app-discovery" "$stage/usr/local/bin/limen-app-discovery"
 install -m 0755 "$project_dir/guest/runtime/limen-add-app" "$stage/usr/local/bin/limen-add-app"
 install -m 0755 "$project_dir/guest/runtime/limen-shader-cache" "$stage/usr/local/bin/limen-shader-cache"
+install -m 0755 "$project_dir/guest/runtime/limen-prepared-shaders" "$stage/usr/local/bin/limen-prepared-shaders"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-prefix" "$stage/usr/local/bin/limen-steam-prefix"
 install -d "$stage/opt/limen/steam-compat"
 python3 "$project_dir/tools/build_dependency_payload.py" "$stage/opt/limen/dependencies"
@@ -1577,6 +1579,7 @@ fi
         "$project_dir/guest/runtime/limen-app-discovery" \
         "$project_dir/guest/runtime/limen-add-app" \
         "$project_dir/guest/runtime/limen-shader-cache" \
+        "$project_dir/guest/runtime/limen-prepared-shaders" \
         "$project_dir/guest/runtime/limen-fossilize-replay" \
         "$project_dir/guest/runtime/limen-steam-observer" \
         "$project_dir/guest/runtime/limen-steam-prefix" \

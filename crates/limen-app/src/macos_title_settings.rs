@@ -16,7 +16,11 @@ const MAX_HEIGHT: f64 = 620.0;
 const FOOTER: f64 = 60.0;
 
 /// Options shown in Performance; every other per-app option is Advanced.
-const PERFORMANCE: [&str; 2] = ["faster-shader-preparation", "cold-scene-effects"];
+const PERFORMANCE: [&str; 3] = [
+    "faster-shader-preparation",
+    "cold-scene-effects",
+    "share-shaders",
+];
 
 pub(super) struct TitleSettingsViews {
     pub(super) window: Retained<NSWindow>,
@@ -82,7 +86,13 @@ fn mark(mtm: MainThreadMarker) -> Retained<NSTextField> {
 
 /// Label on the left, optional one-line explanation under it.
 fn row(mtm: MainThreadMarker, label: &str, detail: &str, marker: &NSTextField) -> Retained<NSView> {
-    let height = if detail.is_empty() { 34.0 } else { 52.0 };
+    let height = if detail.is_empty() {
+        34.0
+    } else if detail.len() > 90 {
+        90.0
+    } else {
+        52.0
+    };
     let view = NSView::initWithFrame(
         NSView::alloc(mtm),
         NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, height)),
@@ -103,7 +113,7 @@ fn row(mtm: MainThreadMarker, label: &str, detail: &str, marker: &NSTextField) -
         note.setTextColor(Some(&NSColor::secondaryLabelColor()));
         note.setFrame(NSRect::new(
             NSPoint::new(24.0, 2.0),
-            NSSize::new(CONTROL_X - 36.0, 28.0),
+            NSSize::new(CONTROL_X - 36.0, height - 24.0),
         ));
         view.addSubview(&note);
     }

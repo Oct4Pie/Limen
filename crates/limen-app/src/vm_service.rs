@@ -1422,6 +1422,13 @@ pub fn served_shared_folders(
         path: dependencies,
         read_only: false,
     });
+    let prepared = disk.with_file_name("prepared-shaders");
+    crate::private_storage::private_dir(&prepared)?;
+    folders.push(limen_core::SharedFolder {
+        name: limen_core::PREPARED_SHADERS_SHARE.to_owned(),
+        path: prepared,
+        read_only: true,
+    });
     let logs = game_logs_dir(disk);
     crate::game_crashes::prune_diagnostics(&logs);
     let control = guest_control_dir(disk);

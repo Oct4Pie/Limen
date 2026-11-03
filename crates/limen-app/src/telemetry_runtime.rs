@@ -7,7 +7,7 @@ use crate::{
     telemetry_present::{PresentSnapshot, PresentStreams},
     telemetry_store::{TelemetryStore, valid_id},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use limen_core::beneath;
 use serde::Deserialize;
 use std::{
@@ -152,6 +152,8 @@ pub struct SessionTelemetry {
     upload_wakeup: Option<crate::telemetry_upload::UploadWakeup>,
     compile_observations: BTreeMap<(u32, u32, String), limen_core::CompileCounts>,
     compile_accounted: BTreeMap<(u32, u32, String), limen_core::CompileCounts>,
+    displayed_count: u64,
+    guest_oom_count: u64,
     host_stopping: bool,
 }
 
@@ -333,6 +335,8 @@ impl SessionTelemetry {
             versions: BTreeMap::from([
                 ("limen".into(), env!("CARGO_PKG_VERSION").into()),
                 ("runtime".into(), runtime_version.into()),
+                ("first-displayed-frame-observer".into(), "1".into()),
+                ("force-stopped".into(), "false".into()),
             ]),
             requested: route,
             last_poll: None,
@@ -342,6 +346,8 @@ impl SessionTelemetry {
             upload_wakeup: None,
             compile_observations: BTreeMap::new(),
             compile_accounted: BTreeMap::new(),
+            displayed_count: 0,
+            guest_oom_count: 0,
         };
         // Do not replay records belonging to previous guest boots. Existing
         // unfinished local summaries are separately closed as interrupted.
@@ -445,7 +451,56 @@ impl SessionTelemetry {
     ///
     /// Returns an error when the session directory cannot be listed or a
     /// session checkpoint cannot be saved.
+    fn observe_host_conditions(&mut self) -> Result<()> {
+        let pressure = crate::community_insights::memory_pressure();
+        let thermal = crate::community_insights::thermal_pressure();
+        for active in self.active.values_mut() {
+            if let Some(pressure) = pressure {
+                let was = active
+                    .record
+                    .versions
+                    .insert("memory-pressure-active".into(), pressure.to_string())
+                    .is_some_and(|s| s == "true");
+                let count = active
+                    .record
+                    .versions
+                    .get("memory-pressure-events")
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0)
+                    .saturating_add(u32::from(pressure && !was));
+                active
+                    .record
+                    .versions
+                    .insert("memory-pressure-events".into(), count.to_string());
+            }
+            if let Some(thermal) = thermal {
+                let mut conditions: crate::community_insights::Conditions = active
+                    .record
+                    .versions
+                    .get("conditions")
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_default();
+                conditions.thermal_pressure =
+                    Some(thermal || conditions.thermal_pressure.unwrap_or(false));
+                active
+                    .record
+                    .versions
+                    .insert("conditions".into(), serde_json::to_string(&conditions)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    /// Returns a handoff, checkpoint or local measurement persistence error.
+    #[allow(clippy::too_many_lines)] // Read handoffs, join counters, then finalize in that order.
     pub fn poll(&mut self) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct SteamStatus {
+            schema_version: u32,
+            signed_in: bool,
+        }
         let now = Instant::now();
         if self
             .last_poll
@@ -454,6 +509,35 @@ impl SessionTelemetry {
             return Ok(());
         }
         self.last_poll = Some(now);
+        let steam_status = (|| -> Result<SteamStatus> {
+            let directory =
+                beneath::open_root(self.game_logs.parent().context("missing machine root")?)?;
+            let directory = beneath::open_dirs(
+                &directory,
+                Path::new("dependency-downloads/prepared-shaders"),
+            )?;
+            Ok(serde_json::from_slice(&beneath::read_file(
+                &directory,
+                OsStr::new("steam-status.json"),
+                1024,
+            )?)?)
+        })();
+        if let Ok(status) = steam_status
+            && status.schema_version == 1
+        {
+            let _ = self.store.setup_step(
+                crate::community_events::SetupStep::SteamSignedIn,
+                if status.signed_in {
+                    None
+                } else {
+                    Some(crate::community_events::SetupFailure::Steam)
+                },
+                Some(status.signed_in),
+                unix_seconds(),
+            );
+        }
+        self.observe_guest_health();
+        self.observe_host_conditions()?;
         let mut endings = Vec::new();
         let mut snapshots = Vec::new();
         let (source, files) = match self.source_files()? {
@@ -524,9 +608,11 @@ impl SessionTelemetry {
                 elapsed,
                 foreground,
             );
-            active.record.performance.time_to_first_frame_ms = active
-                .present_streams
-                .first_present_ms(active.guest_started_ns);
+            if !active.record.versions.contains_key("first-displayed-frame") {
+                active.record.performance.time_to_first_frame_ms = active
+                    .present_streams
+                    .first_present_ms(active.guest_started_ns);
+            }
             active.record.wsi = active.present_streams.wsi();
             let new_hang = active.watchdog.poll(elapsed);
             if new_hang {
@@ -577,6 +663,24 @@ impl SessionTelemetry {
             return Ok(());
         }
         self.admit(name)?;
+        if !self.active.contains_key(name)
+            && event.steam_app_id.is_some_and(|id| id > 0 && id != 480)
+        {
+            let _ = self.store.setup_step(
+                crate::community_events::SetupStep::FirstGameLaunched,
+                None,
+                None,
+                unix_seconds(),
+            );
+            if let Some(wakeup) = &self.upload_wakeup {
+                wakeup.notify();
+            }
+        }
+        let setting_changes = if self.active.contains_key(name) {
+            None
+        } else {
+            self.store.take_settings_changes(event.steam_app_id).ok()
+        };
         let requested_profiles =
             if !self.active.contains_key(name) && event.requested_route == "composed" {
                 captured_title_profiles(&self.game_logs, &event)
@@ -613,7 +717,26 @@ impl SessionTelemetry {
                         process_role: event.process_role.clone(),
                     },
                     route,
-                    versions: self.versions.clone(),
+                    versions: {
+                        let mut versions = self.versions.clone();
+                        if let Some(changes) = setting_changes
+                            && let Ok(value) = serde_json::to_string(&changes)
+                        {
+                            versions.insert("setting-changes".into(), value);
+                        }
+                        let mut conditions = crate::community_insights::conditions();
+                        if let Some(display) = versions.get("display-conditions").and_then(|s| {
+                            serde_json::from_str::<crate::community_insights::Conditions>(s).ok()
+                        }) {
+                            conditions.resolution = display.resolution;
+                            conditions.refresh = display.refresh;
+                            conditions.window = display.window;
+                        }
+                        if let Ok(value) = serde_json::to_string(&conditions) {
+                            versions.insert("conditions".into(), value);
+                        }
+                        versions
+                    },
                     outcomes: Vec::new(),
                     windows_exception: None,
                     performance: Performance::default(),
@@ -653,7 +776,7 @@ impl SessionTelemetry {
                 .performance
                 .frames_shown
                 .is_some_and(|n| n > 0)
-                || active.record.performance.time_to_first_frame_ms.is_some();
+                || active.record.versions.contains_key("first-displayed-frame");
             let outcome = if self.host_stopping {
                 Outcome::Interrupted
             } else if event.launch_failure {
@@ -669,6 +792,14 @@ impl SessionTelemetry {
             } else {
                 Outcome::Interrupted
             };
+            if !has_frame && matches!(outcome, Outcome::LaunchFailure | Outcome::GameCrash) {
+                let _ = self.store.setup_step(
+                    crate::community_events::SetupStep::FirstFrameShown,
+                    Some(crate::community_events::SetupFailure::Launch),
+                    None,
+                    unix_seconds(),
+                );
+            }
             active.record.outcome(
                 outcome,
                 event.duration_ms,
@@ -952,8 +1083,192 @@ impl SessionTelemetry {
     }
 
     /// Record an explicit host shutdown before final guest exit handoffs.
+    fn observe_guest_health(&mut self) {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Health {
+            schema_version: u32,
+            out_of_memory_events: u64,
+        }
+        let read = (|| -> Result<Health> {
+            let directory =
+                beneath::open_root(self.game_logs.parent().context("missing machine root")?)?;
+            let directory = beneath::open_dirs(
+                &directory,
+                Path::new("dependency-downloads/prepared-shaders"),
+            )?;
+            Ok(serde_json::from_slice(&beneath::read_file(
+                &directory,
+                OsStr::new("health.json"),
+                1024,
+            )?)?)
+        })();
+        let Ok(health) = read else { return };
+        if health.schema_version != 1 || health.out_of_memory_events > 1_000_000 {
+            return;
+        }
+        let delta = health
+            .out_of_memory_events
+            .saturating_sub(self.guest_oom_count);
+        self.guest_oom_count = health.out_of_memory_events;
+        for active in self.active.values_mut() {
+            let previous = active
+                .record
+                .versions
+                .get("out-of-memory-events")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            active.record.versions.insert(
+                "out-of-memory-events".into(),
+                previous.saturating_add(delta).min(1_000_000).to_string(),
+            );
+        }
+    }
+
     pub fn mark_host_stopping(&mut self) {
         self.host_stopping = true;
+    }
+
+    pub fn mark_force_stopping(&mut self) {
+        self.mark_host_stopping();
+        for active in self.active.values_mut() {
+            active
+                .record
+                .versions
+                .insert("force-stopped".into(), "true".into());
+        }
+    }
+
+    pub fn desktop_ready(&mut self) {
+        self.versions.insert(
+            "vm-start-ms".into(),
+            self.started.elapsed().as_millis().to_string(),
+        );
+        let _ = self.store.setup_step(
+            crate::community_events::SetupStep::LinuxStarted,
+            None,
+            None,
+            unix_seconds(),
+        );
+        if let Some(wakeup) = &self.upload_wakeup {
+            wakeup.notify();
+        }
+    }
+
+    /// A presented Mac drawable, an active matching Steam window and a
+    /// launch-scoped game Present are all required. This attributes first
+    /// display; it doesn't claim that the game drew correct pixels.
+    pub fn observe_displayed(
+        &mut self,
+        count: u64,
+        windows: Option<&limen_protocol::WindowReport>,
+    ) {
+        let changed = count > self.displayed_count;
+        self.displayed_count = count;
+        if !changed {
+            return;
+        }
+        for active in self.active.values_mut() {
+            if active.record.performance.time_to_first_frame_ms.is_none()
+                || active.record.versions.contains_key("first-displayed-frame")
+            {
+                continue;
+            }
+            let matching = active.record.identity.steam_app_id.is_some_and(|id| {
+                windows.is_some_and(|r| {
+                    r.windows
+                        .iter()
+                        .any(|w| w.active && w.app_id == format!("steam_app_{id}"))
+                })
+            });
+            if !matching {
+                continue;
+            }
+            active
+                .record
+                .versions
+                .insert("first-displayed-frame".into(), "true".into());
+            active.record.performance.time_to_first_frame_ms =
+                Some(u64::try_from(active.started.elapsed().as_millis()).unwrap_or(u64::MAX));
+            active
+                .record
+                .unavailable
+                .retain(|s| s != "displayed-frame producer");
+            let _ = self.store.setup_step(
+                crate::community_events::SetupStep::FirstFrameShown,
+                None,
+                None,
+                unix_seconds(),
+            );
+            if let Some(wakeup) = &self.upload_wakeup {
+                wakeup.notify();
+            }
+        }
+    }
+
+    pub fn observe_display_conditions(
+        &mut self,
+        report: Option<&limen_core::GuestDisplayReport>,
+        windows: Option<&limen_protocol::WindowReport>,
+    ) {
+        use crate::community_insights::{Conditions, RefreshClass, ResolutionClass, WindowClass};
+        let conditions = Conditions {
+            resolution: report.map(|r| {
+                if u64::from(r.width) * u64::from(r.height) <= 1920 * 1080 {
+                    ResolutionClass::UpTo1080p
+                } else if u64::from(r.width) * u64::from(r.height) <= 2560 * 1440 {
+                    ResolutionClass::P1440
+                } else {
+                    ResolutionClass::K4OrMore
+                }
+            }),
+            refresh: report.map(|r| {
+                if r.refresh_millihz <= 60_500 {
+                    RefreshClass::UpTo60
+                } else if r.refresh_millihz <= 120_500 {
+                    RefreshClass::UpTo120
+                } else {
+                    RefreshClass::Over120
+                }
+            }),
+            window: None,
+            ..Conditions::default()
+        };
+        if let Ok(value) = serde_json::to_string(&conditions) {
+            self.versions.insert("display-conditions".into(), value);
+        }
+        for active in self.active.values_mut() {
+            let fullscreen = active
+                .record
+                .identity
+                .steam_app_id
+                .and_then(|id| {
+                    windows.and_then(|r| {
+                        r.windows
+                            .iter()
+                            .find(|w| w.app_id == format!("steam_app_{id}"))
+                    })
+                })
+                .and_then(|w| w.fullscreen);
+            let mut observed: Conditions = active
+                .record
+                .versions
+                .get("conditions")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            observed.resolution = conditions.resolution;
+            observed.refresh = conditions.refresh;
+            observed.window = fullscreen.map(|f| {
+                if f {
+                    WindowClass::Fullscreen
+                } else {
+                    WindowClass::Windowed
+                }
+            });
+            if let Ok(value) = serde_json::to_string(&observed) {
+                active.record.versions.insert("conditions".into(), value);
+            }
+        }
     }
 
     /// # Errors
@@ -969,7 +1284,7 @@ impl SessionTelemetry {
             active.record.duration_ms =
                 u64::try_from(active.started.elapsed().as_millis()).unwrap_or(u64::MAX);
             active.record.outcome(
-                if clean {
+                if clean || self.host_stopping {
                     Outcome::Interrupted
                 } else {
                     Outcome::VmFailure
@@ -1600,7 +1915,9 @@ mod tests {
         );
         let record = store.sessions().unwrap().remove(0);
         assert!(record.finalized);
-        assert_eq!(record.primary_outcome(), Some(Outcome::CleanExit));
+        // Successful Present calls without a displayed Mac drawable cannot
+        // rescue an otherwise no-frame, sub-30-second launch.
+        assert_eq!(record.primary_outcome(), Some(Outcome::LaunchFailure));
         assert_eq!(record.duration_ms, 1234);
         assert_eq!(record.route.compiler.as_ref().unwrap().msc, 5);
         assert_eq!(record.performance.present_calls, Some(1000));
@@ -1817,6 +2134,53 @@ mod tests {
                 Some(expected)
             );
         }
+    }
+
+    #[test]
+    fn displayed_frame_requires_a_new_drawable_and_matching_active_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let mut runtime = SessionTelemetry::new(
+            store.clone(),
+            &dir.path().join("logs"),
+            "fixture",
+            RouteSummary::default(),
+        )
+        .unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        runtime.observe_displayed(10, None);
+        runtime
+            .observe_guest(id, event(id, None, None), Instant::now())
+            .unwrap();
+        runtime
+            .active
+            .get_mut(id)
+            .unwrap()
+            .record
+            .performance
+            .time_to_first_frame_ms = Some(1);
+        let windows:limen_protocol::WindowReport=serde_json::from_value(serde_json::json!({"message":"","windows":[{"id":"fixture:1","title":"Game","app_id":"steam_app_230410","active":true,"can_terminate":false}]})).unwrap();
+        runtime.observe_displayed(10, Some(&windows));
+        assert_eq!(runtime.active[id].record.performance.frames_shown, None);
+        runtime.observe_displayed(11, None);
+        assert_eq!(runtime.active[id].record.performance.frames_shown, None);
+        runtime.observe_displayed(12, Some(&windows));
+        assert_eq!(
+            runtime.active[id]
+                .record
+                .versions
+                .get("first-displayed-frame")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(runtime.active[id].record.performance.frames_shown, None); // No invented total frame count.
+        runtime
+            .observe_guest(id, event(id, Some(0), None), Instant::now())
+            .unwrap();
+        assert_eq!(
+            store.sessions().unwrap()[0].primary_outcome(),
+            Some(Outcome::CleanExit)
+        );
     }
 
     #[test]

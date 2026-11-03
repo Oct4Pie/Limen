@@ -457,7 +457,15 @@ impl SessionRecord {
                 .windows_exception
                 .clone()
                 .filter(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit())),
-            performance: self.performance.clone(),
+            performance: {
+                let mut performance = self.performance.clone();
+                if self.versions.contains_key("first-displayed-frame-observer")
+                    && !self.versions.contains_key("first-displayed-frame")
+                {
+                    performance.time_to_first_frame_ms = None;
+                }
+                performance
+            },
             mac_class: crate::community_insights::mac_class(),
             health: Some(crate::community_insights::SessionHealth {
                 vm_start_ms: self
@@ -466,11 +474,20 @@ impl SessionRecord {
                     .and_then(|v| v.parse().ok()),
                 vm_failed: Some(self.outcomes.iter().any(|o| o.class == Outcome::VmFailure)),
                 force_stopped: self.versions.get("force-stopped").map(|v| v == "true"),
-                out_of_memory_events: Some(u32::from(
-                    self.outcomes
-                        .iter()
-                        .any(|o| o.class == Outcome::OutOfMemory),
-                )),
+                memory_pressure_events: self
+                    .versions
+                    .get("memory-pressure-events")
+                    .and_then(|v| v.parse().ok()),
+                out_of_memory_events: self
+                    .versions
+                    .get("out-of-memory-events")
+                    .and_then(|s| s.parse().ok())
+                    .or_else(|| {
+                        self.outcomes
+                            .iter()
+                            .any(|o| o.class == Outcome::OutOfMemory)
+                            .then_some(1)
+                    }),
                 shader_wait_us: self
                     .route
                     .compiler
@@ -478,11 +495,17 @@ impl SessionRecord {
                     .map(|c| c.first_use_waits.values().map(|v| v.total_ns / 1000).sum()),
                 ..Default::default()
             }),
-            conditions: Some(crate::community_insights::conditions()),
+            conditions: self
+                .versions
+                .get("conditions")
+                .and_then(|v| serde_json::from_str(v).ok()),
             route_mismatch: approved_route(self.route.actual.get("stack"))
                 .zip(approved_route(self.route.requested.get("stack")))
                 .map(|(a, b)| a != b),
-            setting_changes: None,
+            setting_changes: self
+                .versions
+                .get("setting-changes")
+                .and_then(|v| serde_json::from_str(v).ok()),
         })
     }
 }

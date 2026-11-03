@@ -313,7 +313,8 @@ impl PresentStreams {
         // A call may contain multiple swapchains. Calls/successes are not image
         // counts, and none of these counters establish a displayed frame.
         performance.frames_presented = None;
-        performance.frames_shown = None;
+        // Host presentation separately records whether this launch reached
+        // a displayed drawable. Present-call snapshots cannot overwrite it.
         unavailable.retain(|v| v != "game-present producer" && v != "ambiguous present streams");
         let foreground = foreground.is_some_and(|app| same_app(app, &snapshot.app_name));
         let alive =

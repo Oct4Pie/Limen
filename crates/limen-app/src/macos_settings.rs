@@ -343,7 +343,7 @@ define_class!(
                 NSApplicationTerminateReply::TerminateCancel
             } else if self.vm_is_inactive() {
                 self.end_home_presentation();
-                if self.ivars().controller.borrow_mut().poll_telemetry_shutdown() {
+                if self.ivars().controller.borrow_mut().poll_telemetry_shutdown() && limen_app::prepared_shaders::shutdown_complete(&self.ivars().application_support) {
                     NSApplicationTerminateReply::TerminateNow
                 } else {
                     self.ivars().termination_pending.set(true);
@@ -1390,6 +1390,9 @@ define_class!(
         #[unsafe(method(pollRecoveryTimer:))]
         fn poll_recovery_timer(&self, _sender: &AnyObject) {
             self.poll_rating_panel();
+            if limen_app::prepared_shaders::take_changed() {
+                self.refresh_library_contents();
+            }
             self.poll_linux_games();
             self.poll_game_crashes();
             self.poll_app_update();
@@ -1439,6 +1442,7 @@ define_class!(
                 && self.ivars().linux_games_worker.borrow().is_none()
                 && self.vm_is_inactive()
                 && self.ivars().controller.borrow_mut().poll_telemetry_shutdown()
+                && limen_app::prepared_shaders::shutdown_complete(&self.ivars().application_support)
             {
                 self.ivars().termination_pending.set(false);
                 self.end_home_presentation();
@@ -1495,6 +1499,7 @@ define_class!(
             if let Some(home) = self.ivars().home_views.get() {
                 home.presentation.update_display_ownership(self.ivars().controller.borrow().guest_windows());
                 home.presentation.update_guest_display(self.ivars().controller.borrow().display_report());
+                self.ivars().controller.borrow_mut().observe_displayed(home.presentation.displayed_count());
                 if let Err(error) = objc2::rc::autoreleasepool(|_| home.presentation.poll()) {
                     self.ivars().controller.borrow().record_session_diagnostic(&format!("Guest display failed: {error:#}"));
                     home.display_failed.set(true);
@@ -2298,6 +2303,22 @@ impl AppDelegate {
         }
         limen_app::title_recommendations::start(self.ivars().application_support.clone());
         limen_app::community_compat::start(self.ivars().application_support.clone());
+        if let Err(error) = self
+            .ivars()
+            .controller
+            .borrow_mut()
+            .resume_summary_uploads(&self.ivars().application_support)
+        {
+            eprintln!("Summary upload resume: {error:#}");
+        }
+        if let Ok(requirement) =
+            RuntimeRequirement::load_bundle(&self.ivars().resources.runtime_requirement())
+        {
+            limen_app::prepared_shaders::start(
+                self.ivars().application_support.clone(),
+                requirement.package_sha256,
+            );
+        }
         let mtm = self.mtm();
         let views = self.create_home_window(mtm);
         app.setMainMenu(Some(&self.create_main_menu(mtm)));
@@ -2406,6 +2427,10 @@ impl AppDelegate {
             None,
             now,
         )?;
+        self.ivars()
+            .controller
+            .borrow_mut()
+            .resume_summary_uploads(self.ivars().disks.data_root())?;
         if let Some(views) = self.ivars().settings_views.get() {
             views
                 .preferences
@@ -2448,6 +2473,7 @@ impl AppDelegate {
         self.record_telemetry_choice(choice)
     }
 
+    #[allow(clippy::too_many_lines)] // Setup, runtime migration and first-run progress share one worker.
     fn request_default_vm_start(&self) -> Result<String> {
         self.ivars().home_state.borrow_mut().user_acted();
         self.ensure_recovery_inactive()?;
@@ -2486,6 +2512,7 @@ impl AppDelegate {
             let (sender, receiver) = sync_channel(1);
             let control = SetupControl::with_log(&disks.session_logs_root())?;
             let worker_control = control.clone();
+            let telemetry_root = self.ivars().application_support.clone();
             thread::spawn(move || {
                 let result = (|| {
                     match runtime_store.maintain_storage_with_warnings(&disks) {
@@ -2498,7 +2525,38 @@ impl AppDelegate {
                             "Storage cleanup skipped before preparation: {error:#}"
                         )),
                     }
-                    let runtime = runtime_store.ensure_installed_with_control(&worker_control)?;
+                    let runtime = runtime_store
+                        .ensure_installed_with_control(&worker_control)
+                        .inspect_err(|_| {
+                            if let Ok(store) =
+                                limen_app::telemetry_store::TelemetryStore::open(&telemetry_root)
+                            {
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_secs();
+                                let _ = store.setup_step(
+                                    limen_app::community_events::SetupStep::RuntimeDownloaded,
+                                    Some(limen_app::community_events::SetupFailure::Download),
+                                    None,
+                                    now,
+                                );
+                            }
+                        })?;
+                    if let Ok(store) =
+                        limen_app::telemetry_store::TelemetryStore::open(&telemetry_root)
+                    {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        let _ = store.setup_step(
+                            limen_app::community_events::SetupStep::RuntimeDownloaded,
+                            None,
+                            None,
+                            now,
+                        );
+                    }
                     limen_app::runtime_migration::resume_pending_update(
                         &disks,
                         &migration_tools,
@@ -2791,6 +2849,20 @@ impl AppDelegate {
     }
 
     fn vm_start_error_message(&self, error: &anyhow::Error) -> String {
+        if let Ok(store) =
+            limen_app::telemetry_store::TelemetryStore::open(&self.ivars().application_support)
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let _ = store.setup_step(
+                limen_app::community_events::SetupStep::LinuxStarted,
+                Some(limen_app::community_events::SetupFailure::Vm),
+                None,
+                now,
+            );
+        }
         let message = if error.downcast_ref::<DiskRecoveryRequired>().is_some() {
             "Limen’s disk needs a check before it can start. Choose Check Disk.".to_owned()
         } else {
@@ -5514,6 +5586,16 @@ impl AppDelegate {
             .and_then(|model| {
                 let previous = model.preferences().clone();
                 model.change_and_save(change)?;
+                if let Ok(store) = limen_app::telemetry_store::TelemetryStore::open(
+                    &self.ivars().application_support,
+                ) {
+                    if previous.graphics != model.preferences().graphics {
+                        let _ = store.note_settings_change(None, "graphics");
+                    }
+                    if previous.display != model.preferences().display {
+                        let _ = store.note_settings_change(None, "display");
+                    }
+                }
                 Ok(model.desktop_switch_summary(&previous))
             });
         match result {
@@ -6506,7 +6588,11 @@ fn check_settings_tree(view: &NSView, controls: &mut usize) -> Result<()> {
                 && frame.origin.y >= bounds.origin.y - 1.0
                 && frame.origin.x + frame.size.width <= bounds.origin.x + bounds.size.width + 1.0
                 && frame.origin.y + frame.size.height <= bounds.origin.y + bounds.size.height + 1.0,
-            "Settings child escapes its parent: {frame:?} in {bounds:?}"
+            "Settings child {:?} escapes parent {:?} ({}): {frame:?} in {bounds:?}",
+            child.class(),
+            view.class(),
+            view.downcast_ref::<NSButton>()
+                .map_or_else(String::new, |b| b.title().to_string())
         );
         if let Some(picker) = child.downcast_ref::<NSPopUpButton>() {
             *controls += 1;
@@ -6540,7 +6626,12 @@ fn check_settings_tree(view: &NSView, controls: &mut usize) -> Result<()> {
                 button.title()
             );
         }
-        check_settings_tree(&child, controls)?;
+        // Native button internals include an AppKit SwiftUI hosting view
+        // whose pre-layout title frame survives a disclosure bezel change.
+        // Check the control's owned frame/actions, not private native views.
+        if child.downcast_ref::<NSButton>().is_none() {
+            check_settings_tree(&child, controls)?;
+        }
     }
     Ok(())
 }

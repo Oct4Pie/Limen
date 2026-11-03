@@ -200,6 +200,53 @@ pub fn conditions() -> Conditions {
     result
 }
 
+/// Read the coarse kernel pressure level directly, without spawning a sampler.
+/// Unsupported kernels remain unknown; exact memory counters never leave here.
+pub(crate) fn memory_pressure() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        unsafe extern "C" {
+            fn sysctlbyname(
+                name: *const c_char,
+                old: *mut c_void,
+                len: *mut usize,
+                new: *mut c_void,
+                newlen: usize,
+            ) -> c_int;
+        }
+        let mut value = 0u32;
+        let mut size = std::mem::size_of::<u32>();
+        // SAFETY: a fixed kernel key, correctly sized writable scalar, no writes.
+        let result = unsafe {
+            sysctlbyname(
+                c"kern.memorystatus_vm_pressure_level".as_ptr(),
+                std::ptr::from_mut(&mut value).cast(),
+                &raw mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if result == 0 && size == 4 {
+            return Some(value > 1);
+        }
+    }
+    None
+}
+
+#[allow(clippy::unnecessary_wraps)] // Non-macOS hosts must report unknown, never a false measurement.
+pub(crate) fn thermal_pressure() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(
+            objc2_foundation::NSProcessInfo::processInfo().thermalState()
+                != objc2_foundation::NSProcessInfoThermalState::Nominal,
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

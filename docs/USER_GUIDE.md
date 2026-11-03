@@ -200,7 +200,8 @@ running, the window says so.
   **Default (DXVK · KosmicKrisp)**. Choose **All Graphics Types** to see the
   rest. A coloured dot marks anything you changed for this game.
 - **Performance** has **Faster shader preparation** (on by default) and
-  [Cold-scene effects](#cold-scene-effects).
+  [Cold-scene effects](#cold-scene-effects). Steam games also have
+  **Share Shaders**, off by default; see [Prepared shaders](#prepared-shaders).
 - **Advanced** has rarely needed choices: reporting a different graphics card,
   Direct3D 12 compatibility claims, **Extra shader preparation** (leave it
   off; it can add pauses) and finer control of cold-scene effects. It opens by
@@ -236,6 +237,28 @@ also needs Direct3D 12.
 
 **History…** shows the graphics each program in a past session actually used.
 The Settings sheet shows what the next launch will use.
+
+### Prepared shaders
+
+**Download Prepared Shaders** is on by default in Limen Settings. It gets
+shaders other players already prepared, so games stutter less the first time
+you play. Downloads and preparation run in the background; **Play** stays
+available. A game started before preparation finishes runs normally.
+
+When a matching package exists, the game's Library detail shows **Preparing
+shaders…** with a percentage, **Shaders ready**, or **Shaders partly ready**.
+No label appears when there isn't a matching package. Ready means the package
+finished preparing, not that it covers every scene. New areas can still need
+shaders. Packages match the game's build and graphics settings; changing them
+can require more preparation. Only signed packages prepared and checked by
+Limen's curator are used. Final preparation happens on your Mac.
+
+In the game's **App Settings**, **Share Shaders** sends the shaders this game
+prepares on your Mac so other players can get them. Nothing personal is
+included. It's a separate per-game choice, off by default. Shared recordings
+are checked before upload and kept privately for the curator to rebuild and
+verify; they are never served directly to other players. Unused uploads are
+deleted after 30 days. Turn it off to stop pending shader uploads for that game.
 
 ### Cold-scene effects
 
@@ -305,6 +328,11 @@ sees your internet address to limit requests but doesn't keep it. Downloads
 happen in the background; if one fails, Limen keeps its last copy and its
 shipped tested list.
 
+They also fetch community compatibility totals and, when **Download Prepared
+Shaders** is on, a signed package index and matching shader packages. These
+background downloads don't depend on sharing summaries. Per-game **Share
+Shaders** controls recording uploads separately.
+
 ### History
 
 Choose **View → History…** to see past sessions, even with the desktop
@@ -314,6 +342,18 @@ happened and the graphics each program actually used. Frame rate appears when
 available. Desktop redraws never count as game
 frames. A game can be recorded as crashed even if it closed before showing a
 window.
+
+History shows a small local trend of frame rate and outcomes with the Limen
+version and settings used. Choose **Rate…** on a session for **Perfect**,
+**Playable**, **Issues** or **Broken**. Ratings stay on your Mac when sharing
+is off; with sharing on, eligible ratings join that session's anonymous summary.
+You can change a shared rating for seven days.
+
+After a game runs for at least two minutes, a small **How did <game> run?**
+panel can appear at the bottom of Limen. It appears at most once per game per
+day, only with summary sharing on, and never over a running game. Choose one
+of the same four ratings, close it, or ignore it; it closes after a minute or
+when you click elsewhere in Limen.
 
 When a session didn't end normally, for example after a crash, a stall or a
 failed start, open it and choose **Try Again…**. **Play with Diagnostics**

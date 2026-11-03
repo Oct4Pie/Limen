@@ -16,6 +16,7 @@ cargo_target_dir=$CARGO_TARGET_DIR
 virgl_dir=${LIMEN_HOST_VIRGL_BUILD_ROOT:-"$project_dir/build/upstream/virglrenderer/build-limen"}
 moltenvk_dir=${LIMEN_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
 kosmickrisp_dir=${LIMEN_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickrisp"}
+export LIMEN_KOSMICKRISP_OUTPUT_DIR="$kosmickrisp_dir"
 case "$virgl_dir" in
     /*) ;;
     *) echo 'LIMEN_HOST_VIRGL_BUILD_ROOT must be an absolute build root (src/ and server/)' >&2; exit 2 ;;

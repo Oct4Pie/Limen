@@ -81,6 +81,24 @@ pub struct VmController {
 }
 
 impl VmController {
+    /// Resume the existing queue after restart, including History ratings while
+    /// Linux is off. No transport starts before the current sharing decision.
+    /// # Errors
+    /// Returns a local consent or worker creation error.
+    pub fn resume_summary_uploads(&mut self, root: &std::path::Path) -> Result<()> {
+        let store = crate::telemetry_store::TelemetryStore::open(root)?;
+        if store.consent()?.choice != crate::telemetry::ConsentChoice::Granted {
+            return Ok(());
+        }
+        if self.telemetry_upload.is_none() {
+            self.telemetry_upload = crate::telemetry_upload::UploadWorker::start(
+                store,
+                crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT,
+            )?;
+        }
+        self.wake_telemetry_upload();
+        Ok(())
+    }
     /// Wake the existing consent-gated queue after an explicit local rating.
     pub fn wake_telemetry_upload(&self) {
         if let Some(worker) = &self.telemetry_upload {
@@ -1469,7 +1487,7 @@ impl VmController {
             bail!("Limen isn’t running.");
         }
         if let Some(telemetry) = &mut self.session_telemetry {
-            telemetry.mark_host_stopping();
+            telemetry.mark_force_stopping();
         }
         if !matches!(
             self.lifecycle.state(),
@@ -1611,6 +1629,8 @@ impl VmController {
 
     fn poll_session_telemetry(&mut self) {
         if let Some(telemetry) = &mut self.session_telemetry {
+            telemetry
+                .observe_display_conditions(self.display_report.as_ref(), self.windows.as_ref());
             if let Err(error) = telemetry.poll() {
                 let message = format!("{error:#}");
                 if telemetry.last_error.as_ref() != Some(&message) {
@@ -1620,6 +1640,11 @@ impl VmController {
             } else {
                 telemetry.last_error = None;
             }
+        }
+    }
+    pub fn observe_displayed(&mut self, count: u64) {
+        if let Some(telemetry) = &mut self.session_telemetry {
+            telemetry.observe_displayed(count, self.windows.as_ref());
         }
     }
 
@@ -1808,6 +1833,9 @@ impl VmController {
                 && matches!(self.lifecycle.state(), VmLifecycleState::Booting)
             {
                 self.lifecycle.apply(VmLifecycleEvent::DesktopReady)?;
+                if let Some(telemetry) = &mut self.session_telemetry {
+                    telemetry.desktop_ready();
+                }
                 visible_change = true;
             }
             if line.line.starts_with("LIMEN_LINUX_SHELL_FAILED:")
@@ -2529,6 +2557,7 @@ mod tests {
         let mut controller = super::VmController::new();
         controller.windows = Some(WindowReport {
             windows: vec![GuestWindow {
+                fullscreen: None,
                 id: "session:1".into(),
                 title: "Game".into(),
                 app_id: "game.exe".into(),

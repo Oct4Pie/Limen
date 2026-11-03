@@ -213,6 +213,8 @@ pub const SETTINGS_SHARE: &str = "LimenSettings";
 
 /// Pinned redistributable downloads shared by all prefixes of this machine.
 pub const DEPENDENCIES_SHARE: &str = "LimenDependencies";
+/// Curated recordings and replay requests are never writable by the guest.
+pub const PREPARED_SHADERS_SHARE: &str = "LimenPreparedShaders";
 
 /// Whether `name` is one of the shares Limen serves itself.
 #[must_use]
@@ -221,6 +223,7 @@ pub fn is_reserved_share_name(name: &str) -> bool {
         || name.eq_ignore_ascii_case(CONTROL_SHARE)
         || name.eq_ignore_ascii_case(SETTINGS_SHARE)
         || name.eq_ignore_ascii_case(DEPENDENCIES_SHARE)
+        || name.eq_ignore_ascii_case(PREPARED_SHADERS_SHARE)
 }
 
 /// The most folders a user shares (Limen's own shares are extra).

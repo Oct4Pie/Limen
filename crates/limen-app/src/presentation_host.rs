@@ -707,6 +707,7 @@ pub(crate) struct HomePresentationHost {
     requested_refresh_hz: Cell<u16>,
     telemetry_started: Cell<Option<std::time::Instant>>,
     rate_warning: RefCell<Option<String>>,
+    displayed: Arc<AtomicU64>,
 }
 
 /// Frames Home actually presented, sampled for the Command-Shift-P overlay.
@@ -773,6 +774,9 @@ impl FrameStats {
 }
 
 impl HomePresentationHost {
+    pub(crate) fn displayed_count(&self) -> u64 {
+        self.displayed.load(Ordering::Acquire)
+    }
     pub(crate) fn new(
         mtm: MainThreadMarker,
         frame: NSRect,
@@ -859,6 +863,7 @@ impl HomePresentationHost {
             requested_refresh_hz: Cell::new(display.refresh_hz),
             telemetry_started: Cell::new(None),
             rate_warning: RefCell::new(None),
+            displayed: Arc::default(),
             resize_policy: Cell::new(display.resize_policy),
             display_mode_owned: Cell::new(None),
             resize_debouncer: RefCell::new(ResizeDebouncer::default()),
@@ -1652,14 +1657,20 @@ impl HomePresentationHost {
             unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
             let metal_drawable: &ProtocolObject<dyn MTLDrawable> =
                 ProtocolObject::from_ref(&*drawable);
-            if trace_enabled("LIMEN_PRESENTED_TIMING_TRACE") {
+            {
+                let displayed = Arc::clone(&self.displayed);
                 let presented = RcBlock::new(
                     move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
                         let drawable = unsafe { drawable.as_ref() };
-                        eprintln!(
-                            "Home drawable presented: slot={slot_id}, generation={generation}, time={:.9}",
-                            drawable.presentedTime()
-                        );
+                        if drawable.presentedTime() > 0.0 {
+                            displayed.fetch_add(1, Ordering::Release);
+                        }
+                        if trace_enabled("LIMEN_PRESENTED_TIMING_TRACE") {
+                            eprintln!(
+                                "Home drawable presented: slot={slot_id}, generation={generation}, time={:.9}",
+                                drawable.presentedTime()
+                            );
+                        }
                     },
                 );
                 unsafe { metal_drawable.addPresentedHandler(RcBlock::as_ptr(&presented)) };

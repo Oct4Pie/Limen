@@ -20,7 +20,7 @@ class ShaderPackages(unittest.TestCase):
         raw=subprocess.check_output([shaders.OPENSSL,'pkey','-in',str(self.key),'-pubout','-outform','DER'])
         self.public=self.root/'public';self.public.write_bytes(base64.b64encode(raw[-32:]))
         self.package=self.root/'test.limenshaders'
-        self.identity=dict(steam_app_id=570,build_id='123',route='dxvk-kosmickrisp',codegen_identity='a'*64,converter_sha256='b'*64,translator_revision='c'*40,venus_revision='d'*40,transport_revision='e'*40,device_profile_sha256='f'*64)
+        self.identity=dict(steam_app_id=570,build_id='123',route='dxvk-kosmickrisp',codegen_identity='a'*64,converter_sha256='b'*64,translator_revision='c'*40,venus_revision='d'*40,transport_revision='e'*40,device_profile_sha256='f'*64,runtime_sha256='1'*64)
     def tearDown(self):
         self.temp.cleanup()
     def package_for(self,path=None,data=b'AIR\x00payload',extra=b'',size=None):

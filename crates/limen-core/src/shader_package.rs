@@ -30,6 +30,8 @@ pub struct PackageKey {
     pub venus_revision: String,
     pub transport_revision: String,
     pub device_profile_sha256: String,
+    /// Binds the entire guest component/patch bundle, in addition to revisions.
+    pub runtime_sha256: String,
 }
 fn hex(value: &str, count: usize) -> bool {
     value.len() == count
@@ -55,7 +57,7 @@ impl PackageKey {
         ensure!(
             matches!(
                 self.route.as_str(),
-                "dxvk-kosmickrisp" | "vkd3d-proton-kosmickrisp"
+                "dxvk-kosmickrisp" | "vkd3d-proton-kosmickrisp" | "venus-kosmickrisp"
             ),
             "unsupported shader route"
         );
@@ -63,7 +65,8 @@ impl PackageKey {
             [
                 &self.codegen_identity,
                 &self.converter_sha256,
-                &self.device_profile_sha256
+                &self.device_profile_sha256,
+                &self.runtime_sha256
             ]
             .iter()
             .all(|s| hex(s, 64)),
@@ -294,5 +297,65 @@ mod tests {
             "air/mesa_shader_cache/aa/{}",
             "a".repeat(62)
         )));
+    }
+
+    #[test]
+    fn package_stream_binds_key_paths_sizes_hashes_and_end() {
+        let key = PackageKey {
+            steam_app_id: 570,
+            build_id: "123".into(),
+            route: "dxvk-kosmickrisp".into(),
+            codegen_identity: "a".repeat(64),
+            converter_sha256: "b".repeat(64),
+            translator_revision: "c".repeat(40),
+            venus_revision: "d".repeat(40),
+            transport_revision: "e".repeat(40),
+            device_profile_sha256: "f".repeat(64),
+            runtime_sha256: "1".repeat(64),
+        };
+        let data = b"AIR bytes";
+        let file = PackageFile {
+            path: format!("air/mesa_shader_cache/aa/{}", "b".repeat(62)),
+            size: data.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(data)),
+        };
+        let mut manifest = PackageManifest {
+            schema_version: 1,
+            document_type: "shader-package".into(),
+            key: key.clone(),
+            pipeline_count: 1,
+            files: vec![file],
+        };
+        let bundle = |manifest: &PackageManifest, tail: &[u8]| {
+            let (signed, public) = signed(&serde_json::to_vec(manifest).unwrap());
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend(u32::try_from(signed.len()).unwrap().to_le_bytes());
+            bytes.extend(signed);
+            bytes.extend(tail);
+            (bytes, public)
+        };
+        let (bytes, public) = bundle(&manifest, data);
+        let (read, offsets) =
+            verify_package(&mut std::io::Cursor::new(&bytes), &key, &public).unwrap();
+        assert_eq!(read.files.len(), 1);
+        assert_eq!(&bytes[usize::try_from(offsets[0]).unwrap()..], data);
+        let mut wrong = key.clone();
+        wrong.build_id = "456".into();
+        assert!(verify_package(&mut std::io::Cursor::new(&bytes), &wrong, &public).is_err());
+        for tail in [
+            b"AIR byte!".as_slice(),
+            b"AIR bytes trailing".as_slice(),
+            b"AIR".as_slice(),
+        ] {
+            let (bytes, public) = bundle(&manifest, tail);
+            assert!(verify_package(&mut std::io::Cursor::new(bytes), &key, &public).is_err());
+        }
+        manifest.files[0].path = "../outside".into();
+        let (bytes, public) = bundle(&manifest, data);
+        assert!(verify_package(&mut std::io::Cursor::new(bytes), &key, &public).is_err());
+        manifest.files[0].path = format!("air/mesa_shader_cache/aa/{}", "b".repeat(62));
+        manifest.files.push(manifest.files[0].clone());
+        let (bytes, public) = bundle(&manifest, &[data.as_slice(), data.as_slice()].concat());
+        assert!(verify_package(&mut std::io::Cursor::new(bytes), &key, &public).is_err());
     }
 }

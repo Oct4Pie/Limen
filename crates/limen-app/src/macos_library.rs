@@ -670,7 +670,17 @@ impl AppDelegate {
             self.show_library_empty(&heading, &body, action);
             return;
         };
-        let detail = library_detail(title, &live);
+        let mut detail = library_detail(title, &live);
+        let mut notes = detail.note.take().into_iter().collect::<Vec<_>>();
+        if let Some(status) =
+            limen_app::prepared_shaders::status(self.ivars().disks.data_root(), &title.title_id)
+        {
+            notes.push(status);
+        }
+        if limen_app::community_compat::improved(self.ivars().disks.data_root(), &title.title_id) {
+            notes.push("Runs better since this update.".into());
+        }
+        detail.note = (!notes.is_empty()).then(|| notes.join("\n"));
         self.show_library_detail(&detail);
     }
 

@@ -14,6 +14,34 @@ mod setup_view;
 #[cfg(target_os = "macos")]
 #[allow(clippy::too_many_lines)] // Entrypoint dispatches independent developer checks before starting AppKit.
 fn main() {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--install-shader-package"))
+    {
+        let result = (|| -> anyhow::Result<()> {
+            let arguments: Vec<_> = std::env::args_os().skip(2).collect();
+            anyhow::ensure!(
+                arguments.len() == 2,
+                "provide a package and disposable application-support root"
+            );
+            let resources = limen_app::bundle_resources::BundleResources::from_executable(
+                &std::env::current_exe()?,
+            )?;
+            let requirement = limen_app::runtime_store::RuntimeRequirement::load_bundle(
+                &resources.runtime_requirement(),
+            )?;
+            limen_app::prepared_shaders::install_package(
+                std::path::Path::new(&arguments[1]),
+                std::path::Path::new(&arguments[0]),
+                &requirement.package_sha256,
+            )
+        })();
+        if let Err(error) = result {
+            eprintln!("Shader installation failed: {error:#}");
+            std::process::exit(1);
+        }
+        println!("Prepared shaders installed in the disposable root.");
+        return;
+    }
     #[cfg(feature = "developer-tools")]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--background-refresh-check"))

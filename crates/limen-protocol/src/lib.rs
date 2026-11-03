@@ -21,6 +21,8 @@ pub struct GuestWindow {
     pub title: String,
     pub app_id: String,
     pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fullscreen: Option<bool>,
     pub can_terminate: bool,
 }
 

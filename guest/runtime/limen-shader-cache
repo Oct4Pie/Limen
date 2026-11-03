@@ -1590,6 +1590,8 @@ def replay(program, args):
     bounded = [replay_cache_input(arg, os.environ) for arg in filtered]
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
     threads = max(1, cpus)
+    if os.environ.get('LIMEN_PREPARED_SHADER_THREADS') == '1':
+        threads = 1
     bounded += ['--num-threads', str(threads)]
     # Low priority keeps the desktop and a running game ahead of replay.
     os.nice(10)

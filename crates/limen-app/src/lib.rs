@@ -17,6 +17,7 @@ pub mod library_presentation;
 pub mod linux_games;
 pub mod machine_storage;
 mod metadata_undo;
+pub mod prepared_shaders;
 mod private_storage;
 pub mod qualification_persistence;
 pub mod rating_prompt;
@@ -27,6 +28,7 @@ pub mod settings_model;
 mod settings_resources;
 pub mod setup_control;
 mod shader_activity;
+pub mod shader_hygiene;
 #[cfg(unix)]
 pub mod single_instance;
 mod storage_capacity;

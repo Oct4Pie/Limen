@@ -259,6 +259,12 @@ pub struct LibraryModel {
 }
 
 impl LibraryModel {
+    fn note_setting_change(&self, title: &str, category: &str) {
+        let game = title.strip_prefix("steam-").and_then(|s| s.parse().ok());
+        if let Ok(store) = crate::telemetry_store::TelemetryStore::open(&self.root) {
+            let _ = store.note_settings_change(game, category);
+        }
+    }
     /// The same local recommendation used by the launch-policy publisher.
     /// # Errors
     /// Returns preference/history read failures.
@@ -410,6 +416,7 @@ impl LibraryModel {
         }
         title.graphics.acknowledged_routes.remove(&api);
         self.store.save_title(&title)?;
+        self.note_setting_change(title_id, "graphics");
         Ok(())
     }
 
@@ -769,6 +776,12 @@ impl LibraryModel {
                         .faster_shader_preparation,
                 ),
         ));
+        let app = title_id
+            .and_then(|t| t.strip_prefix("steam-"))
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|id| *id > 0 && *id != 480);
+        let sharing = crate::prepared_shaders::preferences(&self.root)?.sharing;
+        settings.push(GraphicsOptionSetting{id:"share-shaders".into(),label:"Share Shaders".into(),description:"Sends the shaders this game prepares on your Mac, so other players can get them. Nothing personal is included.".into(),values:vec!["Off".into(),"On".into()],selected_index:usize::from(app.and_then(|a|sharing.get(&a)).copied().unwrap_or(false)),supported:app.is_some(),restart_required:false});
         settings.sort_by_key(|option| match option.id.as_str() {
             "faster-shader-preparation" => 0,
             "cold-scene-effects" => 1,
@@ -789,8 +802,21 @@ impl LibraryModel {
         option_id: &str,
         index: usize,
     ) -> Result<()> {
+        if option_id == "share-shaders" {
+            anyhow::ensure!(index <= 1, "invalid shader sharing choice");
+            let app = title_id
+                .strip_prefix("steam-")
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|id| *id > 0 && *id != 480)
+                .context("shader sharing needs a Steam game")?;
+            let mut pref = crate::prepared_shaders::preferences(&self.root)?;
+            pref.sharing.insert(app, index == 1);
+            return crate::prepared_shaders::save(&self.root, &pref);
+        }
         if crate::cold_compilation::OPTION_IDS.contains(&option_id) {
-            return crate::cold_compilation::save(&self.store, title_id, option_id, index);
+            crate::cold_compilation::save(&self.store, title_id, option_id, index)?;
+            self.note_setting_change(title_id, "compilation");
+            return Ok(());
         }
         let values = compatibility_values(self.compatibility_option(option_id)?);
         let value = if index == 0 {
@@ -836,6 +862,7 @@ impl LibraryModel {
         } else {
             self.store.save_title(&title)?;
         }
+        self.note_setting_change(title_id, "graphics");
         Ok(())
     }
 
@@ -1659,7 +1686,7 @@ mod tests {
         let inherited = model
             .title_compatibility_settings(Some("steam-480"))
             .unwrap();
-        assert_eq!(inherited.len(), 9);
+        assert_eq!(inherited.len(), 10);
         assert_eq!(inherited[0].id, "faster-shader-preparation");
         assert_eq!(inherited[1].id, "cold-scene-effects");
         assert!(
@@ -1674,7 +1701,10 @@ mod tests {
                 .iter()
                 .filter(|option| !matches!(
                     option.id.as_str(),
-                    "reported-gpu" | "d3d12-shader-model-66" | "d3d12-claimed-feature-level"
+                    "reported-gpu"
+                        | "d3d12-shader-model-66"
+                        | "d3d12-claimed-feature-level"
+                        | "share-shaders"
                 ))
                 .all(|option| option.supported)
         );
