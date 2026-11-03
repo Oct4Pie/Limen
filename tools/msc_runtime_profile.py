@@ -120,6 +120,7 @@ def transform_device(text):
         '#include "logging.hpp"\n#include "limen_runtime_profile.hpp"\n'
         'namespace Fossilize {\n'
         'int limen_runtime_profile_inspect() { return limen_runtime_profile().inspect(); }\n'
+        'bool limen_runtime_profile_native_shaders() { return limen_runtime_profile().valid; }\n'
         'bool limen_runtime_profile_accept_application(const VkApplicationInfo *app) {\n'
         '    auto &profile = limen_runtime_profile();\n'
         '    return profile.valid && profile.matches_application(app);\n'
@@ -214,6 +215,16 @@ def transform_device(text):
 
 
 def transform_replay(text):
+    # A native capture must make the same module calls as the game. Detroit
+    # declares DrawParameters without enabling the logical feature, yet KK
+    # accepts it. Keep vkCreateDevice byte-for-byte faithful; do not add a
+    # feature merely to satisfy Fossilize's extra SPIR-V capability prefilter.
+    # The ordinary/community replayer retains that filter. Driver failures
+    # and missing pipeline coverage are rejected by the verified job runner.
+    text = replace_once(text,
+        '\t\tif (!device->get_feature_filter().shader_module_is_supported(create_info))',
+        '\t\tif (!limen_runtime_profile_native_shaders() &&\n'
+        '\t\t    !device->get_feature_filter().shader_module_is_supported(create_info))')
     # Upstream normally destroys non-library pipelines immediately. With whole
     # pipeline futures that cancels queued compilation. The product-only barrier
     # runs before every destruction, including LRU resets and library teardown.
@@ -265,7 +276,7 @@ def prepare(source, registry_path, output):
         "cli/limen_runtime_profile.hpp": generate(reg),
         "cli/device.cpp": transform_device(originals["cli/device.cpp"]),
         "cli/device.hpp": originals["cli/device.hpp"] +
-            "\nnamespace Fossilize {\nint limen_runtime_profile_inspect();\nbool limen_runtime_profile_accept_application(const VkApplicationInfo *app);\nvoid limen_runtime_profile_prewarm_wait(VkDevice device);\n}\n",
+            "\nnamespace Fossilize {\nint limen_runtime_profile_inspect();\nbool limen_runtime_profile_native_shaders();\nbool limen_runtime_profile_accept_application(const VkApplicationInfo *app);\nvoid limen_runtime_profile_prewarm_wait(VkDevice device);\n}\n",
         "cli/fossilize_replay.cpp": transform_replay(originals["cli/fossilize_replay.cpp"]),
         "cli/CMakeLists.txt": replace_once(originals["cli/CMakeLists.txt"],
             "target_include_directories(cli-utils PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})",

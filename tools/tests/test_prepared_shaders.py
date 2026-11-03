@@ -15,6 +15,24 @@ ROOT=Path(__file__).resolve().parents[2]
 GUEST=runpy.run_path(str(ROOT/'guest/runtime/limen-prepared-shaders'))
 
 class PreparedShaders(unittest.TestCase):
+    def test_zero_exit_with_skipped_pipelines_cannot_be_ready(self):
+        import types
+        checker=GUEST['replay_complete']
+        helper=runpy.run_path(str(ROOT/'guest/runtime/limen-shader-cache'))
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);recording=root/'recording.foz';log=root/'replay.log'
+            data=bytearray(b'\x81FOSSILIZEDB\0\0\0\x06')
+            for tag in (0,6,7):
+                data.extend(f'{tag:024x}{1:016x}'.encode()+struct.pack('<4I',2,1,0,2)+b'{}')
+            recording.write_bytes(data)
+            native='Fossilize INFO:   graphics pipelines: 1\nFossilize INFO:   compute pipelines: 1\n'
+            with mock.patch.dict(checker.__globals__,runpy=types.SimpleNamespace(run_path=lambda _:helper)):
+                log.write_text(native);self.assertTrue(checker(log,recording))
+                log.write_text(native.replace('graphics pipelines: 1','graphics pipelines: 0'))
+                self.assertFalse(checker(log,recording))
+                log.write_text(native+'Fossilize ERROR: shader rejected\n')
+                self.assertFalse(checker(log,recording))
+
     def test_login_uses_current_response_not_cached_identity(self):
         with tempfile.TemporaryDirectory() as t:
             path=Path(t)/'connection.log'

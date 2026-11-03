@@ -147,12 +147,21 @@ print(json.dumps(sorted(result,key=lambda r:r['bytes'],reverse=True)))
             packages.scan([local])
             # Real guest replay uses the packaged policy and isolated host
             # converter/Metal workers, never executes recordings on the Mac.
-            warm="""import os,runpy,subprocess,sys
+            warm="""import os,runpy,subprocess,sys,tempfile
 from pathlib import Path
 m=runpy.run_path('/usr/local/bin/limen-shader-cache');e=dict(os.environ,LIMEN_STEAM_TOOL_ROOT='/opt/limen/steam-compat',LIMEN_SHADER_PRECOMPILE='off',LIMEN_FOSSILIZE_PREWARM='1',VN_LIMEN_PIPELINE_CREATE='sync',LIMEN_FOSSILIZE_DEVICE_PROFILE=FOLDER+'/profile.json');m['clear_device_capture'](e)
-subprocess.run([sys.executable,'-I','/opt/limen/steam-compat/limen-steam-policy','replay',APP,str(m['exact_replayer'](e)),FOLDER+'/recording.foz'],env=e,check=True)
+with tempfile.NamedTemporaryFile() as log:
+ result=subprocess.run([sys.executable,'-I','/opt/limen/steam-compat/limen-steam-policy','replay',APP,str(m['exact_replayer'](e)),FOLDER+'/recording.foz'],env=e,stdout=log,stderr=subprocess.STDOUT)
+ log.flush()
+ verifier=runpy.run_path('/usr/local/bin/limen-prepared-shaders')
+ verified=result.returncode==0 and verifier['replay_complete'](Path(log.name),Path(FOLDER)/'recording.foz')
+ log.seek(0);print(log.read(16*1024*1024).decode(errors='replace'))
+ print('LIMEN_CURATOR_REPLAY_VERIFIED:'+str(verified).lower())
 """.replace('FOLDER',repr(folder)).replace('APP',repr(str(appid)))
-            (target/'replay.log').write_text(shell(warm,1800))
+            transcript=shell(warm,3600)
+            (target/'replay.log').write_text(transcript)
+            if not transcript.rstrip().endswith('LIMEN_CURATOR_REPLAY_VERIFIED:true'):
+                raise ValueError('native replay skipped or failed recorded pipelines; see replay.log')
             profile=packages.strict_json((local/'profile.json').read_bytes());name=profile['application']['name']
             namespace=14695981039346656037
             for c in name.encode():namespace=((namespace^c)*1099511628211)&0xffffffffffffffff

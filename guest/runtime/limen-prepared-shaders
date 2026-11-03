@@ -48,6 +48,31 @@ def write(path,value):
         json.dump(value,out,separators=(',',':'));temporary=Path(out.name)
     temporary.replace(path)
 
+def replay_complete(log,recording):
+    """Exit zero also means skipped unsupported blobs upstream; count work.
+
+    Only framing is inspected here. Vulkan parsing/execution remains in the
+    native guest replayer, with the captured device unchanged.
+    """
+    try:
+        if log.stat().st_size>16*1024*1024:return False
+        text=log.read_text(errors='replace')
+        if 'Fossilize ERROR:' in text:return False
+        helper=runpy.run_path('/usr/local/bin/limen-shader-cache')
+        helper['validate_recording'](recording,bound=True)
+        expected={6:set(),7:set()}
+        with recording.open('rb') as source:
+            source.read(16)
+            while header:=source.read(56):
+                tag=int(header[:24],16)
+                if tag in expected:expected[tag].add(header[:40].lower())
+                source.seek(struct.unpack_from('<I',header,40)[0],1)
+        for tag,label in ((6,'graphics'),(7,'compute')):
+            values=re.findall(r'Fossilize INFO:\s+'+label+r' pipelines:\s+([0-9]+)',text)
+            if not values or int(values[-1])!=len(expected[tag]):return False
+        return True
+    except (OSError,ValueError,struct.error):return False
+
 def builds():
     result={}
     # Library folders are read by the existing bounded discovery helper.
@@ -189,8 +214,10 @@ def serve():
                     os.killpg(running.pid,signal.SIGSTOP if busy else signal.SIGCONT);held=busy
                 status=running.poll()
                 if status is not None:
-                    if not cancel or timed_out:write(ROOT/'results'/(selected['package']+'.json'),dict(schema_version=1,status='ready' if status==0 and not cancel else 'failed'))
-                    log.close();running=None;selected=None
+                    log.close()
+                    verified=status==0 and not cancel and replay_complete(Path(log.name),folder/'recording.foz')
+                    if not cancel or timed_out:write(ROOT/'results'/(selected['package']+'.json'),dict(schema_version=1,status='ready' if verified else 'failed'))
+                    running=None;selected=None
             if not running and enabled() and not active_game():
                 for path in sorted((INPUT/'jobs').glob('*.json'))[:2000]:
                     if not HEX.fullmatch(path.stem) or (ROOT/'results'/path.name).exists():continue
