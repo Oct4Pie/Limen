@@ -484,12 +484,13 @@ impl AppDelegate {
             host_view.addSubview(&view);
             let dismissed = Rc::new(Cell::new(false));
             let flag = dismissed.clone();
+            let dismiss_view = view.clone();
             let bounds = view.frame();
             let number = home.window.windowNumber();
             let block=block2::RcBlock::new(move |event:std::ptr::NonNull<objc2_app_kit::NSEvent>|->*mut objc2_app_kit::NSEvent {
                 let e=unsafe{event.as_ref()};
                 let point=e.locationInWindow();
-                if e.windowNumber()==number&&(point.x<bounds.origin.x||point.y<bounds.origin.y||point.x>bounds.origin.x+bounds.size.width||point.y>bounds.origin.y+bounds.size.height){flag.set(true);}
+                if e.windowNumber()==number&&(point.x<bounds.origin.x||point.y<bounds.origin.y||point.x>bounds.origin.x+bounds.size.width||point.y>bounds.origin.y+bounds.size.height){dismiss_view.setHidden(true);flag.set(true);}
                 event.as_ptr()
             });
             let monitor = unsafe {

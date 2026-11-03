@@ -13,5 +13,5 @@
 
 Game compatibility and performance remain experimental. Some games fail to
 start or render correctly, and initial graphics preparation can cause long
-pauses. See [Compatibility](docs/COMPATIBILITY.md) and
+pauses. See [Games and compatibility](docs/COMPATIBILITY.md) and
 [Troubleshooting](docs/TROUBLESHOOTING.md).
