@@ -149,7 +149,7 @@ print(json.dumps(sorted(result,key=lambda r:r['bytes'],reverse=True)))
             # converter/Metal workers, never executes recordings on the Mac.
             warm="""import os,runpy,subprocess,sys
 from pathlib import Path
-m=runpy.run_path('/usr/local/bin/limen-shader-cache');e=dict(os.environ,LIMEN_STEAM_TOOL_ROOT='/opt/limen/steam-compat',LIMEN_SHADER_PRECOMPILE='off',LIMEN_FOSSILIZE_PREWARM='1',LIMEN_PREPARED_SHADER_THREADS='1',VN_LIMEN_PIPELINE_CREATE='sync',LIMEN_FOSSILIZE_DEVICE_PROFILE=FOLDER+'/profile.json');m['clear_device_capture'](e)
+m=runpy.run_path('/usr/local/bin/limen-shader-cache');e=dict(os.environ,LIMEN_STEAM_TOOL_ROOT='/opt/limen/steam-compat',LIMEN_SHADER_PRECOMPILE='off',LIMEN_FOSSILIZE_PREWARM='1',VN_LIMEN_PIPELINE_CREATE='sync',LIMEN_FOSSILIZE_DEVICE_PROFILE=FOLDER+'/profile.json');m['clear_device_capture'](e)
 subprocess.run([sys.executable,'-I','/opt/limen/steam-compat/limen-steam-policy','replay',APP,str(m['exact_replayer'](e)),FOLDER+'/recording.foz'],env=e,check=True)
 """.replace('FOLDER',repr(folder)).replace('APP',repr(str(appid)))
             (target/'replay.log').write_text(shell(warm,1800))

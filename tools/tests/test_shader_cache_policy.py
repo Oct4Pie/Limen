@@ -56,6 +56,9 @@ class ShaderCacheTests(unittest.TestCase):
 
     def test_background_replay_does_not_join_the_launch_replay_lock(self):
         self.portable_replay_case(True, exact=True, prepared=True)
+        result=self.portable_replay_case(True, exact=True, prepared='4')
+        cpus=len(os.sched_getaffinity(0)) if hasattr(os,'sched_getaffinity') else os.cpu_count()
+        self.assertEqual(result['threads'],min(cpus,4))
 
     def portable_replay_case(self, faster, exact=False, prepared=False):
         from tools.tests import test_title_routes as routes
@@ -90,7 +93,7 @@ class ShaderCacheTests(unittest.TestCase):
             expected = CACHE['environment'](outer, title, str(root/'Portable/App.exe'), False)
             outer.update(expected)
             if prepared:
-                outer['LIMEN_PREPARED_SHADER_THREADS']='1'
+                outer['LIMEN_PREPARED_SHADER_THREADS']='1' if prepared is True else prepared
             # Execute the actual shell/cache replay path, stopping before Wine.
             source = (ROOT / 'guest/runtime/proton-run').read_text()
             source = source[:source.index('# A crashing game')]
@@ -99,8 +102,9 @@ class ShaderCacheTests(unittest.TestCase):
             launcher = tool / 'proton-run'
             launcher.write_text(source)
             replayer = tool / 'native-replayer'
-            replayer.write_text('#!' + sys.executable + '\nimport os,json\n'
+            replayer.write_text('#!' + sys.executable + '\nimport os,json,sys\n'
                 'print(json.dumps(dict(cache=os.environ["LIMEN_SHADER_CACHE_ROOT"],'
+                'threads=int(sys.argv[sys.argv.index("--num-threads")+1]),'
                 'faster=os.environ["LIMEN_FASTER_SHADER_PREPARATION"],'
                 'create=os.environ.get("VN_LIMEN_PIPELINE_CREATE"),'
                 'prewarm=os.environ.get("LIMEN_FOSSILIZE_PREWARM"))))\n')

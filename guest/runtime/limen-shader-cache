@@ -1558,11 +1558,14 @@ def replay(program, args):
     # each job then compiles on every guest CPU. The work is Metal compilation
     # on the Mac, one pipeline per replay thread at a time, so two threads left
     # the Mac's other cores idle. Keep the lock across exec.
+    prepared_threads = os.environ.get('LIMEN_PREPARED_SHADER_THREADS')
+    if prepared_threads is not None and prepared_threads not in ('1','2','3','4'):
+        raise ValueError('prepared shader threads must be between 1 and 4')
     base = root(os.environ)
     base.mkdir(parents=True, exist_ok=True)
     # A paused background producer must never hold up a player's explicit
     # pre-launch replay. The daemon serializes its own jobs independently.
-    lock_name = '.prepared-replay.lock' if os.environ.get('LIMEN_PREPARED_SHADER_THREADS') == '1' else '.replay.lock'
+    lock_name = '.prepared-replay.lock' if prepared_threads else '.replay.lock'
     replay_lock = (base / lock_name).open('a')
     fcntl.flock(replay_lock, fcntl.LOCK_EX)
     os.set_inheritable(replay_lock.fileno(), True)
@@ -1593,8 +1596,8 @@ def replay(program, args):
     bounded = [replay_cache_input(arg, os.environ) for arg in filtered]
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
     threads = max(1, cpus)
-    if os.environ.get('LIMEN_PREPARED_SHADER_THREADS') == '1':
-        threads = 1
+    if prepared_threads:
+        threads = min(threads, int(prepared_threads))
     bounded += ['--num-threads', str(threads)]
     # Low priority keeps the desktop and a running game ahead of replay.
     os.nice(10)
