@@ -1560,7 +1560,10 @@ def replay(program, args):
     # the Mac's other cores idle. Keep the lock across exec.
     base = root(os.environ)
     base.mkdir(parents=True, exist_ok=True)
-    replay_lock = (base / '.replay.lock').open('a')
+    # A paused background producer must never hold up a player's explicit
+    # pre-launch replay. The daemon serializes its own jobs independently.
+    lock_name = '.prepared-replay.lock' if os.environ.get('LIMEN_PREPARED_SHADER_THREADS') == '1' else '.replay.lock'
+    replay_lock = (base / lock_name).open('a')
     fcntl.flock(replay_lock, fcntl.LOCK_EX)
     os.set_inheritable(replay_lock.fileno(), True)
     # Replace every existing value (including --num-threads=N); retain Steam's

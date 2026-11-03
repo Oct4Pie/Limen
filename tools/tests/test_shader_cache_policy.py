@@ -54,7 +54,10 @@ class ShaderCacheTests(unittest.TestCase):
         self.assertEqual(actual['create'], 'sync')
         self.assertEqual(actual['prewarm'], '2')
 
-    def portable_replay_case(self, faster, exact=False):
+    def test_background_replay_does_not_join_the_launch_replay_lock(self):
+        self.portable_replay_case(True, exact=True, prepared=True)
+
+    def portable_replay_case(self, faster, exact=False, prepared=False):
         from tools.tests import test_title_routes as routes
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)
@@ -86,6 +89,8 @@ class ShaderCacheTests(unittest.TestCase):
             outer.update(selected)
             expected = CACHE['environment'](outer, title, str(root/'Portable/App.exe'), False)
             outer.update(expected)
+            if prepared:
+                outer['LIMEN_PREPARED_SHADER_THREADS']='1'
             # Execute the actual shell/cache replay path, stopping before Wine.
             source = (ROOT / 'guest/runtime/proton-run').read_text()
             source = source[:source.index('# A crashing game')]
@@ -100,8 +105,10 @@ class ShaderCacheTests(unittest.TestCase):
                 'create=os.environ.get("VN_LIMEN_PIPELINE_CREATE"),'
                 'prewarm=os.environ.get("LIMEN_FOSSILIZE_PREWARM"))))\n')
             replayer.chmod(0o755)
-            result = subprocess.run(['sh', str(launcher), '--shader-replay', title, str(replayer)],
-                                    env=outer, capture_output=True, text=True)
+            with (Path(expected['LIMEN_SHADER_CACHE_ROOT'])/'.replay.lock').open('a') as launch_lock:
+                if prepared:fcntl.flock(launch_lock,fcntl.LOCK_EX)
+                result = subprocess.run(['sh', str(launcher), '--shader-replay', title, str(replayer)],
+                                        env=outer, capture_output=True, text=True,timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             actual = json.loads(result.stdout.splitlines()[-1])
             self.assertEqual(actual['cache'], expected['LIMEN_SHADER_CACHE_ROOT'])
