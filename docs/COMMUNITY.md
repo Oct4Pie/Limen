@@ -11,6 +11,8 @@ in the all-Macs result. Daily senders aren't a count of individual people.
 
 “Worked” means the game ended normally after at least two minutes. It describes
 the session outcome; a player's rating adds what the experience was like.
+Frame-rate bands use the game's presentation timing; they aren't a count of
+frames displayed on the Mac.
 
 **Runs** means at least 80% worked and at most 10% of ratings say Broken.
 **Runs with issues** means at least 40% worked, or at least 30% of ratings say

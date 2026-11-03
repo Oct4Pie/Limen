@@ -39,7 +39,7 @@ def metric(value,key=''):
             return '<table><thead><tr>'+''.join('<th scope="col">'+escape(LABELS.get(k,k.replace('_',' ').capitalize()))+'</th>' for k in fields)+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+metric(v.get(k),k)+'</td>' for k in fields)+'</tr>' for v in value)+'</tbody></table>'
         return '<ul>'+''.join('<li>'+metric(v)+'</li>' for v in value)+'</ul>'
     if key in ('worked','runs_share','share') and isinstance(value,(int,float)):return str(round(value*100))+'%'
-    if key=='tier':value=str(value).replace('/',' · ') + (' GB' if '/' in str(value) else '')
+    if key=='tier':value=str(value).replace('/128','/128+').replace('/',' · ') + (' GB' if '/' in str(value) else '')
     if key in ('frame_rate_band','time_to_first_frame_band') and isinstance(value,str):
         value=value.replace('under-','Under ').replace('-up','+').replace('-','–')+(' fps' if key=='frame_rate_band' else ' seconds')
     return escape(round(value,1) if isinstance(value,float) else value)

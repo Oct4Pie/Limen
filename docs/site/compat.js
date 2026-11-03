@@ -19,7 +19,7 @@ if(root){
   if(Array.isArray(value)){const list=document.createElement('ul');for(const item of value){const li=document.createElement('li');metric(item,li);list.append(li);}parent.append(list);return;}
   if(typeof value==='object'){const table=document.createElement('table'),body=document.createElement('tbody');for(const [key,item] of Object.entries(value)){const row=document.createElement('tr'),heading=text('th',labels[key]??key.replaceAll('_',' '),row);heading.scope='row';const cell=document.createElement('td');metric(item,cell,key);row.append(cell);body.append(row);}table.append(body);parent.append(table);return;}
   if(['worked','runs_share','share'].includes(key)&&typeof value==='number')value=Math.round(value*100)+'%';
-  if(key==='tier')value=String(value).replace('/',' · ')+(String(value).includes('/')?' GB':'');
+  if(key==='tier')value=String(value).replace('/128','/128+').replace('/',' · ')+(String(value).includes('/')?' GB':'');
   if(['frame_rate_band','time_to_first_frame_band'].includes(key)&&typeof value==='string')value=value.replace('under-','Under ').replace('-up','+').replaceAll('-','–')+(key==='frame_rate_band'?' fps':' seconds');
   text('span',value,parent);
  }
