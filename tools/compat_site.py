@@ -10,18 +10,39 @@ import time
 API='https://limen-telemetry.jilrot.workers.dev'
 STATUSES=('Runs','Runs with issues','Fails','Blocked by anti-cheat','Not enough reports')
 
-def metric(value):
+LABELS={'sources':'Daily senders','worked':'Worked','runs_share':'Games that run','frame_rate_band':'Typical frame rate','frame_rate_bands':'Frame rates','tier':'Mac','time_to_first_frame_band':'Time to first frame','hours_played':'Hours played','failed-launch':'Failed launch','code':'Windows error','share':'Share of sessions'}
+ROUTES={'composed':'Per-program graphics','dxvk-kosmickrisp':'DXVK / KosmicKrisp','vkd3d-proton-kosmickrisp':'VKD3D-Proton / KosmicKrisp','venus-kosmickrisp':'Vulkan / KosmicKrisp'}
+
+def settings(value):
+    """Only player-facing controls; never dump the settings wire representation."""
+    if not isinstance(value,dict):return value
+    controls=value.get('settings',value)
+    output={}
+    if controls.get('route'):output['Graphics']=ROUTES.get(controls['route'],controls['route'])
+    if controls.get('faster_shader_preparation') is not None:output['Faster shader preparation']='On' if controls['faster_shader_preparation'] else 'Off'
+    cold=controls.get('cold_draws')
+    if isinstance(cold,list) and cold:
+        output['Cold-scene effects']={'off':'Off','skip-until-ready':'Skip until ready','bounded':'Wait briefly, then skip'}.get(cold[0],cold[0])
+    for key in ('sessions','sources','worked'):
+        if key in value:output[key]=value[key]
+    return output
+
+def metric(value,key=''):
     """Small semantic tables, also used by the browser's safe DOM renderer."""
     escape=lambda v:html.escape(str(v),quote=True)
     if value is None or value=={} or value==[]:return '<p>Not enough reports</p>'
     if isinstance(value,dict):
-        return '<table><tbody>'+''.join('<tr><th scope="row">'+escape(k.replace('_',' ').capitalize())+'</th><td>'+metric(v)+'</td></tr>' for k,v in value.items())+'</tbody></table>'
+        return '<table><tbody>'+''.join('<tr><th scope="row">'+escape(LABELS.get(k,k.replace('_',' ').capitalize()))+'</th><td>'+metric(v,k)+'</td></tr>' for k,v in value.items())+'</tbody></table>'
     if isinstance(value,list):
         if all(isinstance(v,dict) for v in value):
             fields=list(dict.fromkeys(k for v in value for k in v))
-            return '<table><thead><tr>'+''.join('<th scope="col">'+escape(k.replace('_',' ').capitalize())+'</th>' for k in fields)+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+metric(v.get(k))+'</td>' for k in fields)+'</tr>' for v in value)+'</tbody></table>'
+            return '<table><thead><tr>'+''.join('<th scope="col">'+escape(LABELS.get(k,k.replace('_',' ').capitalize()))+'</th>' for k in fields)+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+metric(v.get(k),k)+'</td>' for k in fields)+'</tr>' for v in value)+'</tbody></table>'
         return '<ul>'+''.join('<li>'+metric(v)+'</li>' for v in value)+'</ul>'
-    return escape(round(value,3) if isinstance(value,float) else value)
+    if key in ('worked','runs_share','share') and isinstance(value,(int,float)):return str(round(value*100))+'%'
+    if key=='tier':value=str(value).replace('/',' · ') + (' GB' if '/' in str(value) else '')
+    if key in ('frame_rate_band','time_to_first_frame_band') and isinstance(value,str):
+        value=value.replace('under-','Under ').replace('-up','+').replace('-','–')+(' fps' if key=='frame_rate_band' else ' seconds')
+    return escape(round(value,1) if isinstance(value,float) else value)
 
 def download(url,maximum=4*1024**2,token=None):
     with tempfile.TemporaryDirectory(prefix='limen-compat-fetch-') as directory:
@@ -88,7 +109,7 @@ def generate(project,book,document,preview=False):
         detail='<section data-compat data-game="'+str(appid)+'" data-preview="'+str(preview).lower()+'"><p data-live>'+live+'</p><p>Numbers refresh from public aggregate reports when this page is viewed.</p>'
         for title,key in [('Ratings','ratings'),('Mac chip and memory','chips'),('Settings that worked','working'),('Most-used settings','popular'),('First frame','time_to_first_frame_band'),('Failures','failures'),('Windows errors','windows_errors'),('Limen versions','versions'),('Recent play','recent')]:
             value=game.get(key)
-            detail+='<h2>'+title+'</h2><div data-metric="'+key+'" style="overflow-x:auto">'+metric(value)+'</div>'
+            detail+='<h2>'+title+'</h2><div data-metric="'+key+'" style="overflow-x:auto">'+metric(settings(value) if key in ('working','popular') else value,key)+'</div>'
         detail+='</section><script src="/community/compat.js" defer></script>'
         banner='\n> Local preview — developer sample floors. Do not publish.\n\n' if preview else ''
         (pages/(str(appid)+'.md')).write_text(('---\ntitle: '+json.dumps(name)+'\n---\n\n'+banner+image_markup+'\n\n'+detail+'\n\n[All compatibility reports](/community/)\n').replace('"/community/','"'+base+'/community/').replace('](/community/',']('+base+'/community/'))
@@ -100,6 +121,9 @@ def generate(project,book,document,preview=False):
     output.append('<h2>Mac buyer view</h2><p>These are tested games, not every game on Steam. Frame rates describe reported sessions, not a benchmark of every Mac.</p>'+metric(document.get('buyer_view')))
     output.append('<h2>Games that may need 16 GB or more</h2><p>Memory pressure was reported on 8 GB Macs, with better results on Macs with at least 16 GB. This is community guidance, not a measured minimum.</p>'+game_links(document.get('memory_guidance',[])))
     output.append('<h2>Newly working</h2>'+game_links([g for g in games if g.get('newly_working')]))
+    improved={str(g['newly_working']['since_version']) for g in games if g.get('newly_working')}
+    for version in sorted(improved):
+        output.append('<h3>Limen '+escape(version)+'</h3>'+game_links([g for g in games if g.get('newly_working',{}) and str(g['newly_working']['since_version'])==version]))
     for days in (7,30):
         recent=[(g,next((r for r in g.get('recent',[]) if r['days']==days),None)) for g in games]
         recent=[(g,r) for g,r in recent if r]

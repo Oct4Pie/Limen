@@ -24,3 +24,9 @@ class CompatibilitySite(unittest.TestCase):
         output=compat_site.metric([{'game':'<script>bad</script>','worked':1}])
         self.assertNotIn('<script>',output)
         self.assertIn('<th scope="col">',output)
+    def test_player_controls_and_percentages(self):
+        output=compat_site.metric(compat_site.settings(dict(settings=dict(route='composed',faster_shader_preparation=True,cold_draws=['bounded',2,True,False],compute_at_load=True),worked=.8,sessions=5)))
+        self.assertIn('Per-program graphics',output)
+        self.assertIn('Wait briefly, then skip',output)
+        self.assertIn('80%',output)
+        self.assertNotIn('compute_at_load',output)
