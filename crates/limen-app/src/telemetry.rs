@@ -494,7 +494,6 @@ impl SessionRecord {
                     .compiler
                     .as_ref()
                     .map(|c| c.first_use_waits.values().map(|v| v.total_ns / 1000).sum()),
-                ..Default::default()
             }),
             conditions: self
                 .versions

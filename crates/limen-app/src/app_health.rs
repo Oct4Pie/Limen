@@ -1,8 +1,9 @@
 //! Positive local evidence only. An unfinished session is never a crash signal.
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::OnceLock,
 };
 
@@ -15,7 +16,7 @@ pub(crate) fn current_run() -> Option<&'static str> {
 
 /// Install once on the app's main thread, before creating session observers.
 /// The hook writes no panic message, backtrace, account or path into a summary.
-pub fn install(root: PathBuf) {
+pub fn install(root: &Path) {
     let mut entropy = [0_u8; 16];
     if std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut entropy))
@@ -23,10 +24,10 @@ pub fn install(root: PathBuf) {
     {
         return;
     }
-    let id = entropy
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let mut id = String::with_capacity(32);
+    for byte in entropy {
+        let _ = write!(id, "{byte:02x}");
+    }
     let directory = root.join("app-health");
     if crate::private_storage::private_dir(&directory).is_err() || RUN.set(id.clone()).is_err() {
         return;
@@ -74,7 +75,7 @@ mod tests {
     #[test]
     fn panic_child() {
         if let Some(root) = std::env::var_os("LIMEN_HEALTH_PANIC_TEST") {
-            install(PathBuf::from(root));
+            install(Path::new(&root));
             panic!("fixture panic text must never enter the marker");
         }
     }
