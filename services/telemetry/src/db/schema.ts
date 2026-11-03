@@ -137,3 +137,40 @@ export const controls = sqliteTable("controls", {
   name: text().primaryKey(),
   value: text().notNull(),
 });
+
+/** Short-lived join for a player's separate rating. Never exposed publicly. */
+export const ratingSessions = sqliteTable("rating_sessions", {
+  event_id: text().primaryKey(), day: integer().notNull(), app_id: integer().notNull(),
+});
+export const ratings = sqliteTable("ratings", {
+  event_id: text().primaryKey(), day: integer().notNull(), app_id: integer().notNull(),
+  rating: text().notNull(),
+});
+/** Aggregate ratings outlive the event join; updates subtract the previous choice. */
+export const dailyRatings = sqliteTable("daily_ratings", {
+  day: integer().notNull(), app_id: integer().notNull(), rating: text().notNull(), count: count(),
+}, (t) => [primaryKey({ columns: [t.day, t.app_id, t.rating] })]);
+export const requestVotes = sqliteTable("request_votes", {
+  day: integer().notNull(), app_id: integer().notNull(), source: text().notNull(),
+}, (t) => [primaryKey({ columns: [t.day, t.app_id, t.source] })]);
+export const dailyRequests = sqliteTable("daily_requests", {
+  day: integer().notNull(), app_id: integer().notNull(), votes: count(),
+}, (t) => [primaryKey({ columns: [t.day, t.app_id] })]);
+export const antiCheat = sqliteTable("anti_cheat", {
+  app_id: integer().primaryKey(), status: text().notNull(), checked_day: integer().notNull(),
+});
+export const alerts = sqliteTable("alerts", {
+  id: text().primaryKey(), day: integer().notNull(), kind: text().notNull(), detail: text().notNull(),
+  delivered: count(),
+});
+/** Fixed, coarse dimensions only. Tags are swept after the finished day. */
+export const sliceSources = sqliteTable("slice_sources", {
+  day: integer().notNull(), app_id: integer().notNull(), kind: text().notNull(), value: text().notNull(), source: text().notNull(),
+}, (t) => [primaryKey({ columns: [t.day, t.app_id, t.kind, t.value, t.source] })]);
+export const dailySlices = sqliteTable("daily_slices", {
+  day: integer().notNull(), app_id: integer().notNull(), kind: text().notNull(), value: text().notNull(),
+  sessions: count(), sources: count(), worked: count(), interrupted: count(), played_seconds: count(),
+  fps_unknown: count(), fps_under_20: count(), fps_20_30: count(), fps_30_45: count(), fps_45_60: count(), fps_60_90: count(), fps_90_up: count(),
+  first_unknown: count(), first_under_10: count(), first_10_30: count(), first_30_60: count(), first_60_up: count(),
+  converted: count(), fallback: count(), shader_wait_us: count(),
+}, (t) => [primaryKey({ columns: [t.day, t.app_id, t.kind, t.value] })]);

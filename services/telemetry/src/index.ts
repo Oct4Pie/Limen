@@ -18,12 +18,13 @@ import { MAX_REPORT, REPORT_ID, report, reportKey, reportMetadata } from "./repo
 import { titleDetail, titleList, titleSummary } from "./titles";
 import { recommendations, type Recommendations } from "./recommendations";
 import { type UploadBatch, validateBatch } from "./validate";
+import { communityRoutes, refreshAntiCheat } from "./community";
 
 /** Bindings that a misconfigured deploy may lack; every use fails closed. */
 type Optional = "UPLOAD_LIMIT" | "GLOBAL_UPLOAD_LIMIT" | "READ_LIMIT" | "REPORT_LIMIT" | "ADMIN_TOKEN" | "SOURCE_TAG_SECRET";
 /** The Worker's bindings, generated from wrangler.jsonc into worker-configuration.d.ts. */
 export type Env = Omit<Cloudflare.Env, Optional> & Partial<Pick<Cloudflare.Env, Optional>>;
-type App = { Bindings: Env; Variables: { now: number; db: Database } };
+export type App = { Bindings: Env; Variables: { now: number; db: Database } };
 
 const MAX_BODY = 1024 * 1024;
 
@@ -32,7 +33,7 @@ const PUBLIC = { ...NO_STORE, "access-control-allow-origin": "*", "cache-control
 const UNAVAILABLE = { ...NO_STORE, "retry-after": "3600" };
 const retryAfter = (seconds: number) => ({ ...NO_STORE, "retry-after": String(seconds) });
 
-async function readBody(request: Request, max = MAX_BODY): Promise<Uint8Array | null> {
+export async function readBody(request: Request, max = MAX_BODY): Promise<Uint8Array | null> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > max || !request.body) return declared > max ? null : new Uint8Array();
   const reader = request.body.getReader();
@@ -227,7 +228,7 @@ async function acceptReport(c: Context<App>) {
   return c.json({ id: value.report_id }, 201, NO_STORE);
 }
 
-function authorized(header: string | undefined, env: Env): boolean {
+export function authorized(header: string | undefined, env: Env): boolean {
   const token = env.ADMIN_TOKEN;
   if (!token || token.length < 32 || !header?.startsWith("Bearer ")) return false;
   const given = new TextEncoder().encode(header.slice(7));
@@ -323,7 +324,8 @@ export function createApp(clock: () => number = Date.now) {
         ? await c.env.RAW.get(reportKey(id)) : null;
       if (!object) return c.json({ error: "not found" }, 404, NO_STORE);
       return c.body(object.body, 200, NO_STORE);
-    });
+    })
+    .route("/", communityRoutes());
   // Outside the typed chain: an `all` route would hide `$post` from clients.
   app.all("/v1/events", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
   app.all("/v1/reports", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
@@ -410,6 +412,13 @@ export async function retain(env: Env, now: number): Promise<void> {
     db.delete(dailyReports).where(lt(dailyReports.day, old)),
     db.delete(configs).where(notInArray(configs.config_id, db.selectDistinct({ id: dailyStats.config_id }).from(dailyStats))),
   ]);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM rating_sessions WHERE day < ?").bind(today - 7),
+    env.DB.prepare("DELETE FROM ratings WHERE day < ?").bind(today - 7),
+    env.DB.prepare("DELETE FROM request_votes WHERE day < ?").bind(today),
+    env.DB.prepare("DELETE FROM slice_sources WHERE day < ?").bind(today),
+    ...["daily_ratings", "daily_requests", "daily_slices", "alerts"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(old)),
+  ]);
   const reportCutoff = now - setting(env.REPORT_RETENTION_DAYS, 30) * 86_400_000;
   let reportCursor: string | undefined;
   do {
@@ -434,5 +443,6 @@ export default {
   fetch: (request: Request, env: Env) => app.fetch(request, env),
   scheduled: (_controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
     ctx.waitUntil(retain(env, Date.now()));
+    ctx.waitUntil(refreshAntiCheat(env, Date.now()));
   },
 } satisfies ExportedHandler<Env>;

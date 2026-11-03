@@ -13,7 +13,7 @@ type Event = typeof fixture & Record<string, unknown>;
 beforeEach(async () => {
   await caches.default.delete(new Request("https://telemetry.example/cache/recommendations-v1/5/3"));
   await env.DB.batch(["seen_events", "configs", "daily_stats", "daily_exceptions", "source_caps", "source_configs",
-    "daily_app_sources", "daily_sources", "daily_rejects", "daily_reports", "controls"]
+    "daily_app_sources", "daily_sources", "daily_rejects", "daily_reports", "controls", "rating_sessions", "ratings", "daily_ratings", "request_votes", "daily_requests", "anti_cheat", "alerts", "slice_sources", "daily_slices"]
     .map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
   const listing = await env.RAW.list();
   if (listing.objects.length) await env.RAW.delete(listing.objects.map((o) => o.key));

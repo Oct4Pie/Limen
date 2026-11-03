@@ -76,7 +76,7 @@ export interface Outcome {
 const STEP = { seen: 0, overLimit: 1, cap: 2, exception: 6, appSource: 6, configSource: 8 } as const;
 
 export function statementCount(session: Session): number {
-  return session.windows_exception ? 11 : 10;
+  return session.windows_exception ? 12 : 11;
 }
 
 /**
@@ -152,6 +152,7 @@ export async function sessionStatements(
       `INSERT INTO daily_sources (day, app_id, config_id, sources) SELECT ?, ?, ?, 1 WHERE changes() = 1
        ON CONFLICT (day, app_id, config_id) DO UPDATE SET sources = sources + 1`,
     ).bind(day, app, id),
+    db.prepare(`INSERT OR IGNORE INTO rating_sessions (event_id,day,app_id) SELECT ?,?,? WHERE ${counted}`).bind(event,day,app,event),
     db.prepare("UPDATE seen_events SET state = 'accepted' WHERE event_id = ? AND state = 'counted'").bind(event),
   );
   return statements;
