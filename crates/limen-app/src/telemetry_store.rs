@@ -9,7 +9,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{Read, Seek, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -255,19 +255,23 @@ impl TelemetryStore {
         }
         Ok(())
     }
+    /// Session records, newest first. An unreadable or unsupported record is
+    /// skipped, so one bad file never hides the rest of History.
+    ///
     /// # Errors
     ///
-    /// Returns an error when a session record cannot be read or has an
-    /// unsupported schema.
+    /// Returns an error when the sessions folder cannot be listed.
     pub fn sessions(&self) -> Result<Vec<SessionRecord>> {
         let mut result = Vec::new();
         for path in json_files(&self.sessions_path())? {
-            let record: SessionRecord = read_json(&path)?;
-            ensure!(
-                record.schema_version == SCHEMA_VERSION,
-                "unsupported session record"
-            );
-            result.push(record);
+            match read_json::<SessionRecord>(&path) {
+                Ok(record) if record.schema_version == SCHEMA_VERSION => result.push(record),
+                Ok(_) => eprintln!(
+                    "Session history: skipped {}: unsupported record",
+                    path.display()
+                ),
+                Err(error) => eprintln!("Session history: skipped {}: {error:#}", path.display()),
+            }
         }
         result.sort_by_key(|record| std::cmp::Reverse(record.started_unix_seconds));
         Ok(result)
@@ -682,20 +686,23 @@ impl ReportPreview {
     pub fn contents(&self) -> &str {
         &self.json
     }
+    /// Writes the report beside `path` and renames it into place, so a file
+    /// the player chose to replace is swapped whole and a symlink at `path`
+    /// is replaced, never followed.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the path or an ancestor is a symlink, the file
-    /// already exists, or it cannot be written and synced.
+    /// Returns an error when an ancestor is a symlink, or the report cannot
+    /// be written, synced or moved into place.
     pub fn save(&self, path: &Path) -> Result<()> {
-        crate::storage_retention::real_path(path)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        let parent = path.parent().context("report path has no parent")?;
+        crate::storage_retention::real_path(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
         file.write_all(self.json.as_bytes())?;
-        file.sync_data()?;
+        file.as_file().sync_data()?;
+        file.persist(path).map_err(|error| error.error)?;
         Ok(())
     }
 }
@@ -867,6 +874,29 @@ mod tests {
             }
             Ok(())
         }
+    }
+    #[test]
+    fn history_skips_unreadable_session_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(directory.path()).unwrap();
+        store.save_session(&record(), true, 101).unwrap();
+        let sessions = store.sessions_path();
+        fs::write(
+            sessions.join("fedcba9876543210fedcba9876543210.json"),
+            "{ not json",
+        )
+        .unwrap();
+        let mut future = serde_json::to_value(record()).unwrap();
+        future["schema_version"] = 99.into();
+        future["session_id"] = "11111111111111111111111111111111".into();
+        fs::write(
+            sessions.join("11111111111111111111111111111111.json"),
+            serde_json::to_vec(&future).unwrap(),
+        )
+        .unwrap();
+        let readable = store.sessions().unwrap();
+        assert_eq!(readable.len(), 1);
+        assert_eq!(readable[0].session_id, record().session_id);
     }
     #[test]
     fn undecided_and_declined_never_invoke_transport_or_retroactively_upload() {

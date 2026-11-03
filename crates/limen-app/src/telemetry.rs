@@ -10,8 +10,15 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Version 2 adds public per-game totals and the 30-day limit. Version 3
 /// discloses the service's daily anonymous sender code
 /// (`services/telemetry/src/abuse.ts`). A new version asks everyone again.
-pub const PRIVACY_VERSION: u32 = 3;
-pub const PRIVACY_NOTICE: &str = "If you share, Limen sends the app’s Steam ID, the graphics settings used, whether it started, crashed or hung, and its frame rate.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game, such as which settings work, are public. Individual summaries are deleted after 30 days.";
+pub const PRIVACY_VERSION: u32 = 4;
+pub const PRIVACY_NOTICE: &str = "If you share, Limen sends a summary after each game: its Steam ID, how long it ran, whether it started, crashed or hung (with any Windows error code), its frame rate and shader preparation counts, the graphics settings used, the Limen and runtime versions, and a random ID so no summary is counted twice.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game, such as which settings work, are public. Individual summaries are deleted after 30 days.";
+
+/// Whether this build was given the service's address (`LIMEN_TELEMETRY_ENDPOINT`).
+/// Without it, sharing is recorded but nothing is ever sent.
+#[must_use]
+pub fn uploads_built_in() -> bool {
+    crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT.is_some()
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -560,12 +567,53 @@ impl HangWatchdog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Every field of an upload, with the words the notice uses for it.
+    const NOTICE_FIELDS: &[(&str, &str)] = &[
+        ("schema_version", ""),
+        ("event_id", "random ID"),
+        ("steam_app_id", "Steam ID"),
+        ("duration_seconds", "how long it ran"),
+        ("outcome", "started, crashed or hung"),
+        ("outcomes", "started, crashed or hung"),
+        ("windows_exception", "Windows error code"),
+        ("performance", "frame rate"),
+        ("compiler", "shader preparation counts"),
+        ("compiler_policy", "graphics settings"),
+        ("requested_route", "graphics settings"),
+        ("actual_route", "graphics settings"),
+        ("lean", "graphics settings"),
+        ("graphics_pipeline_library", "graphics settings"),
+        ("app_version", "Limen and runtime versions"),
+        ("runtime_version", "Limen and runtime versions"),
+    ];
+    #[test]
+    fn privacy_notice_names_every_uploaded_field() {
+        // The notice promises the exact list; a new upload field must be
+        // added here and to the notice (and PRIVACY_VERSION bumped).
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../services/telemetry/test/fixtures/upload-event-full.json"
+        ))
+        .unwrap();
+        let event: UploadEvent = serde_json::from_value(fixture).unwrap();
+        let uploaded = serde_json::to_value(event).unwrap();
+        let mut sent: Vec<_> = uploaded.as_object().unwrap().keys().cloned().collect();
+        let mut listed: Vec<_> = NOTICE_FIELDS
+            .iter()
+            .map(|(field, _)| (*field).to_owned())
+            .collect();
+        sent.sort();
+        listed.sort();
+        assert_eq!(sent, listed);
+        for (field, words) in NOTICE_FIELDS {
+            assert!(PRIVACY_NOTICE.contains(words), "{field}: {words}");
+        }
+    }
     #[test]
     fn privacy_notice_discloses_daily_sender_code() {
         // The service derives a daily sender code from the address; the
         // notice must say so, and the version must ask earlier answers again.
         assert!(PRIVACY_NOTICE.contains("anonymous code that changes every day"));
-        const { assert!(PRIVACY_VERSION >= 3) };
+        const { assert!(PRIVACY_VERSION >= 4) };
     }
     #[test]
     #[allow(clippy::cast_precision_loss)] // Error-bound check over values far below 2^52.

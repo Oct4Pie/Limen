@@ -212,6 +212,35 @@ pub(crate) fn prune_sessions(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The VM session log folder a game session ran in: the newest kept folder
+/// created at or before `started_unix_seconds`. `None` once it was pruned.
+pub(crate) fn folder_for(root: &Path, started_unix_seconds: u64) -> Result<Option<PathBuf>> {
+    crate::storage_retention::real_path(root)?;
+    if !root.try_exists()? {
+        return Ok(None);
+    }
+    let limit = u128::from(started_unix_seconds).saturating_add(1) * 1_000_000_000;
+    let mut best: Option<(u128, PathBuf)> = None;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || !known_session(&entry.path())? {
+            continue;
+        }
+        let stamp = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix("session-"))
+            .and_then(|n| n.split_once('-'))
+            .and_then(|(stamp, _)| stamp.parse::<u128>().ok());
+        if let Some(stamp) = stamp.filter(|stamp| *stamp < limit)
+            && best.as_ref().is_none_or(|(newest, _)| stamp > *newest)
+        {
+            best = Some((stamp, entry.path()));
+        }
+    }
+    Ok(best.map(|(_, path)| path))
+}
+
 fn known_session(path: &Path) -> Result<bool> {
     let Some(name) = path
         .file_name()
@@ -316,6 +345,30 @@ mod tests {
         assert!(unknown.exists());
         assert!(malformed.join("save.dat").exists());
         assert!(linked.is_symlink());
+    }
+    #[test]
+    fn a_game_session_finds_the_log_folder_it_ran_in() {
+        let root = tempfile::tempdir().unwrap();
+        for (seconds, pid) in [(1_000_u128, 1), (2_000, 2), (3_000, 3)] {
+            let path = root
+                .path()
+                .join(format!("session-{:020}-{pid}", seconds * 1_000_000_000 + 5));
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("output.log"), b"diagnostic").unwrap();
+        }
+        let found = |started| {
+            folder_for(root.path(), started)
+                .unwrap()
+                .map(|p| p.file_name().unwrap().to_owned())
+        };
+        assert_eq!(found(2_500).unwrap(), "session-00000002000000000005-2");
+        assert_eq!(found(2_000).unwrap(), "session-00000002000000000005-2");
+        assert_eq!(found(9_000).unwrap(), "session-00000003000000000005-3");
+        assert_eq!(found(999), None);
+        assert_eq!(
+            folder_for(&root.path().join("missing"), 2_500).unwrap(),
+            None
+        );
     }
     #[test]
     fn markers_survive_frame_rotation_and_have_a_separate_size_cap() {

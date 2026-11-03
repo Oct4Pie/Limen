@@ -25,7 +25,7 @@ review copy only.
  {
     uint64_t thread = 0;
 @@ -47,8 +51,9 @@
-       strstr(reason, "unsupported") ? "unsupported" : "other";
+       strstr(reason, "unsupported") || strstr(reason, "stages only") ? "unsupported" : "other";
     char line[320];
     int size = snprintf(line, sizeof(line),
 -      "LIMEN_SHADER_COMPILE:{\"worker\":%u,\"thread\":%llu,\"path\":\"%s\",\"stages\":%u,\"reason\":\"%s\"}\n",

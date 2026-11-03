@@ -581,19 +581,38 @@ impl AppDelegate {
         if screenshot.state() == 1 && png.is_none() {
             return Ok(());
         }
+        // Logs from the session being reported, not from whatever runs now.
         let mut log_paths = Vec::new();
-        if let Some(path) = self.ivars().controller.borrow().session_log_path() {
-            for name in ["output.log", "markers.log", "session.txt"] {
-                log_paths.push(path.join(name));
+        let mut logs = Vec::new();
+        match self
+            .ivars()
+            .controller
+            .borrow()
+            .session_log_for(record.started_unix_seconds)
+        {
+            Some(path) => {
+                for name in ["output.log", "markers.log", "session.txt"] {
+                    log_paths.push(path.join(name));
+                }
             }
+            None => logs.push((
+                String::new(),
+                "Limen no longer keeps the logs from this session.".into(),
+            )),
         }
         let game_logs =
             limen_app::vm_service::game_logs_dir(&self.ivars().disks.default_disk_path());
-        if let Some(id) = record.identity.steam_app_id {
+        // The game's Proton log is rewritten on every launch, so it belongs
+        // to this session only when the game hasn't been played since.
+        if let Some(id) = record.identity.steam_app_id
+            && !self.history_records()?.iter().any(|r| {
+                r.identity.steam_app_id == Some(id)
+                    && r.started_unix_seconds > record.started_unix_seconds
+            })
+        {
             log_paths.push(game_logs.join("proton").join(format!("steam-{id}.log")));
         }
         log_paths.push(game_logs.join("graphics-routes.log"));
-        let mut logs = Vec::new();
         for path in log_paths {
             match labels::log_tail(&path) {
                 Ok(Some(tail)) => logs.push(tail),
@@ -604,14 +623,12 @@ impl AppDelegate {
                 }
             }
         }
-        let mut personal = vec![
-            objc2_foundation::NSUserName().to_string(),
-            objc2_foundation::NSFullUserName().to_string(),
-            objc2_foundation::NSHomeDirectory().to_string(),
-        ];
-        personal.retain(|v| !v.is_empty());
-        let mut preview =
-            ReportPreview::create(record, &logs, &description.string().to_string(), &personal)?;
+        let mut preview = ReportPreview::create(
+            record,
+            &logs,
+            &description.string().to_string(),
+            &personal_values(),
+        )?;
         if let Some((bytes, _)) = &png {
             preview = preview.with_screenshot(bytes)?;
         }
@@ -711,4 +728,16 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// The account name, full name and home folder, scrubbed from anything a
+/// tester copies or saves.
+pub(super) fn personal_values() -> Vec<String> {
+    let mut personal = vec![
+        objc2_foundation::NSUserName().to_string(),
+        objc2_foundation::NSFullUserName().to_string(),
+        objc2_foundation::NSHomeDirectory().to_string(),
+    ];
+    personal.retain(|v| !v.is_empty());
+    personal
 }

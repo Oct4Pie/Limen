@@ -388,7 +388,9 @@ define_class!(
             if let Some(sheet) = self.ivars().crash_sheet.borrow().as_ref() {
                 let board = objc2_app_kit::NSPasteboard::generalPasteboard();
                 board.clearContents();
-                unsafe { board.setString_forType(&NSString::from_str(&sheet.crash.log), objc2_app_kit::NSPasteboardTypeString); }
+                // Scrubbed like a saved report: copied text often ends up in a public issue.
+                let text = limen_app::telemetry_store::scrub_text(&sheet.crash.log, &telemetry_ui::personal_values());
+                unsafe { board.setString_forType(&NSString::from_str(&text), objc2_app_kit::NSPasteboardTypeString); }
             }
         }
 
@@ -1041,7 +1043,8 @@ define_class!(
             let index = self.create_settings_window(self.mtm()).preferences.telemetry_sharing.indexOfSelectedItem();
             let choice = if index == 2 { ConsentChoice::Granted } else { ConsentChoice::Declined };
             match self.record_telemetry_choice(choice) {
-                Ok(()) if choice == ConsentChoice::Granted => self.refresh("Thank you. Anonymous summaries will be shared."),
+                Ok(()) if choice == ConsentChoice::Granted && limen_app::telemetry::uploads_built_in() => self.refresh("Thank you. Anonymous summaries will be shared."),
+                Ok(()) if choice == ConsentChoice::Granted => self.refresh("Sharing is on. This test build doesn’t send summaries."),
                 Ok(()) => self.refresh("Anonymous summaries won’t be shared. Session history stays on this Mac."),
                 Err(error) => self.refresh(&format!("Couldn’t save your sharing choice: {error:#}")),
             }

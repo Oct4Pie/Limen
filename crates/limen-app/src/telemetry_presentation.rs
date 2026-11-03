@@ -355,7 +355,23 @@ mod tests {
         let path = dir.path().join("report.json");
         preview.save(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), preview.contents());
-        assert!(preview.save(&path).is_err());
+        // Saving again replaces the file the player chose in the save panel.
+        std::fs::write(&path, "older report").unwrap();
+        preview.save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), preview.contents());
+        // A symlink at the destination is replaced, never written through.
+        let elsewhere = dir.path().join("elsewhere.txt");
+        std::fs::write(&elsewhere, "untouched").unwrap();
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        preview.save(&link).unwrap();
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "untouched");
+        assert!(
+            !std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         let value: serde_json::Value = serde_json::from_str(preview.contents()).unwrap();
         assert_eq!(
             base64::engine::general_purpose::STANDARD

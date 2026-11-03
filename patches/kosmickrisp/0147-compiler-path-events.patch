@@ -6,6 +6,9 @@ with its detailed rejection text; emit only fixed reason classes in JSON.
 The renderer's pipeline begin/end records associate these thread-local
 observations with a context. No process-global "current pipeline" state.
 
+"MSC supports vertex/fragment stages only" (a geometry or tessellation
+stage, such as Zink's quad emulation) counts as unsupported, not other.
+
 No scheduling or compiler API changes.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41842
 
@@ -27,7 +30,7 @@ https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41842
 +   const char *category = !reason ? "none" :
 +      strstr(reason, "worker") ? "worker" :
 +      strstr(reason, "transform feedback") ? "transform-feedback" :
-+      strstr(reason, "unsupported") ? "unsupported" : "other";
++      strstr(reason, "unsupported") || strstr(reason, "stages only") ? "unsupported" : "other";
 +   char line[320];
 +   int size = snprintf(line, sizeof(line),
 +      "LIMEN_SHADER_COMPILE:{\"worker\":%u,\"thread\":%llu,\"path\":\"%s\",\"stages\":%u,\"reason\":\"%s\"}\n",

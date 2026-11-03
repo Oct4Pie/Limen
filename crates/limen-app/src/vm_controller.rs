@@ -406,6 +406,14 @@ impl VmController {
     }
 
     #[must_use]
+    /// The log folder of the VM session a game session ran in, if still kept.
+    pub fn session_log_for(&self, started_unix_seconds: u64) -> Option<PathBuf> {
+        let root = self.session_logs_root.as_ref()?;
+        crate::session_log::folder_for(root, started_unix_seconds).unwrap_or_else(|error| {
+            eprintln!("Session log lookup failed: {error:#}");
+            None
+        })
+    }
     pub fn session_log_path(&self) -> Option<&std::path::Path> {
         self.session_log
             .as_ref()
