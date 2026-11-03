@@ -14,11 +14,12 @@ import {
   seenEvents, sourceCaps, sourceConfigs,
 } from "./db/schema";
 import { RAW_VERSION, type RawLine } from "./rebuild";
+import { MAX_REPORT, REPORT_ID, report, reportKey, reportMetadata } from "./reports";
 import { titleDetail, titleList, titleSummary } from "./titles";
 import { type UploadBatch, validateBatch } from "./validate";
 
 /** Bindings that a misconfigured deploy may lack; every use fails closed. */
-type Optional = "UPLOAD_LIMIT" | "GLOBAL_UPLOAD_LIMIT" | "READ_LIMIT" | "ADMIN_TOKEN" | "SOURCE_TAG_SECRET";
+type Optional = "UPLOAD_LIMIT" | "GLOBAL_UPLOAD_LIMIT" | "READ_LIMIT" | "REPORT_LIMIT" | "ADMIN_TOKEN" | "SOURCE_TAG_SECRET";
 /** The Worker's bindings, generated from wrangler.jsonc into worker-configuration.d.ts. */
 export type Env = Omit<Cloudflare.Env, Optional> & Partial<Pick<Cloudflare.Env, Optional>>;
 type App = { Bindings: Env; Variables: { now: number; db: Database } };
@@ -30,9 +31,9 @@ const PUBLIC = { ...NO_STORE, "access-control-allow-origin": "*", "cache-control
 const UNAVAILABLE = { ...NO_STORE, "retry-after": "3600" };
 const retryAfter = (seconds: number) => ({ ...NO_STORE, "retry-after": String(seconds) });
 
-async function readBody(request: Request): Promise<Uint8Array | null> {
+async function readBody(request: Request, max = MAX_BODY): Promise<Uint8Array | null> {
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY || !request.body) return declared > MAX_BODY ? null : new Uint8Array();
+  if (declared > max || !request.body) return declared > max ? null : new Uint8Array();
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -40,7 +41,7 @@ async function readBody(request: Request): Promise<Uint8Array | null> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_BODY) {
+    if (size > max) {
       await reader.cancel();
       return null;
     }
@@ -177,6 +178,54 @@ async function acceptEvents(c: Context<App, "/v1/events", UploadInput>) {
   );
 }
 
+/** One tester's report, stored whole in R2 for developers; see src/reports.ts. */
+async function acceptReport(c: Context<App>) {
+  const { env } = c;
+  const { db, now } = c.var;
+  if (!(c.req.header("content-type") ?? "").startsWith("application/json")) {
+    return c.json({ error: "expected application/json" }, 415, NO_STORE);
+  }
+  if (env.REPORTS_ENABLED === "false") return c.json({ error: "reports paused" }, 503, UNAVAILABLE);
+  if (!env.REPORT_LIMIT || !env.GLOBAL_UPLOAD_LIMIT) return c.json({ error: "reports unavailable" }, 503, UNAVAILABLE);
+  const address = c.req.header("cf-connecting-ip");
+  if (!address) return c.json({ error: "forbidden" }, 403, NO_STORE);
+  if (!(await env.REPORT_LIMIT.limit({ key: address })).success) {
+    return c.json({ error: "too many reports" }, 429, retryAfter(60));
+  }
+  const day = dayNumber(now);
+  if (!(await env.GLOBAL_UPLOAD_LIMIT.limit({ key: "all" })).success) {
+    await countRejects(db, day, { "report-global-limit": 1 });
+    return c.json({ error: "too many reports" }, 429, retryAfter(300));
+  }
+  const paused = await db.select({ value: controls.value }).from(controls).where(eq(controls.name, "reports")).get();
+  if (paused?.value === "paused") return c.json({ error: "reports paused" }, 503, UNAVAILABLE);
+  let parsed: unknown;
+  try {
+    const bytes = await readBody(c.req.raw, MAX_REPORT);
+    if (bytes === null) {
+      await countRejects(db, day, { "report-too-large": 1 });
+      return c.json({ error: "report too large" }, 413, NO_STORE);
+    }
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
+  } catch {
+    parsed = null;
+  }
+  const checked = report.safeParse(parsed);
+  if (!checked.success) {
+    await countRejects(db, day, { "report-invalid": 1 });
+    return c.json({ error: "invalid report" }, 400, NO_STORE);
+  }
+  const value = checked.data;
+  // The ID is the app's; a second report under it is refused, never replaced.
+  const stored = await env.RAW.put(reportKey(value.report_id), JSON.stringify(value), {
+    onlyIf: new Headers({ "if-none-match": "*" }),
+    httpMetadata: { contentType: "application/json" },
+    customMetadata: reportMetadata(value),
+  });
+  if (!stored) return c.json({ error: "report already sent" }, 409, NO_STORE);
+  return c.json({ id: value.report_id }, 201, NO_STORE);
+}
+
 function authorized(header: string | undefined, env: Env): boolean {
   const token = env.ADMIN_TOKEN;
   if (!token || token.length < 32 || !header?.startsWith("Bearer ")) return false;
@@ -231,9 +280,32 @@ export function createApp(clock: () => number = Date.now) {
       const id = appId(c.req.param("id"));
       if (!authorized(c.req.header("authorization"), c.env) || !id) return c.json({ error: "not found" }, 404, NO_STORE);
       return c.json(await titleDetail(c.var.db, id, dayNumber(c.var.now)), 200, NO_STORE);
+    })
+    .post("/v1/reports", acceptReport)
+    .get("/v1/admin/reports", readLimit, async (c) => {
+      if (!authorized(c.req.header("authorization"), c.env)) return c.json({ error: "not found" }, 404, NO_STORE);
+      const reports = [];
+      let cursor: string | undefined;
+      do {
+        const listing = await c.env.RAW.list({ prefix: "reports/", cursor, limit: 1000, include: ["customMetadata"] });
+        for (const o of listing.objects) {
+          reports.push({ id: o.key.slice(8, -5), sent: o.uploaded.toISOString(), bytes: o.size, ...o.customMetadata });
+        }
+        cursor = listing.truncated ? listing.cursor : undefined;
+      } while (cursor);
+      reports.sort((a, b) => b.sent.localeCompare(a.sent));
+      return c.json({ reports }, 200, NO_STORE);
+    })
+    .get("/v1/admin/reports/:id", readLimit, async (c) => {
+      const id = c.req.param("id").replaceAll("-", "").toUpperCase();
+      const object = authorized(c.req.header("authorization"), c.env) && REPORT_ID.test(id)
+        ? await c.env.RAW.get(reportKey(id)) : null;
+      if (!object) return c.json({ error: "not found" }, 404, NO_STORE);
+      return c.body(object.body, 200, NO_STORE);
     });
   // Outside the typed chain: an `all` route would hide `$post` from clients.
   app.all("/v1/events", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
+  app.all("/v1/reports", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
   app.notFound((c) => c.json({ error: "not found" }, 404, NO_STORE));
   return app;
 }
@@ -317,6 +389,14 @@ export async function retain(env: Env, now: number): Promise<void> {
     db.delete(dailyReports).where(lt(dailyReports.day, old)),
     db.delete(configs).where(notInArray(configs.config_id, db.selectDistinct({ id: dailyStats.config_id }).from(dailyStats))),
   ]);
+  const reportCutoff = now - setting(env.REPORT_RETENTION_DAYS, 30) * 86_400_000;
+  let reportCursor: string | undefined;
+  do {
+    const listing = await env.RAW.list({ prefix: "reports/", cursor: reportCursor, limit: 1000 });
+    const expired = listing.objects.filter((o) => o.uploaded.getTime() < reportCutoff).map((o) => o.key);
+    if (expired.length) await env.RAW.delete(expired);
+    reportCursor = listing.truncated ? listing.cursor : undefined;
+  } while (reportCursor);
   // Sweep a month of expired day prefixes, so a missed run is caught up later.
   for (let age = rawDays + 1; age <= rawDays + 31; age += 1) {
     const prefix = `raw/${new Date(now - age * 86_400_000).toISOString().slice(0, 10)}/`;

@@ -1,4 +1,4 @@
-//! Private telemetry persistence, strict upload consent, and preview-only reports.
+//! Private telemetry persistence, strict upload consent, and tester-reviewed reports.
 use crate::telemetry::{
     ConsentChoice, ConsentRecord, ConsentRequired, PRIVACY_VERSION, SCHEMA_VERSION, SessionRecord,
     UploadEvent,
@@ -506,6 +506,21 @@ fn run_upload_command(
     body: &[u8],
     keep_running: &dyn Fn() -> bool,
 ) -> Result<()> {
+    let status = run_curl(command, body, keep_running, Duration::from_secs(16))?;
+    ensure!(
+        (200..300).contains(&status),
+        "telemetry upload failed; retained for a later retry"
+    );
+    Ok(())
+}
+
+/// Runs one bounded curl whose `--write-out` is the HTTP status, and returns it.
+fn run_curl(
+    command: &mut Command,
+    body: &[u8],
+    keep_running: &dyn Fn() -> bool,
+    timeout: Duration,
+) -> Result<u16> {
     ensure!(keep_running(), "telemetry upload cancelled");
     // An unlinked private file avoids an uncancellable pipe write when the
     // child is waiting on DNS/TLS or does not consume its input.
@@ -520,7 +535,7 @@ fn run_upload_command(
             .stderr(Stdio::null())
             .spawn()?,
     );
-    let deadline = Instant::now() + Duration::from_secs(16);
+    let deadline = Instant::now() + timeout;
     let status = loop {
         ensure!(keep_running(), "telemetry upload cancelled");
         ensure!(Instant::now() < deadline, "telemetry upload timed out");
@@ -540,11 +555,11 @@ fn run_upload_command(
     let http_status = std::str::from_utf8(&output)
         .ok()
         .and_then(|s| s.parse::<u16>().ok());
-    ensure!(
-        status.success() && http_status.is_some_and(|status| (200..300).contains(&status)),
-        "telemetry upload failed; retained for a later retry"
-    );
-    Ok(())
+    // curl --fail exits 22 on an HTTP error but still writes the status.
+    match http_status {
+        Some(code) if status.success() || status.code() == Some(22) => Ok(code),
+        _ => bail!("telemetry upload failed; retained for a later retry"),
+    }
 }
 
 fn validate_endpoint(endpoint: &str) -> Result<()> {
@@ -627,9 +642,10 @@ fn json_files(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Immutable exact JSON preview. The caller displays `contents()`, then saves or
-/// sends these exact bytes only after a separate user action. No send method.
+/// sends these exact bytes only after a separate user action.
 pub struct ReportPreview {
     json: String,
+    id: String,
 }
 impl ReportPreview {
     /// Attach only a user-selected, metadata-free PNG produced by the native UI.
@@ -672,19 +688,73 @@ impl ReportPreview {
             })
             .collect::<std::collections::BTreeMap<_, _>>();
         let summary = serde_json::to_value(record)?;
+        let id = report_id()?;
         let mut value = serde_json::json!({
             "schema_version": SCHEMA_VERSION,
+            "report_id": id,
             "summary": summary,
             "description": scrub_text(&description.chars().take(8192).collect::<String>(), personal_values),
             "logs": logs,
         });
         scrub_json(&mut value, personal_values);
         let json = serde_json::to_string_pretty(&value)?;
-        Ok(Self { json })
+        Ok(Self { json, id })
     }
     #[must_use]
     pub fn contents(&self) -> &str {
         &self.json
+    }
+    /// The ID a tester quotes, as `XXXXX-XXXXX`.
+    #[must_use]
+    pub fn display_id(&self) -> String {
+        format!("{}-{}", &self.id[..5], &self.id[5..])
+    }
+    /// Sends exactly `contents()` to the report endpoint. Call off the main
+    /// thread, only after the tester chose Send Report. A report the service
+    /// already holds under this ID counts as sent, so retrying is safe.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the endpoint is invalid, the upload is cancelled
+    /// or times out, or the service refuses the report.
+    pub fn send(&self, endpoint: &str, keep_running: &dyn Fn() -> bool) -> Result<()> {
+        validate_endpoint(endpoint)?;
+        ensure!(self.json.len() <= MAX_REPORT_BYTES, "report too large");
+        let status = run_curl(
+            limen_host_tools::env::command("/usr/bin/curl").args([
+                "--disable",
+                "--silent",
+                "--show-error",
+                "--fail",
+                "--proto",
+                "=https",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "90",
+                "--max-redirs",
+                "0",
+                "--request",
+                "POST",
+                "--header",
+                "Content-Type: application/json",
+                "--data-binary",
+                "@-",
+                "--output",
+                "/dev/null",
+                "--write-out",
+                "%{http_code}",
+                endpoint,
+            ]),
+            self.json.as_bytes(),
+            keep_running,
+            Duration::from_secs(92),
+        )?;
+        ensure!(
+            status == 201 || status == 409,
+            "the report service answered {status}"
+        );
+        Ok(())
     }
     /// Writes the report beside `path` and renames it into place, so a file
     /// the player chose to replace is swapped whole and a symlink at `path`
@@ -705,6 +775,22 @@ impl ReportPreview {
         file.persist(path).map_err(|error| error.error)?;
         Ok(())
     }
+}
+
+/// The service's limit (services/telemetry/src/reports.ts).
+const MAX_REPORT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Ten characters from an alphabet without 0, O, 1 or I (about 50 bits).
+fn report_id() -> Result<String> {
+    const ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let mut bytes = [0_u8; 10];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .context("could not read the system random source")?;
+    Ok(bytes
+        .iter()
+        .map(|b| char::from(ALPHABET[usize::from(b % 32)]))
+        .collect())
 }
 
 fn tail(text: &str, bytes: usize) -> String {
@@ -1194,6 +1280,63 @@ mod tests {
         ] {
             assert!(!preview.contents().contains(secret), "{secret}");
         }
+    }
+    #[test]
+    fn a_report_carries_the_shape_and_id_the_report_service_accepts() {
+        let preview = ReportPreview::create(&record(), &[(String::new(), "log".into())], "", &[])
+            .unwrap()
+            .with_screenshot(b"\x89PNG\r\n\x1a\nrest")
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(preview.contents()).unwrap();
+        // services/telemetry/src/reports.ts rejects any other top-level key.
+        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(
+            keys,
+            [
+                "description",
+                "logs",
+                "report_id",
+                "schema_version",
+                "screenshot",
+                "summary"
+            ]
+        );
+        let id = value["report_id"].as_str().unwrap();
+        assert!(
+            id.len() == 10
+                && id
+                    .bytes()
+                    .all(|b| b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ".contains(&b))
+        );
+        assert_eq!(preview.display_id(), format!("{}-{}", &id[..5], &id[5..]));
+        assert_eq!(
+            value["logs"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["log-1"]
+        );
+        let other = ReportPreview::create(&record(), &[], "", &[]).unwrap();
+        assert_ne!(other.display_id(), preview.display_id());
+    }
+    #[test]
+    fn curl_reports_the_http_status_of_a_refused_request() {
+        let status = |code: &str, exit: &str| {
+            run_curl(
+                Command::new("/bin/sh").args(["-c", &format!("printf {code}; exit {exit}")]),
+                b"{}",
+                &|| true,
+                Duration::from_secs(5),
+            )
+        };
+        assert_eq!(status("201", "0").unwrap(), 201);
+        assert_eq!(status("409", "22").unwrap(), 409);
+        assert!(status("000", "7").is_err());
+        assert_eq!(
+            crate::telemetry::report_endpoint().is_some(),
+            crate::telemetry::uploads_built_in()
+        );
     }
     #[test]
     fn endpoint_and_symlink_refusals_are_non_destructive() {

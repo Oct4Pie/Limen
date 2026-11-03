@@ -350,3 +350,57 @@ describe("rebuilding and reporting", () => {
     expect(await n("SELECT COUNT(*) AS n FROM daily_reports")).toBe(1);
   });
 });
+
+describe("problem reports", () => {
+  const TOKEN = { authorization: "Bearer test-admin-token-0123456789abcdef0123456789" };
+  function sample(overrides: Record<string, unknown> = {}) {
+    return {
+      schema_version: 1, report_id: "ABCDE23456",
+      summary: { identity: { steam_app_id: 570 }, outcomes: [{ class: "game-crash", elapsed_ms: 1, evidence: "x" }] },
+      description: "It froze on the menu.", logs: { "log-1": "line one\nline two" }, ...overrides,
+    };
+  }
+  function send(body: unknown, ip = address()) {
+    return handle(new Request("https://telemetry.example/v1/reports", {
+      method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }), env, NOW);
+  }
+
+  it("stores a report once, without the caller, for admins only", async () => {
+    const first = await send(sample(), "203.0.113.7");
+    expect(first.status).toBe(201);
+    expect(await first.json()).toEqual({ id: "ABCDE23456" });
+    expect((await send(sample({ description: "replaced?" }))).status).toBe(409);
+    const object = await env.RAW.get("reports/ABCDE23456.json");
+    const text = await object!.text();
+    expect(text).toContain("It froze on the menu.");
+    expect(text).not.toContain("203.0.113.7");
+    expect(object!.customMetadata).toEqual({ steam_app_id: "570", outcome: "game-crash", screenshot: "0" });
+    expect((await get("/v1/admin/reports")).status).toBe(404);
+    expect((await get("/v1/admin/reports/ABCDE-23456")).status).toBe(404);
+    const list = await get("/v1/admin/reports", TOKEN);
+    expect(list.body.reports).toMatchObject([{ id: "ABCDE23456", steam_app_id: "570", outcome: "game-crash" }]);
+    const one = await get("/v1/admin/reports/abcde-23456", TOKEN);
+    expect(one.body.description).toBe("It froze on the menu.");
+  });
+
+  it("rejects anything outside the app's report shape", async () => {
+    for (const bad of [
+      sample({ report_id: "abcde23456" }), sample({ report_id: "ABCDE2345O" }), sample({ extra: 1 }),
+      sample({ logs: { "../x": "y" } }), sample({ screenshot: { format: "png", base64: "not base64!" } }), "{",
+    ]) {
+      expect((await send(bad)).status).toBe(400);
+    }
+    expect((await env.RAW.list({ prefix: "reports/" })).objects).toHaveLength(0);
+  });
+
+  it("limits reports per address and deletes them after the retention period", async () => {
+    const ip = address();
+    expect((await send(sample({ report_id: "AAAAA22222" }), ip)).status).toBe(201);
+    expect((await send(sample({ report_id: "AAAAA22223" }), ip)).status).toBe(201);
+    expect((await send(sample({ report_id: "AAAAA22224" }), ip)).status).toBe(429);
+    await retain(env, Date.now() + 31 * DAY);
+    expect((await env.RAW.list({ prefix: "reports/" })).objects).toHaveLength(0);
+  });
+});

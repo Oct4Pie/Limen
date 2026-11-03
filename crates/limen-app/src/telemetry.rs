@@ -20,6 +20,15 @@ pub fn uploads_built_in() -> bool {
     crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT.is_some()
 }
 
+/// The same service's `/v1/reports` address, for reports a tester chooses to
+/// send. None when the build has no service address.
+#[must_use]
+pub fn report_endpoint() -> Option<String> {
+    crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT
+        .and_then(|events| events.strip_suffix("/v1/events"))
+        .map(|base| format!("{base}/v1/reports"))
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConsentChoice {

@@ -472,11 +472,17 @@ image with **Include a Screenshot** (Limen doesn't take one for you), then
 choose **Preview Report**. Limen removes common personal details from the
 text and shows **Review Your Report**. Recent logs may include activity from
 other games, and a screenshot's contents aren't scrubbed, so check the whole
-report and image. **Details…** shows exactly what's saved; then choose
-**Save Report…**.
+report and image. **Details…** shows exactly what's sent.
 
-Saving works without sharing permission or an internet connection. There is
-no **Send** button: the report stays on your Mac until you share it yourself.
+Choose **Send Report** to send it to the Limen developers. Limen shows a
+report ID, such as `7KQ3M-X9TWD`; quote it if you open an issue about the
+problem. Sent reports, logs included, are read only by the developers and
+deleted after 30 days. Sending a report doesn't need summary sharing turned
+on.
+
+To keep a copy instead, or with no internet connection, choose
+**Save Report…**. A saved report stays on your Mac until you share it
+yourself.
 
 ### 4. Send it
 

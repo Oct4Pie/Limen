@@ -304,9 +304,9 @@ in Library.
 ### Problem reports
 
 Choose **Help → Report a Problem…**, or **…** → **Report a Problem…** for the
-selected app in Library, to make a report that stays on your Mac until you
-share it yourself. [Make a report](TROUBLESHOOTING.md#3-make-a-report) walks
-through it.
+selected app in Library. You review the report, then send it to the Limen
+developers or save it on your Mac.
+[Make a report](TROUBLESHOOTING.md#3-make-a-report) walks through it.
 
 ## Shared folders and clipboard
 

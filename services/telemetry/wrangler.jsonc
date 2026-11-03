@@ -23,7 +23,9 @@
   "ratelimits": [
     { "name": "UPLOAD_LIMIT", "namespace_id": "4101", "simple": { "limit": 4, "period": 60 } },
     { "name": "GLOBAL_UPLOAD_LIMIT", "namespace_id": "4102", "simple": { "limit": 600, "period": 60 } },
-    { "name": "READ_LIMIT", "namespace_id": "4103", "simple": { "limit": 60, "period": 60 } }
+    { "name": "READ_LIMIT", "namespace_id": "4103", "simple": { "limit": 60, "period": 60 } },
+    // Problem reports are rare and large: two a minute per address.
+    { "name": "REPORT_LIMIT", "namespace_id": "4104", "simple": { "limit": 2, "period": 60 } }
   ],
   // Values are set with `wrangler secret put`; listed here so `wrangler types`
   // declares them.
@@ -32,10 +34,13 @@
     // "false" rejects uploads with 503. Without a deploy, use the D1
     // `controls` row instead.
     "UPLOADS_ENABLED": "true",
+    // "false" rejects problem reports with 503 (or the `reports` controls row).
+    "REPORTS_ENABLED": "true",
     // The app does not send proofs yet; turn on only after it does.
     "REQUIRE_PROOF_OF_WORK": "false",
     "PROOF_OF_WORK_BITS": "20",
     "RAW_RETENTION_DAYS": "30",
+    "REPORT_RETENTION_DAYS": "30",
     "AGGREGATE_RETENTION_DAYS": "730",
     "PUBLIC_MINIMUM_SESSIONS": "5",
     "PUBLIC_MINIMUM_SOURCES": "3",

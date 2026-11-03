@@ -1,4 +1,4 @@
-//! Native, local-only history and explicit problem-report export.
+//! Native history, and problem reports the tester reviews, then sends or saves.
 use super::{
     AppDelegate, Context, DefinedClass, LibrarySnapshot, MainThreadMarker, MainThreadOnly,
     NSButton, NSFont, NSImage, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPoint, NSPopUpButton,
@@ -115,10 +115,28 @@ fn report_form(
     (form, description, screenshot)
 }
 
+/// What the tester chose on Review Your Report.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewChoice {
+    Send,
+    Save,
+    Details,
+    Cancel,
+}
+fn review_choice(response: isize, can_send: bool) -> ReviewChoice {
+    match (response, can_send) {
+        (1000, true) => ReviewChoice::Send,
+        (1000, false) | (1002, true) => ReviewChoice::Save,
+        (1002, false) | (1003, true) => ReviewChoice::Details,
+        _ => ReviewChoice::Cancel,
+    }
+}
+
 fn report_review(
     mtm: MainThreadMarker,
     preview: &ReportPreview,
     image: Option<&NSImage>,
+    can_send: bool,
 ) -> Retained<NSAlert> {
     let height = if image.is_some() { 540.0 } else { 360.0 };
     let content = NSView::initWithFrame(
@@ -141,14 +159,22 @@ fn report_review(
         view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         content.addSubview(&view);
     }
-    // No report endpoint is configured. The summary receiver is not a report
-    // destination, and this flow has no network method or Send button.
-    let review = alert(
-        mtm,
-        "Review Your Report",
-        "Check this report and any screenshot for personal information. Details… shows the exact saved contents.",
-        &["Save Report…", "Cancel", "Details…"],
-    );
+    // Send appears only when the build has the report service's address.
+    let review = if can_send {
+        alert(
+            mtm,
+            "Review Your Report",
+            "Check this report and any screenshot for personal information. Send Report shares it, logs included, with the Limen developers, who delete it after 30 days. Details… shows exactly what’s sent.",
+            &["Send Report", "Cancel", "Save Report…", "Details…"],
+        )
+    } else {
+        alert(
+            mtm,
+            "Review Your Report",
+            "Check this report and any screenshot for personal information. Details… shows the exact saved contents.",
+            &["Save Report…", "Cancel", "Details…"],
+        )
+    };
     review.setAccessoryView(Some(&content));
     review
 }
@@ -207,13 +233,27 @@ pub(super) fn check_offscreen(mtm: MainThreadMarker) -> Result<()> {
         "The app froze when I opened the menu.",
         &[],
     )?;
-    let review = report_review(mtm, &preview, None);
+    let review = report_review(mtm, &preview, None, false);
     anyhow::ensure!(
         review
             .buttons()
             .iter()
-            .all(|b| b.title().to_string() != "Send"),
-        "report unexpectedly offers network submission"
+            .all(|b| !b.title().to_string().starts_with("Send")),
+        "report offers sending without a report service"
+    );
+    let sendable = report_review(mtm, &preview, None, true);
+    anyhow::ensure!(
+        sendable
+            .buttons()
+            .iter()
+            .map(|b| b.title().to_string())
+            .collect::<Vec<_>>()
+            == ["Send Report", "Cancel", "Save Report…", "Details…"]
+            && review_choice(1000, true) == ReviewChoice::Send
+            && review_choice(1002, true) == ReviewChoice::Save
+            && review_choice(1000, false) == ReviewChoice::Save
+            && review_choice(1002, false) == ReviewChoice::Details,
+        "report review buttons changed"
     );
     // SAFETY: these are AppKit-owned objects on the main thread.
     if let (Some(layout), Some(container)) = (unsafe { text.layoutManager() }, unsafe {
@@ -562,11 +602,16 @@ impl AppDelegate {
     #[allow(clippy::too_many_lines)] // A single explicit prepare/preview/export flow owns the frozen bytes.
     fn report_record(&self, record: &SessionRecord) -> Result<()> {
         let mtm = self.mtm();
+        let endpoint = limen_app::telemetry::report_endpoint();
         let (form, description, screenshot) = report_form(mtm);
         let prepare = alert(
             mtm,
             "Report a Problem",
-            "Describe what happened (optional). You’ll review the report before saving it.",
+            if endpoint.is_some() {
+                "Describe what happened (optional). You’ll review the report before sending it."
+            } else {
+                "Describe what happened (optional). You’ll review the report before saving it."
+            },
             &["Preview Report", "Cancel"],
         );
         prepare.setAccessoryView(Some(&form));
@@ -632,11 +677,25 @@ impl AppDelegate {
         if let Some((bytes, _)) = &png {
             preview = preview.with_screenshot(bytes)?;
         }
-        let review = report_review(mtm, &preview, png.as_ref().map(|(_, image)| &**image));
+        let review = report_review(
+            mtm,
+            &preview,
+            png.as_ref().map(|(_, image)| &**image),
+            endpoint.is_some(),
+        );
+        let preview = std::sync::Arc::new(preview);
         loop {
-            match review.runModal() {
-                1000 => {}
-                1002 => {
+            match review_choice(review.runModal(), endpoint.is_some()) {
+                ReviewChoice::Save => {}
+                ReviewChoice::Send => {
+                    if let Some(endpoint) = &endpoint
+                        && self.send_report(&preview, endpoint)?
+                    {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                ReviewChoice::Details => {
                     let (scroll, _) = text_view(
                         mtm,
                         NSRect::new(NSPoint::ZERO, NSSize::new(640.0, 360.0)),
@@ -646,14 +705,14 @@ impl AppDelegate {
                     let details = alert(
                         mtm,
                         "Report Details",
-                        "These are the exact contents of the saved report.",
+                        "These are the exact contents of the report.",
                         &["Done"],
                     );
                     details.setAccessoryView(Some(&scroll));
                     details.runModal();
                     continue;
                 }
-                _ => return Ok(()),
+                ReviewChoice::Cancel => return Ok(()),
             }
             let panel = NSSavePanel::savePanel(mtm);
             panel.setTitle(Some(&NSString::from_str("Save Report")));
@@ -677,6 +736,85 @@ impl AppDelegate {
                 continue;
             }
             return Ok(());
+        }
+    }
+
+    /// Sends on a worker thread behind a cancellable "Sending" alert. Returns
+    /// whether the report was sent; on failure the tester is back on Review.
+    fn send_report(&self, preview: &std::sync::Arc<ReportPreview>, endpoint: &str) -> Result<bool> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mtm = self.mtm();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (done, result) = std::sync::mpsc::channel();
+        {
+            let (preview, stop, endpoint) = (preview.clone(), stop.clone(), endpoint.to_owned());
+            std::thread::Builder::new()
+                .name("limen-report-send".into())
+                .spawn(move || {
+                    let _ = done.send(preview.send(&endpoint, &|| !stop.load(Ordering::Acquire)));
+                })?;
+        }
+        let progress = alert(
+            mtm,
+            "Sending Report…",
+            "This can take a minute when the report has a screenshot.",
+            &["Cancel"],
+        );
+        progress.layout();
+        let window = progress.window();
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        let session = app.beginModalSessionForWindow(&window);
+        let sent = loop {
+            if let Ok(sent) = result.try_recv() {
+                break Some(sent);
+            }
+            // SAFETY: `session` came from beginModalSessionForWindow and is
+            // ended exactly once below.
+            if unsafe { app.runModalSession(session) } != objc2_app_kit::NSModalResponseContinue {
+                stop.store(true, Ordering::Release);
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        };
+        // SAFETY: as above; the session is still open.
+        unsafe { app.endModalSession(session) };
+        window.orderOut(None);
+        match sent {
+            None => Ok(false),
+            Some(Err(error)) => {
+                eprintln!("Send report: {error:#}");
+                alert(
+                    mtm,
+                    "Couldn’t Send Report",
+                    "Check your internet connection and try again, or choose Save Report… to keep a copy.",
+                    &["OK"],
+                )
+                .runModal();
+                Ok(false)
+            }
+            Some(Ok(())) => {
+                let id = preview.display_id();
+                let thanks = alert(
+                    mtm,
+                    "Report Sent",
+                    &format!(
+                        "Thank you. Your report ID is {id}. Mention it if you contact the Limen developers about this problem."
+                    ),
+                    &["Done", "Copy ID"],
+                );
+                if thanks.runModal() == 1001 {
+                    let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+                    board.clearContents();
+                    // SAFETY: a string for the standard string type on the main thread.
+                    unsafe {
+                        board.setString_forType(
+                            &NSString::from_str(&id),
+                            objc2_app_kit::NSPasteboardTypeString,
+                        );
+                    }
+                }
+                Ok(true)
+            }
         }
     }
 
