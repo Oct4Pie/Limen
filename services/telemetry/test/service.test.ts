@@ -11,6 +11,7 @@ const DAY = 86_400_000;
 type Event = typeof fixture & Record<string, unknown>;
 
 beforeEach(async () => {
+  await caches.default.delete(new Request("https://telemetry.example/cache/recommendations-v1/5/3"));
   await env.DB.batch(["seen_events", "configs", "daily_stats", "daily_exceptions", "source_caps", "source_configs",
     "daily_app_sources", "daily_sources", "daily_rejects", "daily_reports", "controls"]
     .map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
@@ -104,6 +105,51 @@ describe("public answers", () => {
   async function sessions(count: number, overrides: Record<string, unknown>) {
     for (let i = 0; i < count; i += 1) await post([event(overrides)]);
   }
+
+  it("publishes one cached all-game document, with private below-floor developer results", async () => {
+    await sessions(1, { steam_app_id: 12210, requested_route: "dxmt" });
+    expect((await get("/v1/admin/recommendations")).status).toBe(404);
+    const admin = await get("/v1/admin/recommendations", { authorization: `Bearer ${env.ADMIN_TOKEN}` });
+    expect(admin.headers.get("cache-control")).toBe("no-store");
+    expect(admin.body.games[0].working).toMatchObject({ sessions: 1, worked: 1, median: "90-up", settings: { route: "dxmt" } });
+    let publicDoc = await get("/v1/recommendations");
+    expect(publicDoc.status).toBe(200);
+    expect(publicDoc.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(publicDoc.body.games).toEqual([]);
+    await sessions(4, { steam_app_id: 12210, requested_route: "dxmt" });
+    // A cache hit remains unchanged even after D1 changes, including query strings.
+    expect((await get("/v1/recommendations?ignored=1")).body).toEqual(publicDoc.body);
+    await caches.default.delete(new Request("https://telemetry.example/cache/recommendations-v1/5/3"));
+    publicDoc = await get("/v1/recommendations");
+    expect(publicDoc.body.games[0].working.sessions).toBe(5);
+    await sessions(7, { steam_app_id: 12210, requested_route: "dxvk-kosmickrisp", outcome: "game-crash", outcomes: ["game-crash"] });
+    const uncached = await get("/v1/admin/recommendations", { authorization: `Bearer ${env.ADMIN_TOKEN}` });
+    expect(uncached.body.games[0].popular.settings.route).toBe("dxvk-kosmickrisp");
+    expect(uncached.body.games[0].working.settings.route).toBe("dxmt");
+  });
+
+  it("keeps both public floors and limits even on recommendation cache hits", async () => {
+    await post(Array.from({ length: 5 }, () => event({ steam_app_id: 730 })), { ip: address() });
+    expect((await get("/v1/recommendations")).body.games).toEqual([]);
+    const request = new Request("https://telemetry.example/v1/recommendations", { headers: { "cf-connecting-ip": address() } });
+    expect((await handle(request, { ...env, READ_LIMIT: undefined }, NOW)).status).toBe(503);
+    expect((await handle(request, { ...env, READ_LIMIT: { limit: async () => ({ success: false }) } as RateLimit }, NOW)).status).toBe(429);
+  });
+
+  it("bounds the document at the 2000 most-played qualifying games", async () => {
+    const day = Math.floor(NOW / DAY);
+    await env.DB.prepare("INSERT INTO configs(config_id, route, settings) VALUES ('one','dxvk-kosmickrisp',?)")
+      .bind(JSON.stringify({ route: "dxvk-kosmickrisp", faster_shader_preparation: null, background_shader_mode: null, compute_at_load: null, cold_draws: null })).run();
+    await env.DB.prepare(`WITH RECURSIVE ids(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM ids WHERE x<2001)
+      INSERT INTO daily_stats(day,app_id,config_id,runtime_version,sessions,worked,clean_exit)
+      SELECT ?,x,'one','5',x+5,x+5,x+5 FROM ids`).bind(day).run();
+    await env.DB.prepare(`INSERT INTO daily_sources(day,app_id,config_id,sources)
+      SELECT day,app_id,config_id,3 FROM daily_stats`).run();
+    const result = await get("/v1/recommendations");
+    expect(result.body.games).toHaveLength(2000);
+    expect(result.body.games[0].steam_app_id).toBe(2);
+    expect(result.body.games.at(-1).steam_app_id).toBe(2001);
+  });
 
   it("shows popular and working settings only with enough sessions behind them", async () => {
     const dxvk = { steam_app_id: 12210, requested_route: "dxvk-kosmickrisp", windows_exception: null };

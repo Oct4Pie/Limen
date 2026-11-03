@@ -28,6 +28,21 @@ describe("typed client", () => {
     // @ts-expect-error a batch needs its schema version
     await client.v1.events.$post({ json: { events: [] } });
   });
+
+  it("types both recommendation documents", async () => {
+    const headers = { "cf-connecting-ip": "203.0.113.71" };
+    const response = await client.v1.recommendations.$get({}, { headers });
+    expect(response.status).toBe(200);
+    if (response.status === 200) {
+      const body = await response.json();
+      expectTypeOf<(typeof body.games)[number]["steam_app_id"]>().toEqualTypeOf<number>();
+      expect(body.games).toEqual([]);
+    }
+    const admin = await client.v1.admin.recommendations.$get({}, { headers: { ...headers, authorization: `Bearer ${env.ADMIN_TOKEN}` } });
+    expect(admin.status).toBe(200);
+    if (admin.status === 200) expect((await admin.json()).window_days).toBe(90);
+    expect(admin.headers.get("cache-control")).toBe("no-store");
+  });
 });
 
 describe("routing", () => {

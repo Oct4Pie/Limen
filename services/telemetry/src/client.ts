@@ -8,6 +8,7 @@ import type { AppType } from "./index";
 
 export type { AppType };
 export type { UploadBatch, UploadEvent } from "./validate";
+export type { Recommendations } from "./recommendations";
 
 export function telemetryClient(baseUrl: string, options?: Parameters<typeof hc>[1]) {
   return hc<AppType>(baseUrl, options);

@@ -16,6 +16,7 @@ import {
 import { RAW_VERSION, type RawLine } from "./rebuild";
 import { MAX_REPORT, REPORT_ID, report, reportKey, reportMetadata } from "./reports";
 import { titleDetail, titleList, titleSummary } from "./titles";
+import { recommendations, type Recommendations } from "./recommendations";
 import { type UploadBatch, validateBatch } from "./validate";
 
 /** Bindings that a misconfigured deploy may lack; every use fails closed. */
@@ -266,6 +267,26 @@ export function createApp(clock: () => number = Date.now) {
       await next();
     })
     .post("/v1/events", acceptEvents)
+    .options("/v1/recommendations", preflight)
+    .get("/v1/recommendations", readLimit, async (c) => {
+      // Ignore query strings and caller headers: everyone gets one document.
+      // Include floors in the internal key so a policy change cannot reuse a
+      // document produced with lower floors from an earlier deploy.
+      const floor = minimum(c.env);
+      const key = new Request(new URL(`/cache/recommendations-v1/${floor.sessions}/${floor.sources}`, c.req.url));
+      const cached = await caches.default.match(key);
+      if (cached) return c.json(await cached.json() as Recommendations, 200, {
+        ...PUBLIC, "cache-control": "public, max-age=3600",
+      });
+      const document = await recommendations(c.var.db, c.var.now, floor);
+      const response = c.json(document, 200, { ...PUBLIC, "cache-control": "public, max-age=3600" });
+      await caches.default.put(key, response.clone());
+      return response;
+    })
+    .get("/v1/admin/recommendations", readLimit, async (c) => {
+      if (!authorized(c.req.header("authorization"), c.env)) return c.json({ error: "not found" }, 404, NO_STORE);
+      return c.json(await recommendations(c.var.db, c.var.now, { sessions: 1, sources: 1 }), 200, NO_STORE);
+    })
     .options("/v1/titles", preflight)
     .options("/v1/titles/*", preflight)
     .get("/v1/titles", readLimit, async (c) => c.json(
