@@ -191,6 +191,9 @@ impl TelemetryStore {
     pub fn sessions_path(&self) -> PathBuf {
         self.root.join("Sessions")
     }
+    pub(crate) fn data_root(&self) -> &Path {
+        &self.root
+    }
     fn consent_path(&self) -> PathBuf {
         self.root.join("telemetry-consent.json")
     }

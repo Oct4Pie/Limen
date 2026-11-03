@@ -2301,6 +2301,7 @@ impl AppDelegate {
         if self.ivars().launch_bootstrapped.replace(true) {
             return;
         }
+        limen_app::app_health::install(self.ivars().application_support.clone());
         limen_app::title_recommendations::start(self.ivars().application_support.clone());
         limen_app::community_compat::start(self.ivars().application_support.clone());
         if let Err(error) = self

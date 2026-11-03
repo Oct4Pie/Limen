@@ -362,6 +362,9 @@ impl SessionTelemetry {
             .into_iter()
             .filter(|r| !r.finalized)
         {
+            if crate::app_health::recorded(telemetry.store.data_root(), &record.versions) {
+                record.versions.insert("limen-failed".into(), "true".into());
+            }
             record.outcome(
                 Outcome::Interrupted,
                 record.duration_ms,
@@ -719,6 +722,9 @@ impl SessionTelemetry {
                     route,
                     versions: {
                         let mut versions = self.versions.clone();
+                        if let Some(id) = crate::app_health::current_run() {
+                            versions.insert("limen-run-id".into(), id.into());
+                        }
                         if let Some(changes) = setting_changes
                             && let Ok(value) = serde_json::to_string(&changes)
                         {
@@ -1965,6 +1971,48 @@ mod tests {
         assert!(record.finalized);
         assert_eq!(record.primary_outcome(), Some(Outcome::CompileWorkerCrash));
         assert_eq!(record.outcomes[1].class, Outcome::Interrupted);
+        assert_eq!(
+            record.upload_event().unwrap().health.unwrap().limen_failed,
+            None
+        );
+    }
+
+    #[test]
+    fn recovered_positive_app_failure_is_coarse_and_keeps_the_game_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        store.set_consent(ConsentChoice::Declined, 1).unwrap();
+        let logs = dir.path().join("logs");
+        let mut runtime =
+            SessionTelemetry::new(store.clone(), &logs, "test-build", RouteSummary::default())
+                .unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        runtime
+            .observe_guest(id, event(id, None, None), Instant::now())
+            .unwrap();
+        let mut record = runtime.active_records()[0].clone();
+        record
+            .versions
+            .insert("limen-run-id".into(), "a".repeat(32));
+        store.save_session(&record, false, 200).unwrap();
+        let directory = dir.path().join("app-health");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(
+            directory.join("a".repeat(32)),
+            b"limen-main-thread-panic-v1\n",
+        )
+        .unwrap();
+        drop(runtime);
+        SessionTelemetry::new(store.clone(), &logs, "test-build", RouteSummary::default()).unwrap();
+        let record = store.sessions().unwrap().remove(0);
+        assert_eq!(record.primary_outcome(), Some(Outcome::Interrupted));
+        let upload = record.upload_event().unwrap();
+        assert_eq!(upload.health.as_ref().unwrap().limen_failed, Some(true));
+        assert!(
+            !serde_json::to_string(&upload)
+                .unwrap()
+                .contains("limen-run-id")
+        );
     }
 
     #[test]

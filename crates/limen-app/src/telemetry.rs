@@ -468,6 +468,7 @@ impl SessionRecord {
             },
             mac_class: crate::community_insights::mac_class(),
             health: Some(crate::community_insights::SessionHealth {
+                limen_failed: self.versions.get("limen-failed").map(|v| v == "true"),
                 vm_start_ms: self
                     .versions
                     .get("vm-start-ms")
