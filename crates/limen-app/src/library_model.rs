@@ -274,10 +274,10 @@ impl LibraryModel {
             &self.catalogue,
             capabilities,
         )?
-        .map(|r| {
-            let different = crate::title_recommendations::customized(saved.as_ref())
-                && saved.as_ref().is_some_and(|s| s.graphics != r.settings);
-            (r, different)
+        .and_then(|r| {
+            let custom = crate::title_recommendations::customized(saved.as_ref());
+            let different = custom && saved.as_ref().is_some_and(|s| s.graphics != r.settings);
+            (!custom || different).then_some((r, different))
         }))
     }
     #[must_use]

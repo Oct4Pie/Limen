@@ -39,7 +39,7 @@ export async function recommendations(db: Database, now: number, minimum: Minimu
     const median = FPS_COLUMNS.find((key) => (running += row[key]) * 2 >= measured && measured > 0);
     return {
       settings: JSON.parse(row.settings) as {
-        route: string; faster_shader_preparation: boolean | null;
+        route: string | null; faster_shader_preparation: boolean | null;
         background_shader_mode: string | null; compute_at_load: boolean | null;
         cold_draws: [string, number, boolean, boolean] | null;
       },

@@ -48,7 +48,8 @@ struct Choice {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PlayerSettings {
-    route: String,
+    #[serde(deserialize_with = "nullable")]
+    route: Option<String>,
     #[serde(deserialize_with = "nullable")]
     faster_shader_preparation: Option<bool>,
     #[serde(deserialize_with = "nullable")]
@@ -199,7 +200,11 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
                 choice.sessions > 0
                     && choice.worked.is_finite()
                     && (0.0..=1.0).contains(&choice.worked)
-                    && choice.settings.route.len() <= 80,
+                    && choice
+                        .settings
+                        .route
+                        .as_ref()
+                        .is_none_or(|route| route.len() <= 80),
                 "invalid recommendation counts"
             );
         }
@@ -213,7 +218,10 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
 
 impl PlayerSettings {
     fn overrides(&self, catalogue: &GraphicsCatalogue) -> Option<TitleGraphicsOverrides> {
-        let stack = catalogue.stacks.iter().find(|s| s.id == self.route)?;
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|s| Some(s.id.as_str()) == self.route.as_deref())?;
         let background_shader_mode = match self.background_shader_mode.as_deref() {
             None => None,
             Some("off") => Some(limen_core::BackgroundShaderMode::Off),
@@ -772,6 +780,11 @@ mod tests {
             );
         }
         let mut doc = document(7, 20, "dxvk-moltenvk");
+        doc.games[0].working.as_mut().unwrap().settings.route = None;
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        assert!(parse(&bytes).is_ok());
+        assert!(select("steam-7", Some(&doc), &cat, &app, None, &[], None).is_none());
+        doc.games[0].working.as_mut().unwrap().settings.route = Some("dxvk-moltenvk".into());
         doc.games[0]
             .working
             .as_mut()
