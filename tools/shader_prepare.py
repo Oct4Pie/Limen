@@ -32,6 +32,21 @@ def preflight(source,output):
     if ROOT/'build/results' not in output.parents:raise ValueError('curator output must be under build/results')
     if shutil.disk_usage('/System/Volumes/Data').free<100*1024**3:raise ValueError('less than 100 GiB free; no clone or VM started')
 
+def check_clone_disk(state,app,log):
+    """A copied active-session marker isn't a failed filesystem check.
+
+    Only our disposable clone is changed, and only after offline fsck exit 0.
+    Failed checks keep their marker and clone for inspection.
+    """
+    if vms():raise ValueError('a VM started; clone disk has not been inspected')
+    with log.open('wb') as check:
+        subprocess.run([str(app/'Contents/Resources/ext4-tools/bin/e2fsck'),'-fn',str(state/'machines/default/runtime.ext4')],stdout=check,stderr=check,check=True)
+    marker=state/'machines/default/runtime.ext4.limen-unclean'
+    if marker.is_symlink():raise ValueError('unsafe clone session marker')
+    if marker.exists():
+        marker.unlink()
+        (log.parent/'clone-adjustments.json').write_text(json.dumps(dict(copied_session_marker_removed=True,reason='offline read-only fsck exit 0; source marker untouched'))+'\n')
+
 def prepare(games,source,app,package,components,output,seconds=180,resume=False):
     import shader_packages as packages
     source=source.resolve();output=output.resolve();app=app.resolve();package=package.resolve()
@@ -67,8 +82,7 @@ def prepare(games,source,app,package,components,output,seconds=180,resume=False)
         preferences=state/'preferences.toml'
         import tomllib
         if tomllib.loads(preferences.read_text()).get('vm',{}).get('shared_folders'):raise ValueError('remove custom shared folders in a separate curator source first; no VM started')
-        with (target/'before-fsck.log').open('wb') as check:
-            subprocess.run([str(app/'Contents/Resources/ext4-tools/bin/e2fsck'),'-fn',str(state/'machines/default/runtime.ext4')],stdout=check,stderr=check,check=True)
+        check_clone_disk(state,app,target/'before-fsck.log')
         # Sharing choices are deliberately not inherited into a curator run.
         now=int(time.time())
         (state/'telemetry-consent.json').write_text(json.dumps(dict(schema_version=1,privacy_version=6,choice='declined',decided_unix_seconds=now)))
