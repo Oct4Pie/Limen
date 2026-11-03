@@ -25,7 +25,7 @@
  * failed exports keep dirty state and the previous valid generation.
  */
 #define LIMEN_PIPELINE_CACHE_DISK_RESERVE (1024ull * 1024ull * 1024ull)
-#define LIMEN_PIPELINE_CACHE_CHECKPOINT_NS (60ull * 1000 * 1000 * 1000)
+#define LIMEN_PIPELINE_CACHE_CHECKPOINT_NS (15ull * 1000 * 1000 * 1000)
 
 struct limen_cache_worker {
    pthread_mutex_t mutex;
@@ -296,7 +296,7 @@ limen_cache_schedule(struct vkr_device *dev, VkPipelineCache source)
 {
    struct limen_cache_worker *worker = dev->limen_cache_worker;
    if (!worker || !dev->limen_cache ||
-       atomic_load_explicit(&dev->limen_cache_dirty, memory_order_relaxed) < 512 ||
+       !atomic_load_explicit(&dev->limen_cache_dirty, memory_order_relaxed) ||
        !limen_cache_checkpoint_due(dev) || pthread_mutex_trylock(&worker->mutex))
       return;
    if (atomic_load_explicit(&worker->running, memory_order_acquire)) {

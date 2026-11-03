@@ -1412,6 +1412,9 @@ impl VmController {
         }
         self.lifecycle.apply(VmLifecycleEvent::StopRequested)?;
         self.stop_requested_at = Some(Instant::now());
+        if let Some(telemetry) = &mut self.session_telemetry {
+            telemetry.mark_host_stopping();
+        }
         self.force_stop_offered = false;
         let process_id = match process.request_graceful_stop() {
             Ok(process_id) => process_id,
@@ -1458,6 +1461,9 @@ impl VmController {
     fn force_stop_with_status(&mut self) -> Result<ExitStatus> {
         if self.process.is_none() {
             bail!("Limen isn’t running.");
+        }
+        if let Some(telemetry) = &mut self.session_telemetry {
+            telemetry.mark_host_stopping();
         }
         if !matches!(
             self.lifecycle.state(),

@@ -13,6 +13,8 @@ output_dir="$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec"
 cross_file="$project_dir/tools/vkd3d-proton-arm64ec.ini"
 llvm_readobj=/opt/homebrew/opt/llvm@15/bin/llvm-readobj
 revision=3b10bd7a7ec6a7347e616cf8bea59333afec2255
+checkpoint_patch="$project_dir/patches/proton/0013-vkd3d-time-bound-cache-flush.patch"
+checkpoint_patch_sha256=$(shasum -a 256 "$checkpoint_patch" | awk '{print $1}')
 version=3.0.1
 sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
 jobs=${LIMEN_BUILD_JOBS:-2}
@@ -80,6 +82,7 @@ build_inputs=$(
             "cross_file_sha256=$cross_file_sha256" \
             "profile_sha256=$profile_sha256" \
             "builder_sha256=$builder_sha256" \
+            "checkpoint_patch_sha256=$checkpoint_patch_sha256" \
             'meson=--buildtype plain --strip -Denable_tests=false'
         git -C "$source_dir" submodule status --recursive
     } | shasum -a 256 | awk '{print $1}'
@@ -96,6 +99,8 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 rsync -a --exclude=.git "$source_dir/" "$stage_source/"
+git -C "$stage_source" apply --check "$checkpoint_patch"
+git -C "$stage_source" apply "$checkpoint_patch"
 mkdir -p "$build_dir"
 
 build_log="$build_dir/build.log"
@@ -144,6 +149,7 @@ install -m 0644 "$source_dir/VP_D3D12_VKD3D_PROTON_profile.json" \
 {
     printf 'vkd3d_version=%s\n' "$version"
     printf 'vkd3d_revision=%s\n' "$revision"
+    printf 'checkpoint_patch_sha256=%s\n' "$checkpoint_patch_sha256"
     printf 'abi=arm64ec-chpe\n'
     printf 'status=experimental-upstream-d3d12-candidate\n'
     printf 'qualification_contract=vkd3d-proton-3.0.1-3b10bd7a\n'

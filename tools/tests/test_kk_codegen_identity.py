@@ -1,0 +1,38 @@
+import unittest
+from kk_codegen_identity import identity, builder_identity
+
+
+class CodegenIdentity(unittest.TestCase):
+    def test_diagnostics_context_and_metadata_do_not_invalidate(self):
+        original = {"code.patch": b"Subject: x\n--- a/code.c\n+++ b/code.c\n@@ -1 +1 @@\n context log a\n-old();\n+new();\n", "log.patch": b"+log(1);"}
+        changed = {"code.patch": original["code.patch"].replace(b"Subject: x", b"Subject: y").replace(b"context log a", b"context log b"), "log.patch": b"+log(2);"}
+        a = identity("mesa", "converter", original, {"log.patch": "diagnostic"})
+        b = identity("mesa", "converter", changed, {"log.patch": "diagnostic"})
+        self.assertEqual(a["codegen_identity"], b["codegen_identity"])
+        self.assertNotEqual(a["records"], b["records"])
+        changed["code.patch"] += b"+different();\n"
+        self.assertNotEqual(a["codegen_identity"], identity("mesa", "converter", changed, {"log.patch": "diagnostic"})["codegen_identity"])
+
+    def test_new_patch_converter_revision_format_are_bound(self):
+        a = identity("mesa", "converter", {}, {})["codegen_identity"]
+        for revision, converter, inputs in [("mesa2", "converter", {}), ("mesa", "converter2", {}), ("mesa", "converter", {"new.patch": b"+code"})]:
+            self.assertNotEqual(a, identity(revision, converter, inputs, {})["codegen_identity"])
+
+    def test_real_builder_classifies_every_input_and_context_only_0149_change(self):
+        import re
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[2]
+        source = (root / "scripts/build-kosmickrisp-host").read_text()
+        classes = dict(re.findall(r'^# codegen-class: (\S+) (\S+)$', source, re.M))
+        result = builder_identity()
+        self.assertGreater(len(result["records"]), 100)
+        self.assertTrue(all(r["path"] in classes for r in result["records"]))
+        from kk_codegen_identity import patch_delta
+        import subprocess
+        before = subprocess.check_output(["git", "show", "f4fbd87346f^:patches/kosmickrisp/0149-msc-pipeline-futures.patch"], cwd=root)
+        now = (root / "patches/kosmickrisp/0149-msc-pipeline-futures.patch").read_bytes()
+        self.assertEqual(patch_delta(before), patch_delta(now))
+
+
+if __name__ == "__main__":
+    unittest.main()

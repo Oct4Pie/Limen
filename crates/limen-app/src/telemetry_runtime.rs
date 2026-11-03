@@ -152,6 +152,7 @@ pub struct SessionTelemetry {
     upload_wakeup: Option<crate::telemetry_upload::UploadWakeup>,
     compile_observations: BTreeMap<(u32, u32, String), limen_core::CompileCounts>,
     compile_accounted: BTreeMap<(u32, u32, String), limen_core::CompileCounts>,
+    host_stopping: bool,
 }
 
 fn unix_seconds() -> u64 {
@@ -322,6 +323,7 @@ impl SessionTelemetry {
     ) -> Result<Self> {
         crate::storage_retention::real_path(game_logs)?;
         let mut telemetry = Self {
+            host_stopping: false,
             store,
             game_logs: game_logs.to_owned(),
             active: BTreeMap::new(),
@@ -646,12 +648,24 @@ impl SessionTelemetry {
             .windows_exception
             .filter(|code| code.len() == 8 && code.bytes().all(|b| b.is_ascii_hexdigit()));
         if event.status.is_some() || event.game_exited {
-            let outcome = if event.launch_failure {
+            let has_frame = active
+                .record
+                .performance
+                .frames_shown
+                .is_some_and(|n| n > 0)
+                || active.record.performance.time_to_first_frame_ms.is_some();
+            let outcome = if self.host_stopping {
+                Outcome::Interrupted
+            } else if event.launch_failure {
+                Outcome::LaunchFailure
+            } else if event.status.is_some_and(|status| status != 0)
+                || active.record.windows_exception.is_some()
+            {
+                Outcome::GameCrash
+            } else if event.duration_ms < 30_000 && !has_frame {
                 Outcome::LaunchFailure
             } else if event.status == Some(0) {
                 Outcome::CleanExit
-            } else if active.record.windows_exception.is_some() {
-                Outcome::GameCrash
             } else {
                 Outcome::Interrupted
             };
@@ -937,6 +951,11 @@ impl SessionTelemetry {
         }
     }
 
+    /// Record an explicit host shutdown before final guest exit handoffs.
+    pub fn mark_host_stopping(&mut self) {
+        self.host_stopping = true;
+    }
+
     /// # Errors
     ///
     /// Returns an error when the final poll fails or a finished session
@@ -1161,7 +1180,7 @@ mod tests {
         assert!(game.finalized);
         assert_eq!(game.duration_ms, 5000);
         assert_eq!(game.route.compiler.as_ref().unwrap().msc, 27);
-        assert_eq!(game.primary_outcome(), Some(Outcome::Interrupted)); // unknown status
+        assert_eq!(game.primary_outcome(), Some(Outcome::LaunchFailure)); // short exit, no frame
         // A late helper exit/update must not resurrect the first session.
         handoff["game_exited"] = false.into();
         handoff["status"] = 0.into();
@@ -1239,7 +1258,7 @@ mod tests {
             session_id: id.into(),
             started_unix_seconds: 100,
             started_monotonic_ns: Some(1000),
-            duration_ms: 10,
+            duration_ms: 120_000,
             steam_app_id: Some(230_410),
             title_id: Some("steam-230410".into()),
             executable_name: "Warframe.exe".into(),
@@ -1746,7 +1765,7 @@ mod tests {
         for (status, exception, launch_failure, expected) in [
             (0, None, false, Outcome::CleanExit),
             (5, Some("c0000005"), false, Outcome::GameCrash),
-            (137, None, false, Outcome::Interrupted),
+            (137, None, false, Outcome::GameCrash),
             (2, None, true, Outcome::LaunchFailure),
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -1761,6 +1780,37 @@ mod tests {
             let id = "0123456789abcdef0123456789abcdef";
             let mut ending = event(id, Some(status), exception);
             ending.launch_failure = launch_failure;
+            runtime.observe_guest(id, ending, Instant::now()).unwrap();
+            assert_eq!(
+                store.sessions().unwrap()[0].primary_outcome(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn self_abort_short_no_frame_and_host_stop_are_different() {
+        for (status, duration, stopped, expected) in [
+            (3, 300_000, false, Outcome::GameCrash),
+            (0, 6_000, false, Outcome::LaunchFailure),
+            (0, 30_000, false, Outcome::CleanExit),
+            (3, 6_000, true, Outcome::Interrupted),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = TelemetryStore::open(dir.path()).unwrap();
+            let mut runtime = SessionTelemetry::new(
+                store.clone(),
+                &dir.path().join("logs"),
+                "fixture",
+                RouteSummary::default(),
+            )
+            .unwrap();
+            let id = "0123456789abcdef0123456789abcdef";
+            let mut ending = event(id, Some(status), None);
+            ending.duration_ms = duration;
+            if stopped {
+                runtime.mark_host_stopping();
+            }
             runtime.observe_guest(id, ending, Instant::now()).unwrap();
             assert_eq!(
                 store.sessions().unwrap()[0].primary_outcome(),

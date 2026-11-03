@@ -522,8 +522,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    active--;
    lastRequest = limen_metal4_clock();
    if (!finalizing && !checkpointWorkerRunning && serializer &&
-       (misses >= 512 || pendingUses.count || retryStages) &&
-       lastRequest - lastCheckpoint >= 60) {
+       (misses || pendingUses.count || retryStages)) {
       checkpoint = checkpointWorkerRunning = YES;
       [NSThread detachNewThreadSelector:@selector(checkpointWorker:) toTarget:self withObject:nil];
    }
@@ -540,10 +539,15 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
       for (;;) {
          while (checkpoint && !finalizing) {
             double now = limen_metal4_clock();
-            double remaining = MAX(idleSeconds-(now-lastRequest), 60-(now-lastCheckpoint));
-            if (!active && remaining <= 0) break;
-            if (active) [gate wait];
-            else {
+            double remaining = misses >= 128 ? 0 : 15-(now-lastCheckpoint);
+            if (remaining <= 0) {
+               /* Stop new admission before draining active calls. Continuous
+                * compilation must not starve a crash-loss checkpoint. */
+               flushing = YES;
+               [gate broadcast];
+               while (active && !finalizing) [gate wait];
+               break;
+            } else {
                NSDate *deadline = [[NSDate alloc] initWithTimeIntervalSinceNow:remaining];
                [gate waitUntilDate:deadline];
                [deadline release];

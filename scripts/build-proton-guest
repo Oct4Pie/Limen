@@ -7,6 +7,8 @@ source_dir="$project_dir/build/upstream/proton"
 build_dir="$project_dir/build/build/proton-arm64"
 output_dir="$project_dir/build/runtime/proton-arm64"
 revision=5b89db940e0ebe3a137a6009a3589232fe084c09
+vkd3d_checkpoint_patch="$project_dir/patches/proton/0013-vkd3d-time-bound-cache-flush.patch"
+vkd3d_checkpoint_patch_sha256=$(shasum -a 256 "$vkd3d_checkpoint_patch" | awk '{print $1}')
 source_date_epoch=1788504814
 sdk_image=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
 build_name=limen-proton-11.0-2c
@@ -216,6 +218,9 @@ else
     git -C "$source_dir" submodule update --init --recursive --depth 1
 fi
 # Recover only patches owned by this builder after an interrupted build.
+if git -C "$source_dir/vkd3d-proton" apply --reverse --check "$vkd3d_checkpoint_patch" 2>/dev/null; then
+    git -C "$source_dir/vkd3d-proton" apply --reverse "$vkd3d_checkpoint_patch"
+fi
 if test "$profile" = stable &&
    git -C "$source_dir/FEX" apply --reverse --check "$fex_process_config_path_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_process_config_path_patch"
@@ -297,6 +302,7 @@ test -z "$bad_submodules" || {
 runtime_lock_matches() {
     lock=$1
     test -f "$lock" || return 1
+    grep -Fqx "vkd3d_checkpoint_patch_sha256=$vkd3d_checkpoint_patch_sha256" "$lock" || return 1
     grep -Fqx 'source_path_policy=portable-v2-stable-mounts' "$lock" || return 1
     if test "$profile" = fex-2610-candidate; then
         grep -Fqx 'proton_tag=bleeding-edge-20261008-fex-2610-candidate' "$lock" || return 1
@@ -359,7 +365,11 @@ wine_system_info_patch_applied=0
 wine_routes_patch_applied=0
 wine_output_mode_patch_applied=0
 wine_swapchain_chain_patch_applied=0
+vkd3d_checkpoint_patch_applied=0
 cleanup() {
+    if test "$vkd3d_checkpoint_patch_applied" = 1; then
+        git -C "$source_dir/vkd3d-proton" apply --reverse "$vkd3d_checkpoint_patch" || true
+    fi
     if test "$wine_swapchain_chain_patch_applied" = 1; then
         git -C "$source_dir/wine" apply --reverse "$wine_swapchain_chain_patch" || true
     fi
@@ -396,6 +406,9 @@ cleanup() {
     rm -f "$expected_inputs"
 }
 trap cleanup EXIT HUP INT TERM
+git -C "$source_dir/vkd3d-proton" apply --check "$vkd3d_checkpoint_patch"
+git -C "$source_dir/vkd3d-proton" apply "$vkd3d_checkpoint_patch"
+vkd3d_checkpoint_patch_applied=1
 
 git -C "$source_dir/FEX" apply --check "$fex_tso_patch"
 git -C "$source_dir/FEX" apply "$fex_tso_patch"
@@ -845,6 +858,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'dxvk_d3d11=%s\n' "$dxvk_description"
     printf 'dxvk_abi=arm64ec-chpe\n'
     printf 'vkd3d_revision=%s\n' "$vkd3d_revision"
+    printf 'vkd3d_checkpoint_patch_sha256=%s\n' "$vkd3d_checkpoint_patch_sha256"
     printf 'vkd3d_d3d12=%s\n' "$vkd3d_d3d12_description"
     printf 'vkd3d_d3d12core=%s\n' "$vkd3d_d3d12core_description"
     printf 'vkd3d_abi=arm64ec-chpe\n'

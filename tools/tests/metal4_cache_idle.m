@@ -17,7 +17,8 @@
    gate = [[NSCondition alloc] init];
    control = [[NSCondition alloc] init];
    serializer = (id)[[NSObject alloc] init];
-   misses = 511;
+   misses = 0;
+   lastCheckpoint = limen_metal4_clock();
    idleSeconds = 60;
    return self;
 }
@@ -74,7 +75,7 @@
    if (!(self = [super init])) return nil;
    gate = [[CheckpointCondition alloc] init];
    serializer = (id)[[NSObject alloc] init];
-   misses = 511;
+   misses = 0;
    idleSeconds = 0;
    return self;
 }
@@ -113,17 +114,20 @@ int main(void)
    @autoreleasepool {
       BlockingCache *cache = [[[BlockingCache alloc] init] autorelease];
       [cache begin];
+      [cache begin];
       double started = limen_metal4_clock();
       [cache end:YES];
       assert(limen_metal4_clock()-started < 0.25);
       [cache->gate lock];
       assert(cache->checkpoint && cache->checkpointWorkerRunning && !cache->flushing);
       [cache->gate unlock];
-      [cache begin];
       [cache->gate lock];
-      cache->idleSeconds = 0;
+      cache->lastCheckpoint = limen_metal4_clock()-16;
       [cache->gate broadcast];
       assert(cache->active == 1 && !cache->flushing);
+      NSDate *drainDeadline = [NSDate dateWithTimeIntervalSinceNow:5];
+      while (!cache->flushing) assert([cache->gate waitUntilDate:drainDeadline]);
+      assert(cache->saves == 0 && cache->active == 1);
       [cache->gate unlock];
       [cache end:NO];
       [cache->control lock];
@@ -157,6 +161,7 @@ int main(void)
       BlockingCache *debounce = [[[BlockingCache alloc] init] autorelease];
       debounce->allowSave = YES;
       debounce->idleSeconds = 0.05;
+      debounce->lastCheckpoint = limen_metal4_clock()-14.9;
       [debounce begin]; [debounce end:YES];
       usleep(20000);
       [debounce begin]; [debounce end:NO];
@@ -164,6 +169,7 @@ int main(void)
       [debounce->control lock];
       while (!debounce->saves) assert([debounce->control waitUntilDate:deadline]);
       assert(debounce->saveStarted-latest >= 0.045);
+      assert(debounce->saveStarted-latest < 1);
       [debounce->control unlock];
       [debounce flush];
       FailedCheckpointCache *failed = [[[FailedCheckpointCache alloc] init] autorelease];
@@ -175,13 +181,13 @@ int main(void)
       assert(failed->attempts == 1 && failed->misses == 1);
       double retryDelay = retryGate->requestedDelay;
       [retryGate unlock];
-      assert(retryDelay >= 59);
+      assert(retryDelay >= 14);
       started = limen_metal4_clock();
       [failed flush];
       assert(limen_metal4_clock()-started < 0.25);
       assert(failed->attempts == 2 && !failed->misses && !failed->checkpointWorkerRunning);
       printf("METAL4_RETRY_THROTTLE_PASS:attempts-before-retry=1:retry-delay=%.3f:dirty-retained=1:final-cancels-backoff=1\n", retryDelay);
 
-      puts("METAL4_IDLE_PASS:request-never-saves=1:active-create-exclusion=1:debounce=1:final-joins=1:final-cancels-idle=1");
+      puts("METAL4_IDLE_PASS:request-never-saves=1:active-create-exclusion=1:time-bound=15:final-joins=1:final-cancels-idle=1");
    }
 }

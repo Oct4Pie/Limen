@@ -68,6 +68,9 @@ int main(int argc,char **argv)
       for(unsigned i=0;i<4;i++) { thread_work[i]=(struct thread_work){&work,i}; assert(!pthread_create(&threads[i],NULL,create_pipelines,&thread_work[i])); }
       for(unsigned i=0;i<4;i++) assert(!pthread_join(threads[i],NULL));
       [cache->gate lock];
+      /* Drive the time deadline for the small tail after the 128-PSO save. */
+      cache->lastCheckpoint = limen_metal4_clock()-16;
+      [cache->gate broadcast];
       NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
       while (cache->checkpointWorkerRunning)
          assert([cache->gate waitUntilDate:deadline]);

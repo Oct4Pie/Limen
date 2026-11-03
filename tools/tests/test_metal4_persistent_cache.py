@@ -32,7 +32,7 @@ class Metal4CacheTests(unittest.TestCase):
                             str(ROOT / 'tools/tests/metal4_cache_idle.m'), '-framework',
                             'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=15)
-            self.assertIn('METAL4_IDLE_PASS:request-never-saves=1:active-create-exclusion=1:debounce=1:final-joins=1:final-cancels-idle=1', result.stdout)
+            self.assertIn('METAL4_IDLE_PASS:request-never-saves=1:active-create-exclusion=1:time-bound=15:final-joins=1:final-cancels-idle=1', result.stdout)
             self.assertIn('METAL4_RETRY_THROTTLE_PASS:attempts-before-retry=1:', result.stdout)
             self.assertIn(':dirty-retained=1:final-cancels-backoff=1', result.stdout)
 

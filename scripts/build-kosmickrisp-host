@@ -8,6 +8,153 @@ output_dir=${LIMEN_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickri
 loader_dir="$output_dir/loader"
 export LIMEN_VULKAN_LOADER_OUTPUT_DIR="$loader_dir"
 mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
+# Every new input defaults to codegen until explicitly reviewed.
+# codegen-class: patches/kosmickrisp/0001-mtlbuffer-import-export.patch codegen
+# codegen-class: patches/kosmickrisp/0003-triangle-line-rasterization.patch codegen
+# codegen-class: patches/kosmickrisp/0004-polygon-point-logical-nir.patch codegen
+# codegen-class: patches/kosmickrisp/0005-polygon-point-bounded-production.patch codegen
+# codegen-class: patches/kosmickrisp/0006-polygon-point-general-production.patch codegen
+# codegen-class: patches/kosmickrisp/0007-fill-mode-nonsolid-advertisement.patch codegen
+# codegen-class: patches/kosmickrisp/0008-msaa-sampled-view-residency.patch codegen
+# codegen-class: patches/kosmickrisp/0010-upstream-mr-44786-geometry-shader.patch codegen
+# codegen-class: patches/kosmickrisp/0011-transform-feedback.patch codegen
+# codegen-class: patches/kosmickrisp/0012-pipeline-statistics-query.patch codegen
+# codegen-class: patches/kosmickrisp/0013-dynamic-rendering-unused-attachments.patch codegen
+# codegen-class: patches/kosmickrisp/0014-placement-sparse-binding.patch codegen
+# codegen-class: patches/kosmickrisp/0015-single-texel-alignment.patch codegen
+# codegen-class: patches/kosmickrisp/0016-sparse-texel-buffers.patch codegen
+# codegen-class: patches/kosmickrisp/0020-legacy-metal-object-export.patch codegen
+# codegen-class: patches/kosmickrisp/0021-host-pointer-device-local.patch codegen
+# codegen-class: patches/kosmickrisp/0030-host-transfer-device-local-images.patch codegen
+# codegen-class: patches/kosmickrisp/0031-pad-dual-source-blend-color.patch codegen
+# codegen-class: patches/kosmickrisp/0032-batch-pipeline-statistics.patch codegen
+# codegen-class: patches/kosmickrisp/0033-rgb32-uniform-texel-buffers.patch codegen
+# codegen-class: patches/kosmickrisp/0034-command-pool-large-bo-reuse.patch codegen
+# codegen-class: patches/kosmickrisp/0035-defer-unsatisfied-semaphore-waits.patch codegen
+# codegen-class: patches/kosmickrisp/0036-skip-empty-submit-residency.patch codegen
+# codegen-class: patches/kosmickrisp/0037-upstream-linear-attachments.patch codegen
+# codegen-class: patches/kosmickrisp/0038-linear-input-typed-read.patch codegen
+# codegen-class: patches/kosmickrisp/0039-compilation-concurrency-and-vertex-subgroups.patch codegen
+# codegen-class: patches/kosmickrisp/0040-vertex-subgroup-compatibility.patch codegen
+# codegen-class: patches/kosmickrisp/0041-gpl-retained-state-opt-in.patch codegen
+# codegen-class: patches/kosmickrisp/0042-gpl-cache-feedback-and-interpolation.patch codegen
+# codegen-class: patches/kosmickrisp/0043-persistent-metal4-pipeline-archives.patch codegen
+# codegen-class: patches/kosmickrisp/0044-reserve-fragment-helper-varying.patch codegen
+# codegen-class: patches/kosmickrisp/0045-gpl-precompiled-stage-bodies.patch codegen
+# codegen-class: patches/kosmickrisp/0046-gpl-driver-integration.patch codegen
+# codegen-class: patches/kosmickrisp/0047-gpl-omit-unused-discard.patch codegen
+# codegen-class: patches/kosmickrisp/0048-gpl-preserve-outputless-fragment-effects.patch codegen
+# codegen-class: patches/kosmickrisp/0049-gpl-air-sample-position-and-body-archive-keys.patch codegen
+# codegen-class: patches/kosmickrisp/0050-steamac-kk-single-texel-alignment-for-texel-buffer-views.patch codegen
+# codegen-class: patches/kosmickrisp/0051-steamac-kk-sparse-residency-queries-in-shaders-OpImageSparse.patch codegen
+# codegen-class: patches/kosmickrisp/0052-steamac-kk-sparse-binding-and-residency-with-Metal-4-placeme.patch codegen
+# codegen-class: patches/kosmickrisp/0053-steamac-kk-emulate-sampler-min-max-reduction-before-Apple10.patch codegen
+# codegen-class: patches/kosmickrisp/0054-steamac-kk-apply-unmaps-of-sparse-buffer-pages.patch codegen
+# codegen-class: patches/kosmickrisp/0055-steamac-kk-texel-buffer-views-of-sparse-buffers.patch codegen
+# codegen-class: patches/kosmickrisp/0056-steamac-kk-sparse-sample-residency-for-LODs-past-the-last-le.patch codegen
+# codegen-class: patches/kosmickrisp/0057-steamac-kk-advertise-VK_EXT_image_view_min_lod-by-default.patch codegen
+# codegen-class: patches/kosmickrisp/0058-steamac-kk-residency-of-sparse-loads-through-texel-buffer-vi.patch codegen
+# codegen-class: patches/kosmickrisp/0059-steamac-kk-sparse-residency-through-views-with-baseMipLevel-.patch codegen
+# codegen-class: patches/kosmickrisp/0060-steamac-kk-R32G32B32-uniform-texel-buffers-views-of-formats-w.patch codegen
+# codegen-class: patches/kosmickrisp/0061-steamac-kk-split-timestamp-query-pools-over-Metal-counter-he.patch codegen
+# codegen-class: patches/kosmickrisp/0062-steamac-vulkan-runtime-kk-print-device-loss-in-release-builds.patch codegen
+# codegen-class: patches/kosmickrisp/0063-steamac-kk-query-pools-past-Metal-s-per-buffer-and-per-proce.patch codegen
+# codegen-class: patches/kosmickrisp/0064-steamac-kk-query-pools-without-per-device-occlusion-and-per-.patch codegen
+# codegen-class: patches/kosmickrisp/0065-steamac-kk-keep-KK_WORKAROUND_11-on-macOS-27-name-compiling-.patch codegen
+# codegen-class: patches/kosmickrisp/0066-steamac-base-texture-residency.patch codegen
+# codegen-class: patches/kosmickrisp/0067-sparse-depth-format-guard.patch codegen
+# codegen-class: patches/kosmickrisp/0068-steamac-pre-render-unroll.patch codegen
+# codegen-class: patches/kosmickrisp/0069-experimental-sparse-strict.patch codegen
+# codegen-class: patches/kosmickrisp/0070-metal-wsi-drain-threaded-submission.patch codegen
+# codegen-class: patches/kosmickrisp/0071-upstream-mip-tail-fixes-rebased.patch codegen
+# codegen-class: patches/kosmickrisp/0072-opt-in-metal-source-request-logs.patch diagnostic
+# codegen-class: patches/kosmickrisp/0073-opt-in-gpl-driver-request-logs.patch codegen
+# codegen-class: patches/kosmickrisp/0074-reject-unallocated-timeline-events.patch codegen
+# codegen-class: patches/kosmickrisp/0075-msc-compute-prototype.patch codegen
+# codegen-class: patches/kosmickrisp/0077-reuse-exact-source-metal-libraries.patch codegen
+# codegen-class: patches/kosmickrisp/0078-msc-graphics-pipelines.patch codegen
+# codegen-class: patches/kosmickrisp/0079-msc-descriptor-semantics.patch codegen
+# codegen-class: patches/kosmickrisp/0080-msc-persistent-cache.patch codegen
+# codegen-class: patches/kosmickrisp/0081-msc-active-graphics-io.patch codegen
+# codegen-class: patches/kosmickrisp/0082-msc-vertex-pulling.patch codegen
+# codegen-class: patches/kosmickrisp/0083-msc-sparse-resources.patch codegen
+# codegen-class: patches/kosmickrisp/0084-msc-native-buffer-address.patch codegen
+# codegen-class: patches/kosmickrisp/0085-msc-buffer-pointer-shapes.patch codegen
+# codegen-class: patches/kosmickrisp/0086-msc-buffer-coherence.patch codegen
+# codegen-class: patches/kosmickrisp/0087-msc-address-vector-lookup.patch codegen
+# codegen-class: patches/kosmickrisp/0088-msc-vertex-full-width.patch codegen
+# codegen-class: patches/kosmickrisp/0089-msc-address-prefix-search.patch codegen
+# codegen-class: patches/kosmickrisp/0090-msc-sparse-status.patch codegen
+# codegen-class: patches/kosmickrisp/0091-msc-clip-admission.patch codegen
+# codegen-class: patches/kosmickrisp/0092-msc-packed-ufloat-vertex.patch codegen
+# codegen-class: patches/kosmickrisp/0093-vertex-buffer-clamp-width.patch codegen
+# codegen-class: patches/kosmickrisp/0094-msc-failure-capture.patch codegen
+# codegen-class: patches/kosmickrisp/0095-msc-isolated-compilation.patch codegen
+# codegen-class: patches/kosmickrisp/0100-msc-image-view-min-lod.patch codegen
+# codegen-class: patches/kosmickrisp/0101-msc-sampler-image-view-lod-order.patch codegen
+# codegen-class: patches/kosmickrisp/0102-msc-preserve-cube-gradients-for-view-lod.patch codegen
+# codegen-class: patches/kosmickrisp/0104-msc-sparse-texel-residency-mirror.patch codegen
+# codegen-class: patches/kosmickrisp/0105-msc-null-texel-residency-policy.patch codegen
+# codegen-class: patches/kosmickrisp/0106-msc-live-custom-border.patch codegen
+# codegen-class: patches/kosmickrisp/0120-msc-worker-fault-containment.patch codegen
+# codegen-class: patches/kosmickrisp/0121-msc-worker-validate-rejection.patch codegen
+# codegen-class: patches/kosmickrisp/0122-msc-worker-qos-and-profiling.patch codegen
+# codegen-class: patches/kosmickrisp/0123-msc-retain-vertex-layout-metadata.patch codegen
+# codegen-class: patches/kosmickrisp/0124-msc-keep-worker-after-rejection.patch codegen
+# codegen-class: patches/kosmickrisp/0125-gpl-library-push-constant-ranges.patch codegen
+# codegen-class: patches/kosmickrisp/0126-msc-custom-border-shadow-parity.patch codegen
+# codegen-class: patches/kosmickrisp/0127-msc-no-blend-on-integer-targets.patch codegen
+# codegen-class: patches/kosmickrisp/0128-msc-scalarize-derivatives.patch codegen
+# codegen-class: patches/kosmickrisp/0129-msc-vertex-clip-distances.patch codegen
+# codegen-class: patches/kosmickrisp/0130-msc-keep-vk-meta-on-msl.patch codegen
+# codegen-class: patches/kosmickrisp/0131-msc-shared-worker-pool.patch codegen
+# codegen-class: patches/kosmickrisp/0132-msc-skip-dxil-loop-unroll.patch codegen
+# codegen-class: patches/kosmickrisp/0133-msc-preserve-transform-feedback.patch codegen
+# codegen-class: patches/kosmickrisp/0134-upstream-texture-usage-45226.patch codegen
+# codegen-class: patches/kosmickrisp/0135-msc-exclude-diagnostics-from-cache-key.patch codegen
+# codegen-class: patches/kosmickrisp/0136-defer-render-restart-after-barrier.patch codegen
+# codegen-class: patches/kosmickrisp/0137-msc-lean-texture-emulation.patch codegen
+# codegen-class: patches/kosmickrisp/0138-msc-descriptor-table-arena.patch codegen
+# codegen-class: patches/kosmickrisp/0139-kk-pending-semaphore-waits-off-ring.patch codegen
+# codegen-class: patches/kosmickrisp/0140-precompile-internal-metal-libraries.patch codegen
+# codegen-class: patches/kosmickrisp/0141-msc-command-slot-blocks.patch codegen
+# codegen-class: patches/kosmickrisp/0142-kk-upgrade-lean-shaders-for-late-emulation.patch codegen
+# codegen-class: patches/kosmickrisp/0143-kk-same-queue-submitted-waits.patch codegen
+# codegen-class: patches/kosmickrisp/0144-vulkan-skip-declined-cache-objects-before-headers.patch codegen
+# codegen-class: patches/kosmickrisp/0145-kk-route-vertex-image-stores-through-msl.patch codegen
+# codegen-class: patches/kosmickrisp/0146-kk-enable-repaired-lean-by-default.patch codegen
+# codegen-class: patches/kosmickrisp/0147-compiler-path-events.patch diagnostic
+# codegen-class: patches/kosmickrisp/0148-complete-graphics-state-cache-key.patch codegen
+# codegen-class: patches/kosmickrisp/0149-msc-pipeline-futures.patch codegen
+# codegen-class: patches/kosmickrisp/0150-msc-ready-worker-pool.patch codegen
+# codegen-class: patches/kosmickrisp/0151-msc-pipeline-audit.patch diagnostic
+# codegen-class: patches/kosmickrisp/0152-msc-prune-disabled-emulation.patch codegen
+# codegen-class: patches/kosmickrisp/0153-warframe-pending-draw-policy.patch codegen
+# codegen-class: patches/kosmickrisp/0154-end-to-end-compile-qos.patch codegen
+# codegen-class: patches/kosmickrisp/0155-observed-emulation-and-submit-guard.patch codegen
+# codegen-class: patches/kosmickrisp/0156-prewarm-completion-barrier.patch codegen
+# codegen-class: patches/kosmickrisp/0157-title-gpl-policy.patch codegen
+# codegen-class: patches/kosmickrisp/0158-first-use-wait-reasons.patch diagnostic
+# codegen-class: patches/kosmickrisp/0159-warframe-occlusion-draw-opt-in.patch codegen
+# codegen-class: patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch codegen
+# codegen-class: patches/kosmickrisp/0161-host-hot-path-and-lazy-workers.patch codegen
+# codegen-class: patches/kosmickrisp/0162-msc-descriptor-capacity.patch codegen
+# codegen-class: patches/kosmickrisp/0163-msc-dynamic-depth-clip-control.patch codegen
+# codegen-class: patches/kosmickrisp/0164-msc-clip-control-feature-scope.patch codegen
+# codegen-class: patches/kosmickrisp/0165-msc-idle-worker-retirement.patch codegen
+# codegen-class: patches/kosmickrisp/0166-frame-timeline.patch diagnostic
+# codegen-class: patches/kosmickrisp/0167-buffer-backed-float-uploads.patch codegen
+# codegen-class: patches/kosmickrisp/0168-declared-codegen-identity.patch codegen
+# codegen-class: tools/kk_compile_qos.h codegen
+# codegen-class: tools/kk_draw_skip.h codegen
+# codegen-class: tools/kk_msc_audit.h diagnostic
+# codegen-class: tools/kk_msc_futures.h codegen
+# codegen-class: tools/kk_pipeline_future.h codegen
+# codegen-class: tools/limen_frame_timeline.h diagnostic
+# codegen-class: tools/limen_metal4_cache.h codegen
+# codegen-class: tools/limen_metal4_flexible.h codegen
+# codegen-class: tools/msc_compile_worker.c codegen
+codegen_patch="$project_dir/patches/kosmickrisp/0168-declared-codegen-identity.patch"
 msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
 msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
 msc_patch_sha256=c7994264fff9f1d3439c5be511b51267ad0c578aa8c69e3282f4cb33a048c3f5
@@ -245,7 +392,7 @@ patch70_sha256=2c711ca58bb0f2d7df33bf5cda7ce6459c0a34a927f66b265fe7967424588ff9
 render_restart_patch="$project_dir/patches/kosmickrisp/0136-defer-render-restart-after-barrier.patch"
 render_restart_patch_sha256=bdb918cb96b1622daa7f2aa0493020ec16e2cef4e5d4eb51c4ed5d6f8a678f89
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
-metal_cache_header_sha256=c4d92887b6a5b95d8e9f5e84042b8e660d27190e38d5d9844c4ae64c2ccaaca9
+metal_cache_header_sha256=e1489fb01b118888a3682f891f5e4594024407e33b360c4dc4a574d0afc95bf5
 metal_flexible_header="$project_dir/tools/limen_metal4_flexible.h"
 metal_flexible_header_sha256=0ecb7137867bab72bf0311a4552669de6c66560d7e92c553e932c104433b37c6
 patch72="$project_dir/patches/kosmickrisp/0072-opt-in-metal-source-request-logs.patch"
@@ -551,6 +698,9 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
+git -C "$build_source_dir" apply --check "$codegen_patch"
+git -C "$build_source_dir" apply "$codegen_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_instance.c | LC_ALL=C sort -u)
 for patch_path in "$patch1" "$patch20" "$patch21" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11" "$patch12" "$patch13" "$patch15" "$patch50" "$patch51" "$patch52" "$patch53" "$patch54" "$patch55" "$patch56" "$patch57" "$patch58" "$patch59" "$patch30" "$patch31" "$patch32"; do
     git -C "$build_source_dir" apply --check "$patch_path"
     git -C "$build_source_dir" apply "$patch_path"
@@ -1000,6 +1150,10 @@ fi
 
 mkdir -p "$output_dir"
 limen_native_flags "$build_source_dir" "$build_dir"
+codegen_identity=$(python3 "$project_dir/tools/kk_codegen_identity.py" --output "$output_dir/codegen-identity.json")
+CFLAGS="$CFLAGS -DLIMEN_KK_CODEGEN_ID=$codegen_identity"
+# AIR and PSO namespaces share one declared compatibility boundary.
+msc_compiler_sha256=$codegen_identity
 set --
 if test -n "$msc_sdk"; then
     set -- -Dspirv-to-dxil=true "-Dobjc_args=$OBJCFLAGS -I$msc_sdk/include" \
@@ -1275,11 +1429,13 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
     printf 'driver_layout=app-local-relative-manifest\n'
     printf 'spirv_tools_dependency=app-local\n'
 } > "$output_dir/build.lock"
+printf 'codegen_identity=%s\ncodegen_key_format=1\n' "$codegen_identity" >> "$output_dir/build.lock"
+printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 \
     icd.d/kosmickrisp_mesa_icd.aarch64.json \
     lib/libvulkan_kosmickrisp.dylib \
     lib/libSPIRV-Tools.dylib \
-    libkk-metallib.json > artifacts.sha256)
+    libkk-metallib.json codegen-identity.json > artifacts.sha256)
 if test -n "$msc_sdk"; then
     (cd "$output_dir" && shasum -a 256 \
         bin/limen-msc-compile-worker \
