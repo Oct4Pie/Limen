@@ -790,11 +790,20 @@ impl AppDelegate {
         if let Some(image) = views.icons.borrow().get(id) {
             return Some(image.clone());
         }
-        let directory =
-            limen_app::vm_service::guest_control_dir(&self.ivars().disks.default_disk_path())
-                .join("title-icons");
-        let exported = ["png", "ico", "jpg"].iter().find_map(|extension| {
-            let path = directory.join(format!("{id}.{extension}"));
+        // Windows programs' icons arrive on the control share
+        // (limen-title-routes); Steam games' icons on the logs share, where
+        // limen-agent exports them.
+        let disk = self.ivars().disks.default_disk_path();
+        let directories = [
+            limen_app::vm_service::guest_control_dir(&disk).join("title-icons"),
+            limen_app::vm_service::game_logs_dir(&disk).join("title-icons"),
+        ];
+        let candidates = directories.iter().flat_map(|directory| {
+            ["png", "ico", "jpg"]
+                .iter()
+                .map(move |extension| directory.join(format!("{id}.{extension}")))
+        });
+        let exported = candidates.into_iter().find_map(|path| {
             std::fs::symlink_metadata(&path)
                 .is_ok_and(|m| m.file_type().is_file() && m.len() <= 4 * 1024 * 1024)
                 .then(|| {
