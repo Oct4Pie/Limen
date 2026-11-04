@@ -268,6 +268,7 @@ build_component "$project_dir/scripts/build-native-media"
 build_component "$project_dir/scripts/build-native-media-probes"
 # Qualification uses the same pinned, public client snapshot on every rebuild.
 # It stays out of the guest seed; first-use delivery remains unchanged.
+mkdir -p "$runtime_dir"
 "$project_dir/scripts/stage-steam-arm64" > "$runtime_dir/steam-media-probe-stage.log" 2>&1
 build_component "$project_dir/scripts/build-dxvk-compat"
 if test "$reuse_mesa" = 0; then
