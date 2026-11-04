@@ -1546,6 +1546,10 @@ mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
 # package layer is extracted over the same tree, so the dev disk is the player
 # disk plus tools.
 tar -xf "$arm_dev_tar" -C "$stage"
+# The package layer also contains Debian's older ASF plugin. Reapply this
+# source-built runtime replacement before trimming; the developer image must
+# satisfy the same signed media manifest as the release image.
+install -m 0755 "$media_plugins/lib/libgstasf.so" "$stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so"
 python3 "$project_dir/tools/trim_runtime.py" --root "$stage" \
     --symbols "$symbols_work/developer" --objcopy "$objcopy" --preserve-index \
     > "$runtime_dir/developer-size-trim.json"
