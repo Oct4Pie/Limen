@@ -196,6 +196,8 @@ def main():
                             'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac', 'pcm.wav'}
                 if consumer == 'firefox':
                     required.add('hevc.mp4')
+                if consumer == 'chromium':
+                    required.add('h264.mkv')
                 if consumer == 'steam-cef':
                     required.remove('h264.mp4')
                 passed = required <= {r['file'] for r in data.get('rows', []) if r.get('passed')}
