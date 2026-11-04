@@ -632,6 +632,8 @@ cp -a "$media_runtime/source" "$media_runtime/build.lock" \
     "$stage/usr/share/doc/limen-proton-media/"
 GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/opt/limen/proton" apply \
     "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch"
+grep -Fq 'prepend_to_env_str(g_session.env, ld_path_var, g_proton.path("files/lib/limen-media"), ":")' \
+    "$stage/opt/limen/proton/proton"
 proton_build_lock="$stage/opt/limen/proton/build.lock"
 proton_version=$(sed -n 's/^proton_tag=//p' "$proton_build_lock")
 proton_revision=$(sed -n 's/^proton_revision=//p' "$proton_build_lock")
