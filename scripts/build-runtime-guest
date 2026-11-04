@@ -630,7 +630,7 @@ install -d "$stage/usr/share/doc/limen-proton-media"
 cp -a "$media_runtime/source" "$media_runtime/build.lock" \
     "$media_runtime/COPYING.LGPLv2.1" "$media_runtime/LICENSE.md" \
     "$stage/usr/share/doc/limen-proton-media/"
-git -C "$stage/opt/limen/proton" apply \
+GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/opt/limen/proton" apply \
     "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch"
 proton_build_lock="$stage/opt/limen/proton/build.lock"
 proton_version=$(sed -n 's/^proton_tag=//p' "$proton_build_lock")
