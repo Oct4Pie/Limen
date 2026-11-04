@@ -17,7 +17,7 @@ if test ! -d "$build_dir/src-wine"; then
     # Preserve the builder's other paired Wine patches and generated headers.
     cp -cpR "$baseline/src-wine" "$build_dir/src-wine"
 fi
-for number in 0015 0016 0017 0019; do
+for number in 0015 0016 0017 0019 0020; do
     patch=$(find "$project_dir/patches/proton" -name "$number-*.patch")
     if ! GIT_CEILING_DIRECTORIES="$build_dir" git -C "$build_dir/src-wine" apply --reverse --check "$patch" 2>/dev/null; then
         GIT_CEILING_DIRECTORIES="$build_dir" git -C "$build_dir/src-wine" apply "$patch"
@@ -49,6 +49,7 @@ cp "$project_dir/patches/proton/0015-upstream-wma-input-current-type.patch" \
     "$project_dir/patches/proton/0016-upstream-wma-output-current-type.patch" "$0" "$output_dir/source/"
 cp "$project_dir/patches/proton/0017-media-format-coverage.patch" "$output_dir/source/"
 cp "$project_dir/patches/proton/0019-pull-source-buffer-offsets.patch" "$output_dir/source/"
+cp "$project_dir/patches/proton/0020-winedmo-release-filters-before-context.patch" "$output_dir/source/"
 printf 'wine_revision=%s\nsdk=%s\nbuilder_sha256=%s\n' "$revision" "$sdk" \
     "$(shasum -a 256 "$0" | awk '{print $1}')" > "$output_dir/build.lock"
 (cd "$output_dir" && find aarch64-windows i386-windows aarch64-unix source -type f \

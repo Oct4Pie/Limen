@@ -1,0 +1,41 @@
+Subject: [Limen] winedmo: Release stream filters before freeing their context
+
+Both cleanup paths read ctx->nb_streams after avformat_free_context(ctx).
+Joint 32-bit MF VP9 playback completed successfully, then returned SIGSEGV
+while destroying the demuxer. Release filters while the stream count is alive.
+This applies to every format using winedmo, including creation failures.
+
+
+
+diff --git a/dlls/winedmo/unix_demuxer.c b/dlls/winedmo/unix_demuxer.c
+--- a/dlls/winedmo/unix_demuxer.c
++++ b/dlls/winedmo/unix_demuxer.c
+@@ -305,13 +305,13 @@ NTSTATUS demuxer_create( void *arg )
+     return STATUS_SUCCESS;
+ 
+ failed:
++    for (i = 0; demuxer->streams && i < demuxer->ctx->nb_streams; i++)
++        av_bsf_free( &demuxer->streams[i].filter );
+     if (demuxer->ctx)
+     {
+         avio_context_free( &demuxer->ctx->pb );
+         avformat_free_context( demuxer->ctx );
+     }
+-    for (i = 0; demuxer->streams && i < demuxer->ctx->nb_streams; i++)
+-        av_bsf_free( &demuxer->streams[i].filter );
+     free( demuxer->streams );
+     free( demuxer );
+ 
+@@ -329,10 +329,10 @@ NTSTATUS demuxer_destroy( void *arg )
+     TRACE( "demuxer %p\n", demuxer );
+ 
+     params->context = demuxer->stream_context;
+-    avio_context_free( &demuxer->ctx->pb );
+-    avformat_free_context( demuxer->ctx );
+     for (i = 0; i < demuxer->ctx->nb_streams; i++)
+         av_bsf_free( &demuxer->streams[i].filter );
++    avio_context_free( &demuxer->ctx->pb );
++    avformat_free_context( demuxer->ctx );
+     free( demuxer->streams );
+     free( demuxer );
+ 
