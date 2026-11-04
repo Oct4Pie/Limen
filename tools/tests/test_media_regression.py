@@ -1,0 +1,111 @@
+"""Catch truncated, replaced and stale media controls, without launching Wine."""
+import json
+from pathlib import Path
+import tempfile
+import os
+import subprocess
+import textwrap
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock
+import unittest
+
+from media_regression import verify_fixtures, windows_report_passed
+
+
+class MediaRegressionTests(unittest.TestCase):
+    def report(self, **changes):
+        fields = dict(size=178164, first=0, last=20192517, duration=7482,
+                      changed=1, nonzero=1, eos=1)
+        fields.update(changes)
+        return ('MEDIA_SIZE width=128 height=96\n'
+                'MEDIA_CONTENT bytes={size} first={first} last={last} duration={duration} '
+                'changed={changed} nonzero={nonzero} eos={eos}\n'
+                'MEDIA_RESULT kind=audio hr=00000000 samples=102\n').format(**fields)
+
+    def test_original_full_duration_audio_passes(self):
+        self.assertTrue(windows_report_passed(self.report(), 'audio'))
+
+    def test_decoder_success_with_half_the_audio_fails(self):
+        self.assertFalse(windows_report_passed(self.report(first=9935000), 'audio'))
+
+    def test_silence_and_missing_eos_fail(self):
+        for change in ({'nonzero': 0}, {'eos': 0}, {'size': 0}):
+            with self.subTest(change=change):
+                self.assertFalse(windows_report_passed(self.report(**change), 'audio'))
+
+    def test_unchanged_or_placeholder_video_fails(self):
+        good = self.report().replace('kind=audio', 'kind=video')
+        self.assertTrue(windows_report_passed(good, 'video'))
+        self.assertFalse(windows_report_passed(good.replace('changed=1', 'changed=0'), 'video'))
+        self.assertFalse(windows_report_passed(good.replace('width=128 height=96', 'width=320 height=240'), 'video'))
+
+    def test_frozen_fixture_set_is_complete_and_hashes_match(self):
+        fixtures = Path(__file__).parent / 'fixtures/media'
+        manifest = verify_fixtures(fixtures)
+        self.assertEqual(len(manifest['cases']), 21)
+        self.assertEqual(len(manifest['audio_apis']), 7)
+        self.assertEqual(manifest['unavailable'][0]['file'], 'vc1.asf')
+
+    def test_dropped_or_renamed_format_cannot_shrink_the_gate(self):
+        manifest = json.loads((Path(__file__).parent / 'fixtures/media/manifest.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest['cases'][0]['file'] = 'not-h264.mp4'
+            (root / 'manifest.json').write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, 'complete 21-file'):
+                verify_fixtures(root)
+
+    def test_dropped_audio_api_case_cannot_shrink_the_gate(self):
+        manifest = json.loads((Path(__file__).parent / 'fixtures/media/manifest.json').read_text())
+        manifest['audio_apis'].pop()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'manifest.json').write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, 'complete XAudio'):
+                verify_fixtures(root)
+
+
+class PrefixMediaMigrationTests(unittest.TestCase):
+    def test_partial_registration_does_not_advance_and_retries_both_bitnesses(self):
+        root = Path(__file__).resolve().parents[2]
+        lines = (root / 'patches/proton/0018-refresh-media-registration.patch').read_text().splitlines()
+        start = lines.index('+    def update_media_registration(self):')
+        body = []
+        for line in lines[start:]:
+            if not line.startswith('+'):
+                break
+            body.append(line[1:])
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory) / 'runtime'
+            prefix = Path(directory) / 'prefix'
+            runtime.mkdir()
+            prefix.mkdir()
+            version = 'a' * 64
+            (runtime / 'limen-media.version').write_text(version + '\n')
+            marker = prefix / 'limen-media.version'
+            marker.write_text('b' * 64 + '\n')
+            invoke = Mock(side_effect=[None, None, subprocess.CalledProcessError(1, ['unstarted-test'])])
+            namespace = dict(os=os, subprocess=SimpleNamespace(run=invoke),
+                g_proton=SimpleNamespace(path=lambda name: runtime / name, wine_bin='/unstarted/wine'),
+                g_compatdata=SimpleNamespace(path=lambda name: str(prefix / name), prefix_lock=threading.Lock()))
+            exec(textwrap.dedent('\n'.join(body)), namespace)
+            refresh = namespace['update_media_registration']
+            session = SimpleNamespace(env={}, log_file=None)
+            with self.assertRaises(subprocess.CalledProcessError):
+                refresh(session)
+            self.assertEqual(marker.read_text().strip(), 'b' * 64)
+            invoke.reset_mock(side_effect=True)
+            refresh(session)
+            self.assertEqual(marker.read_text().strip(), version)
+            self.assertEqual(invoke.call_count, 4)
+            paths = [call.args[0][1] for call in invoke.call_args_list]
+            self.assertEqual(sum('system32' in path for path in paths), 2)
+            self.assertEqual(sum('syswow64' in path for path in paths), 2)
+            invoke.reset_mock()
+            refresh(session)
+            invoke.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

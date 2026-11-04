@@ -1,0 +1,213 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Limen local media check</title>
+<style>body{background:#202020;color:white;font:18px sans-serif}video{width:512px;height:384px}canvas{width:256px;height:192px}pre{white-space:pre-wrap}</style>
+<h1>Local media check</h1><video id="video" controls></video><canvas id="canvas" width="128" height="96"></canvas><pre id="status"></pre>
+<script>
+// Original generated media only. This page talks only to its loopback server.
+const delay = ms => new Promise(r => setTimeout(r, ms));
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d', {willReadFrequently:true});
+const rows = [], frames = new Set();
+let playbackAudio;
+const timeout = (promise, ms) => Promise.race([promise,new Promise((_,r)=>setTimeout(()=>r(Error('timeout')),ms))]);
+async function play(row, url) {
+  await fetch('/progress',{method:'POST',body:JSON.stringify({stage:row.file})});
+  document.querySelector('#status').textContent=row.file;
+  // Retired MediaSource events must never act on the next case's player.
+  const previous=document.querySelector('#video');
+  previous.pause();previous.removeAttribute('src');previous.load();
+  const video=document.createElement('video');video.id='video';video.controls=true;previous.replaceWith(video);
+  const result = {file:row.file,canPlayType:video.canPlayType(row.mime),frames:0,changed:false,ended:false};
+  const events=[];
+  const Audio=window.AudioContext||window.webkitAudioContext;
+  if(!playbackAudio && Audio)playbackAudio=new Audio();
+  let analyser, source, audioNonzero=false;
+  if(playbackAudio){
+    await playbackAudio.resume();
+    source=playbackAudio.createMediaElementSource(video);
+    analyser=playbackAudio.createAnalyser();source.connect(analyser);analyser.connect(playbackAudio.destination);
+  }
+  for(const name of ['play','playing','pause','waiting','loadedmetadata','ended','error','abort','emptied','durationchange'])
+    video.addEventListener(name,()=>events.push({event:name,time:video.currentTime,duration:Number.isFinite(video.duration)?video.duration:null}));
+  frames.clear(); let active = true;
+  const sample = () => {
+    if (!active) return;
+    if(analyser){const samples=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(samples);audioNonzero ||= samples.some(x=>Math.abs(x)>.01);}
+    if (video.readyState >= 2 && video.videoWidth) {
+      ctx.drawImage(video,0,0,128,96);
+      const data = ctx.getImageData(0,0,128,96).data;
+      let hash=2166136261;
+      for(let i=0;i<data.length;i+=7) hash=Math.imul(hash^data[i],16777619)>>>0;
+      frames.add(hash); result.frames++;
+    }
+    requestAnimationFrame(sample);
+  };
+  sample();
+  try {
+    const ended = new Promise((resolve,reject)=>{
+      video.onended=resolve;
+      video.onerror=()=>reject(Error('media error '+(video.error?.code||0)));
+    });
+    video.src=url;
+    await timeout(video.play(),5000);
+    await timeout(ended,7000);
+    result.ended=true; result.time=video.currentTime;
+    result.width=video.videoWidth; result.height=video.videoHeight;
+    result.changed=frames.size>2;
+    result.audioNonzero=audioNonzero;
+    result.passed=result.time>1.5 && (!row.audio || audioNonzero) && (!row.video || (result.width===128 && result.height===96 && result.changed));
+    if(row.video && result.changed) result.canvas_png=canvas.toDataURL('image/png');
+  } catch(error) {result.passed=false; result.error=String(error);result.events=events;result.time=video.currentTime;result.readyState=video.readyState;result.mediaError=video.error?{code:video.error.code,message:video.error.message}:null;}
+  active=false;video.pause();if(source)source.disconnect();if(analyser)analyser.disconnect();return result;
+}
+async function webaudio() {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if(!Audio) return {supported:false};
+  const audio = new Audio();
+  try {
+    await audio.resume();
+    const bytes=await (await fetch('/pcm.wav')).arrayBuffer();
+    const buffer=await audio.decodeAudioData(bytes);
+    const source=audio.createBufferSource(), analyser=audio.createAnalyser();
+    source.buffer=buffer; source.connect(analyser); analyser.connect(audio.destination);
+    source.start();await delay(300);
+    const samples=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(samples);
+    return {supported:true,passed:buffer.duration>1.5 && samples.some(x=>Math.abs(x)>.01),duration:buffer.duration,state:audio.state};
+  } catch(error) {return {supported:true,passed:false,error:String(error)};}
+  finally {await audio.close();}
+}
+async function mse(manifest) {
+  if(!window.MediaSource) return {supported:false};
+  const rows=[];
+  for(const row of manifest.mse||[]) {
+    const parts=row.parts||[row];
+    if(!parts.every(p=>MediaSource.isTypeSupported(p.mime))){rows.push({file:row.file,supported:false});continue;}
+    const media=new MediaSource(), url=URL.createObjectURL(media);
+    let appendError=null;
+    media.addEventListener('sourceopen',async()=>{
+      try {
+        await Promise.all(parts.map(async part=>{
+          const buffer=media.addSourceBuffer(part.mime);
+          const bytes=await (await fetch('/'+part.file)).arrayBuffer();
+          await new Promise((resolve,reject)=>{
+            buffer.addEventListener('updateend',resolve,{once:true});
+            buffer.addEventListener('error',()=>reject(Error('SourceBuffer append failed')),{once:true});
+            buffer.appendBuffer(bytes);
+          });
+        }));
+        if(media.readyState==='open')media.endOfStream();
+      }catch(error){appendError=String(error);}
+    },{once:true});
+    try{rows.push({...await play(row,url),supported:true,appendError});}
+    finally{URL.revokeObjectURL(url);}
+  }
+  return {supported:true,rows};
+}
+async function rtc() {
+  if(!window.RTCPeerConnection || !canvas.captureStream) return {supported:false};
+  const a=new RTCPeerConnection({iceServers:[]}), b=new RTCPeerConnection({iceServers:[]});
+  const out=document.createElement('video');out.autoplay=true;out.volume=.25;document.body.append(out);
+  const pendingA=[], pendingB=[], candidateCounts={a:0,b:0}, iceErrors=[];
+  a.onicecandidate=e=>{if(e.candidate){candidateCounts.a++;if(b.remoteDescription)b.addIceCandidate(e.candidate).catch(e=>iceErrors.push(String(e)));else pendingB.push(e.candidate);}};
+  b.onicecandidate=e=>{if(e.candidate){candidateCounts.b++;if(a.remoteDescription)a.addIceCandidate(e.candidate).catch(e=>iceErrors.push(String(e)));else pendingA.push(e.candidate);}};
+  const stream=canvas.captureStream(25);
+  const audio=new (window.AudioContext||window.webkitAudioContext)();
+  await audio.resume();
+  const tone=audio.createOscillator(), destination=audio.createMediaStreamDestination();
+  tone.frequency.value=1000;tone.connect(destination);tone.start();
+  destination.stream.getAudioTracks().forEach(track=>stream.addTrack(track));
+  try {
+    stream.getTracks().forEach(track=>a.addTrack(track,stream));
+    b.ontrack=e=>{out.srcObject=e.streams[0];out.play().catch(()=>{});};
+    await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);
+    for(const c of pendingB)await b.addIceCandidate(c);
+    await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
+    for(const c of pendingA)await a.addIceCandidate(c);
+    for(let i=0;i<150;i++){ctx.fillStyle=`rgb(${(i*8)%255},90,170)`;ctx.fillRect(0,0,128,96);await delay(60);if(i>30 && out.videoWidth===128 && b.connectionState==='connected')break;}
+    const allStats=[...(await b.getStats()).values()];
+    const stats=allStats.filter(s=>s.type==='inbound-rtp' && (s.kind==='video' || s.mediaType==='video' || s.framesDecoded!==undefined));
+    const sent=[...(await a.getStats()).values()].filter(s=>s.type==='outbound-rtp');
+    const receivedAudio=allStats.filter(s=>s.type==='inbound-rtp' && (s.kind==='audio'||s.mediaType==='audio'));
+    return {supported:true,passed:stats.some(s=>(s.framesDecoded||0)>5) && out.videoWidth===128 && receivedAudio.some(s=>(s.totalAudioEnergy||0)>0),
+            audioContext:{state:audio.state,time:audio.currentTime},
+            tracks:stream.getTracks().map(t=>({kind:t.kind,state:t.readyState,enabled:t.enabled})),
+            mediaSections:(a.localDescription.sdp.match(/^m=/gm)||[]).length,
+            remote:{width:out.videoWidth,height:out.videoHeight,state:out.readyState},statTypes:[...new Set(allStats.map(s=>s.type))],
+            sent:sent.map(s=>({framesEncoded:s.framesEncoded,framesSent:s.framesSent,packetsSent:s.packetsSent,bytesSent:s.bytesSent,kind:s.kind})),
+            candidateCounts,iceErrors,connectionStates:[a.connectionState,b.connectionState],
+            audio:receivedAudio.map(s=>({totalAudioEnergy:s.totalAudioEnergy,totalSamplesReceived:s.totalSamplesReceived,packetsReceived:s.packetsReceived})),
+            stats:stats.map(s=>({framesDecoded:s.framesDecoded,framesDropped:s.framesDropped,packetsReceived:s.packetsReceived}))};
+  } catch(error) {return {supported:true,passed:false,error:String(error)};}
+  finally {tone.stop();await audio.close();stream.getTracks().forEach(t=>t.stop());a.close();b.close();out.remove();}
+}
+async function codecs() {
+  if(!window.VideoDecoder) return {supported:false};
+  const bytes = value => Uint8Array.from(atob(value), c=>c.charCodeAt(0));
+  const decode_cases=[];
+  for(const row of await (await fetch('/webcodecs.json')).json()) {
+    const config={...row.config};
+    if(config.description_base64){config.description=bytes(config.description_base64);delete config.description_base64;}
+    const result={family:row.family,codec:config.codec,frames:0,changed:false,errors:[]}, hashes=new Set();
+    let decoder;
+    try {
+      result.supported=(await VideoDecoder.isConfigSupported(config)).supported;
+      if(result.supported){
+        decoder=new VideoDecoder({output:frame=>{
+          try{
+            if(frame.displayWidth!==128||frame.displayHeight!==96)throw Error('unexpected decoded geometry');
+            ctx.drawImage(frame,0,0,128,96);
+            const pixels=ctx.getImageData(0,0,128,96).data;let hash=2166136261;
+            for(let i=0;i<pixels.length;i+=7)hash=Math.imul(hash^pixels[i],16777619)>>>0;
+            hashes.add(hash);result.frames++;
+          }catch(e){result.errors.push(String(e));}finally{frame.close();}
+        },error:e=>result.errors.push(String(e))});
+        decoder.configure(config);
+        for(const chunk of row.chunks)decoder.decode(new EncodedVideoChunk({type:chunk.type,timestamp:chunk.timestamp,duration:chunk.duration,data:bytes(chunk.data_base64)}));
+        await decoder.flush();
+      }
+      result.changed=hashes.size>2;
+      result.passed=result.frames===row.chunks.length && result.changed && !result.errors.length;
+    }catch(e){result.passed=false;result.errors.push(String(e));}
+    finally{if(decoder && decoder.state!=='closed')decoder.close();}
+    decode_cases.push(result);
+  }
+  // Actual encode/decode round trip uses an original canvas frame. Config
+  // queries are reported separately and aren't described as decoded frames.
+  const configs={};
+  for(const codec of ['avc1.42E01E','hvc1.1.6.L93.B0','vp8','vp09.00.10.08','av01.0.04M.08']) {
+    try{configs[codec]=(await VideoDecoder.isConfigSupported({codec,codedWidth:128,codedHeight:96})).supported;}
+    catch(e){configs[codec]=false;}
+  }
+  if(!window.VideoEncoder || !window.VideoFrame) return {supported:true,configs,decode_cases,roundtrip:'encoder unavailable',passed:true};
+  let decoded=0, errors=[];
+  const decoder=new VideoDecoder({output:frame=>{decoded++;frame.close();},error:e=>errors.push(String(e))});
+  const encoder=new VideoEncoder({output:(chunk,meta)=>{
+    if(meta.decoderConfig)decoder.configure(meta.decoderConfig);
+    decoder.decode(chunk);
+  },error:e=>errors.push(String(e))});
+  try{
+    encoder.configure({codec:'vp8',width:128,height:96,bitrate:200000,framerate:25});
+    for(let i=0;i<5;i++){ctx.fillStyle=`rgb(${i*40},80,20)`;ctx.fillRect(0,0,128,96);const f=new VideoFrame(canvas,{timestamp:i*40000});encoder.encode(f,{keyFrame:i===0});f.close();}
+    await encoder.flush();await decoder.flush();
+    return {supported:true,configs,decode_cases,decoded,errors,passed:decoded===5 && errors.length===0};
+  }catch(error){return {supported:true,configs,decode_cases,passed:false,error:String(error)};}
+  finally{if(encoder.state!=='closed')encoder.close();if(decoder.state!=='closed')decoder.close();}
+}
+(async()=>{
+  const manifest=await (await fetch('/manifest.json')).json();
+  const only=new URLSearchParams(location.search).get('only');
+  const progress=async stage=>fetch('/progress',{method:'POST',body:JSON.stringify({stage})});
+  if(!only)for(const row of manifest.cases){await progress(row.file);document.querySelector('#status').textContent=row.file;rows.push(await play(row,'/'+row.file));}
+  const bounded=async fn=>{try{return await timeout(fn(),15000);}catch(error){return {passed:false,error:String(error)};}};
+  // Each MSE item already has its own playback timeout. A group timeout can
+  // leave it changing the shared player while the next API check starts.
+  const result={userAgent:navigator.userAgent,rows,diagnosticOnly:only};
+  for(const [key,fn] of [['mse',()=>mse(manifest)],['webaudio',webaudio],['webrtc',rtc],['webcodecs',codecs]]) {
+    if(only && only!==key)continue;
+    await progress(key);result[key]=key==='mse'?await fn():await bounded(fn);
+  }
+  document.querySelector('#status').textContent=JSON.stringify(result,null,2);
+  await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
+})().catch(async e=>{await fetch('/result',{method:'POST',body:JSON.stringify({fatal:String(e)})});});
+</script>

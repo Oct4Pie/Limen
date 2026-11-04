@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""In-guest codec regression controls. Every run uses a new disposable prefix.
+
+The default build gate checks original decoded content and timestamps through
+both GStreamer ABIs, Windows MF/DirectShow at both bitnesses, and both
+browsers. --display uses actual sinks/windows.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from media_progress import progress
+
+
+CONSUMERS = ('system-gstreamer', 'proton-gstreamer', 'mf', 'directshow', 'chromium', 'firefox',
+             'native-ffmpeg', 'steam-cef', 'xaudio', 'xact')
+FIXTURES = {'h264.mp4', 'h264.mkv', 'h264.ts', 'hevc.mp4', 'vp8.webm', 'vp9.webm',
+            'av1.webm', 'av1.mp4', 'mpeg1.mpg', 'mpeg2.mpg', 'mpeg4.avi', 'wmv.asf',
+            'theora.ogv', 'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac',
+            'pcm.wav', 'adpcm-ms.wav', 'adpcm-ima.wav'}
+AUDIO_APIS = {('xaudio', 'pcm.wav'), ('xaudio', 'adpcm-ms.wav'), ('xaudio', 'adpcm-xact.wav'),
+              ('xaudio', 'xwma.wav'), ('xact', 'pcm.xwb'), ('xact', 'adpcm.xwb'), ('xact', 'wma.xwb')}
+
+
+def run(command, environment, output, timeout=300):
+    output.mkdir(parents=True, exist_ok=True)
+    env = dict(environment, LD_DEBUG='libs,versions', LD_DEBUG_OUTPUT=str(output / 'loader'))
+    with (output / 'run.log').open('w') as log:
+        try:
+            return subprocess.run(command, env=env, stdout=log, stderr=log, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            return 'timeout'
+
+
+def verify_fixtures(fixtures):
+    manifest = json.loads((fixtures / 'manifest.json').read_text())
+    if len(manifest['cases']) != len(FIXTURES) or {r['file'] for r in manifest['cases']} != FIXTURES:
+        raise ValueError('the complete 21-file media baseline is required')
+    audio = manifest.get('audio_apis', [])
+    if len(audio) != len(AUDIO_APIS) or {(r['api'], r['file']) for r in audio} != AUDIO_APIS:
+        raise ValueError('the complete XAudio/XACT/xWMA baseline is required')
+    for row in [*manifest['cases'], *manifest['mse'], manifest['webcodecs'],
+                *[part for case in manifest['mse'] for part in case.get('parts', [])],
+                *manifest.get('audio_apis', [])]:
+        if Path(row['file']).name != row['file']:
+            raise ValueError('fixture must be a file in the fixture directory')
+        if hashlib.sha256((fixtures / row['file']).read_bytes()).hexdigest() != row['sha256']:
+            raise ValueError('fixture hash mismatch: ' + row['file'])
+    return manifest
+
+
+def windows_report_passed(text, kind):
+    content = re.search(r'bytes=(\d+) first=(-?\d+) last=(-?\d+) duration=(-?\d+) changed=(\d+) nonzero=(\d+) eos=(\d+)', text)
+    result = re.search(r'MEDIA_RESULT kind=' + kind + r' hr=00000000 samples=(\d+)', text)
+    if not content or not result:
+        return False
+    size, first, last, duration, changed, nonzero, eos = map(int, content.groups())
+    return bool(size and nonzero and eos and int(result[1]) > 1
+                and 15_000_000 < last + duration - first < 25_000_000
+                and (kind == 'audio' or (changed and 'width=128 height=96' in text)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument('--proton', type=Path, default=Path('/opt/limen/proton'))
+    parser.add_argument('--steam', type=Path, default=Path.home() / '.local/share/Steam')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--consumer', action='append', choices=CONSUMERS)
+    parser.add_argument('--display', action='store_true')
+    parser.add_argument('--progress-file', type=Path)
+    args = parser.parse_args()
+    args.root, args.proton, args.output = args.root.resolve(), args.proton.resolve(), args.output.resolve()
+    args.output.mkdir(parents=True, exist_ok=True)
+    if any(args.output.iterdir()):
+        raise ValueError('media output must be empty; stale reports cannot qualify a new run')
+    fixtures = args.root / 'fixtures'
+    manifest = verify_fixtures(fixtures)
+    env = dict(os.environ)
+    if args.progress_file:
+        env['LIMEN_MEDIA_PROGRESS_FILE'] = str(args.progress_file.resolve())
+        os.environ['LIMEN_MEDIA_PROGRESS_FILE'] = env['LIMEN_MEDIA_PROGRESS_FILE']
+    # The system probe must not inherit a game's Proton 1.22 search paths.
+    for key in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'GST_PLUGIN_PATH', 'GST_PLUGIN_SYSTEM_PATH', 'GST_REGISTRY',
+                'GST_PLUGIN_PATH_1_0', 'GST_PLUGIN_SYSTEM_PATH_1_0'):
+        env.pop(key, None)
+    rows = []
+    consumers = args.consumer or list(CONSUMERS)
+    for consumer in consumers:
+        env['LIMEN_MEDIA_CONSUMER'] = consumer
+        os.environ['LIMEN_MEDIA_CONSUMER'] = consumer
+        progress('starting')
+        directory = args.output / consumer
+        directory.mkdir(exist_ok=True)
+        if consumer == 'native-ffmpeg':
+            for major in (58, 61, 62):
+                command = [sys.executable, str(args.root / 'media_native_probe.py'),
+                           '--fixtures', str(fixtures), '--probes', str(args.root),
+                           '--libraries', str(args.steam / 'steamrtarm64'), '--steam-baseline',
+                           '--output', str(directory / ('abi-' + str(major))), '--major', str(major)]
+                result = run(command, env, directory / ('trace-' + str(major)))
+                rows.append(dict(consumer=consumer, major=major, passed=result == 0, exit=result,
+                                 coverage='known Valve baseline; see individual unsupported formats'))
+        elif consumer.endswith('gstreamer'):
+            e = dict(env, GST_REGISTRY=str(directory / 'registry.bin'), GST_REGISTRY_FORK='no')
+            if consumer == 'proton-gstreamer':
+                lib = args.proton / 'files/lib/aarch64-linux-gnu'
+                e.update(LD_LIBRARY_PATH=str(args.proton / 'files/lib/limen-media') + ':' + str(lib),
+                         GST_PLUGIN_SYSTEM_PATH=str(lib / 'gstreamer-1.0'))
+            command = [sys.executable, str(args.root / 'media_gstreamer_probe.py'), str(fixtures), str(directory)]
+            command.append('--asf-malformed-index')
+            if args.display:
+                command.append('--display')
+            result = run(command, e, directory)
+            rows.append(dict(consumer=consumer, passed=result == 0, exit=result))
+        elif consumer in ('mf', 'directshow', 'xaudio', 'xact'):
+            with tempfile.TemporaryDirectory(prefix='media-prefix-', dir=args.output) as prefix:
+                e = dict(env, STEAM_COMPAT_DATA_PATH=prefix, STEAM_COMPAT_CLIENT_INSTALL_PATH=str(args.steam),
+                         SteamAppId='0', SteamGameId='0',
+                         WINEDEBUG=os.environ.get('LIMEN_MEDIA_WINEDEBUG', '-all,+loaddll,+gstreamer,+dmo'))
+                proton = [sys.executable, str(args.proton / 'proton')]
+                result = run(proton + ['prepareprefix'], e, directory / 'prefix', timeout=180)
+                if result:
+                    rows.append(dict(consumer=consumer, passed=False, stage='prefix', exit=result))
+                    continue
+                try:
+                    for arch in ('x86_64', 'i686'):
+                        if consumer in ('xaudio', 'xact'):
+                            for case in manifest['audio_apis']:
+                                if case['api'] != consumer:
+                                    continue
+                                out = directory / (case['file'] + '-' + arch)
+                                report = out / 'content.txt'
+                                path = 'Z:' + str(fixtures / case['file']).replace('/', '\\')
+                                argv = [str(args.root / ('audio-player-' + arch + '.exe')), consumer, path,
+                                        'Z:' + str(report).replace('/', '\\')]
+                                progress(case['file'], arch=arch, kind='audio')
+                                result = run(proton + ['runinprefix', *argv], e, out, timeout=30)
+                                passed = result == 0 and report.is_file() and 'passed=1' in report.read_text()
+                                rows.append(dict(consumer=consumer, arch=arch, file=case['file'], passed=passed, exit=result))
+                            continue
+                        for case in manifest['cases']:
+                            kinds = ('video', 'audio') if consumer == 'mf' else ('av',)
+                            for kind in kinds:
+                                if kind != 'av' and not case[kind]:
+                                    continue
+                                name = case['file'].replace('.', '-') + '-' + arch + '-' + kind
+                                out = directory / name
+                                report = out / 'content.txt'
+                                exe = args.root / (('media-reader-' if consumer == 'mf' else 'directshow-player-') + arch + '.exe')
+                                path = 'Z:' + str(fixtures / case['file']).replace('/', '\\')
+                                argv = [str(exe), path, *([kind] if consumer == 'mf' else []),
+                                        'Z:' + str(report).replace('/', '\\')]
+                                if consumer == 'directshow':
+                                    argv.append('video' if case['video'] else 'audio')
+                                if consumer == 'mf' and args.display:
+                                    argv.append('--display')
+                                progress(case['file'], arch=arch, kind=kind)
+                                result = run(proton + ['runinprefix', *argv], e, out, timeout=45)
+                                passed = result == 0 and report.is_file()
+                                if consumer == 'mf':
+                                    passed &= windows_report_passed(report.read_text() if report.exists() else '', kind)
+                                rows.append(dict(consumer=consumer, arch=arch, file=case['file'], kind=kind,
+                                                 passed=bool(passed), exit=result))
+                                (args.output / 'results.json').write_text(json.dumps(rows, indent=2) + '\n')
+                                if result == 'timeout':
+                                    raise RuntimeError('stalled Windows decoder in disposable prefix')
+                finally:
+                    # Ask only this prefix's server to exit before removing it.
+                    server_env = dict(e, WINEPREFIX=prefix + '/pfx')
+                    run([str(args.proton / 'files/bin-arm64/wineserver'), '-k'], server_env, directory / 'server-stop', timeout=20)
+                    run([str(args.proton / 'files/bin-arm64/wineserver'), '-w'], server_env, directory / 'server-wait', timeout=20)
+        else:
+            binary = ('/usr/local/bin/limen-browser' if consumer == 'chromium' else
+                      str(args.steam / 'steamrtarm64/cefsimple') if consumer == 'steam-cef' else '/usr/bin/firefox-esr')
+            browser = 'cef' if consumer == 'steam-cef' else consumer
+            browser_env = dict(env)
+            if consumer == 'steam-cef':
+                browser_env['LD_LIBRARY_PATH'] = str(args.root.parent / 'media-libs') + ':' + str(args.steam / 'steamrtarm64')
+            cmd = [sys.executable, str(args.root / 'media_browser_probe.py'), browser, str(fixtures),
+                   str(directory), '--binary', binary]
+            if args.display:
+                cmd.append('--display')
+            result = run(cmd, browser_env, directory, timeout=300)
+            # Retain the complete matrix; expected web formats are narrower than
+            # file-player formats. Unsupported containers remain visible rows.
+            passed = result == 0
+            if passed:
+                data = json.loads((directory / 'results.json').read_text())
+                required = {'h264.mp4', 'vp8.webm', 'vp9.webm', 'av1.webm', 'av1.mp4',
+                            'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac', 'pcm.wav'}
+                if consumer == 'firefox':
+                    required.add('hevc.mp4')
+                if consumer == 'steam-cef':
+                    required.remove('h264.mp4')
+                passed = required <= {r['file'] for r in data.get('rows', []) if r.get('passed')}
+                passed &= data.get('webaudio', {}).get('passed', False)
+                expected_mse = {'vp8-v-mse.webm', 'vp9-v-mse.webm', 'av1-v-mse.webm'}
+                if consumer != 'steam-cef':
+                    expected_mse.add('h264-mse.mp4')
+                passed &= data.get('mse', {}).get('supported', False)
+                passed &= expected_mse <= {r['file'] for r in data.get('mse', {}).get('rows', []) if r.get('passed')}
+                expected_webcodecs = {'vp8', 'vp9', 'av1'}
+                if consumer != 'steam-cef':
+                    expected_webcodecs.add('h264')
+                passed &= expected_webcodecs <= {r['family'] for r in data.get('webcodecs', {}).get('decode_cases', []) if r.get('passed')}
+                for api in ('mse', 'webcodecs', 'webrtc'):
+                    value = data.get(api, {})
+                    if value.get('supported'):
+                        if api == 'mse':
+                            passed &= all(r.get('passed', False) for r in value['rows'] if r.get('supported')
+                                          and not (consumer == 'steam-cef' and r['file'] == 'h264-mse.mp4'))
+                        else:
+                            passed &= value.get('passed', False)
+            rows.append(dict(consumer=consumer, passed=bool(passed), exit=result))
+    (args.output / 'results.json').write_text(json.dumps(rows, indent=2) + '\n')
+    print(json.dumps(dict(passed=all(r['passed'] for r in rows), checks=len(rows),
+                         missing_fixtures=manifest['unavailable'],
+                         live_only=['Steam store/broadcast', 'native game FFmpeg selection',
+                                    'displayed A/V sync', 'guest desktop audio output'])))
+    return int(any(not row['passed'] for row in rows))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

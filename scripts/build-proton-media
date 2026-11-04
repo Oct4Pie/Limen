@@ -25,6 +25,8 @@ if test -f "$output_dir/build.lock" && grep -Fqx "builder_sha256=$recipe_hash" "
 fi
 mkdir -p "$build_dir" "$output_dir"
 # All built-in LGPL decoders/parsers/demuxers retain Wine's format coverage.
+# AV1 needs dav1d: FFmpeg 4.4's built-in AV1 entry only delegates to hardware.
+# The digest-pinned SDK and guest both supply Debian dav1d 1.5.1-1, LGPL-2.1+.
 # No autodetected external codecs, encoders, devices, network or programs.
 docker run --rm --platform linux/arm64 --network none --cpus "$jobs" --memory 4g \
     -e JOBS="$jobs" -e SOURCE_DATE_EPOCH="$(git -C "$source_dir" show -s --format=%ct HEAD)" \
@@ -38,6 +40,7 @@ docker run --rm --platform linux/arm64 --network none --cpus "$jobs" --memory 4g
             --disable-avdevice --disable-postproc \
             --disable-encoders --disable-muxers --disable-debug \
             --extra-cflags="-O2 -ffile-prefix-map=/source=. -ffile-prefix-map=/build=." \
+            --enable-libdav1d \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,null
         make -j "$JOBS"
         make install
@@ -45,6 +48,7 @@ docker run --rm --platform linux/arm64 --network none --cpus "$jobs" --memory 4g
         readelf -h /out/lib/libavcodec.so.58 | grep "Machine:.*AArch64"
         readelf -V /out/lib/libavcodec.so.58 | grep LIBAVCODEC_58
         readelf -V /out/lib/libavutil.so.56 | grep LIBAVUTIL_56
+        dpkg-query -W -f="\${Package}=\${Version}\n" libdav1d7 libdav1d-dev > /out/dav1d.lock
     ' > "$build_dir/build.log" 2>&1 || { tail -80 "$build_dir/build.log" >&2; exit 1; }
 mkdir -p "$output_dir/source"
 git -C "$source_dir" archive --format=tar --prefix=ffmpeg-4.4.8/ "$revision" | gzip -n > "$output_dir/source/ffmpeg-4.4.8.tar.gz"

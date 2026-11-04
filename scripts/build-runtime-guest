@@ -261,6 +261,14 @@ build_component "$project_dir/scripts/build-device-smoke"
 build_component "$project_dir/scripts/build-legacy-compat"
 if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-proton-guest"; fi
 build_component "$project_dir/scripts/build-proton-media"
+build_component "$project_dir/scripts/build-proton-media-plugins"
+build_component "$project_dir/scripts/build-proton-media-wine"
+build_component "$project_dir/scripts/build-media-probes"
+build_component "$project_dir/scripts/build-native-media"
+build_component "$project_dir/scripts/build-native-media-probes"
+# Qualification uses the same pinned, public client snapshot on every rebuild.
+# It stays out of the guest seed; first-use delivery remains unchanged.
+"$project_dir/scripts/stage-steam-arm64" > "$runtime_dir/steam-media-probe-stage.log" 2>&1
 build_component "$project_dir/scripts/build-dxvk-compat"
 if test "$reuse_mesa" = 0; then
     LIMEN_ZINK_DESKTOP="$desktop_zink" LIMEN_ZINK_DESKTOP_SHADOW="$desktop_zink" build_component "$project_dir/scripts/build-zink-guest"
@@ -628,10 +636,39 @@ install -d "$stage/opt/limen/proton/files/lib/limen-media"
 cp -a "$media_runtime/lib/." "$stage/opt/limen/proton/files/lib/limen-media/"
 install -d "$stage/usr/share/doc/limen-proton-media"
 cp -a "$media_runtime/source" "$media_runtime/build.lock" \
+    "$media_runtime/dav1d.lock" \
     "$media_runtime/COPYING.LGPLv2.1" "$media_runtime/LICENSE.md" \
     "$stage/usr/share/doc/limen-proton-media/"
+# Steam's private FFmpeg allocation/broadcast ABI is not interchangeable with
+# upstream FFmpeg. Keep Valve's client libraries intact; qualification below
+# tests them explicitly and records their known coverage gaps.
+media_plugins="$project_dir/build/runtime/proton-media-plugins"
+(cd "$media_plugins" && shasum -a 256 -c artifacts.sha256 >/dev/null)
+cp -a "$media_plugins/lib/." "$stage/opt/limen/proton/files/lib/aarch64-linux-gnu/gstreamer-1.0/"
+cp -a "$media_plugins/core/." "$stage/opt/limen/proton/files/lib/aarch64-linux-gnu/"
+# GStreamer's stable 1.x ABI permits older plugins on a newer core. Deliver
+# the same patched LGPL ASF demuxer to the desktop; never load newer Debian
+# plugins into Proton's older core. Both loader/decode/malformed-input paths
+# are exercised below, against their actual cores.
+install -m 0755 "$media_plugins/lib/libgstasf.so" "$stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so"
+install -d "$stage/usr/share/doc/limen-proton-media-plugins"
+cp -a "$media_plugins/source" "$media_plugins/build.lock" \
+    "$stage/usr/share/doc/limen-proton-media-plugins/"
+ln -s limen-proton-media-plugins "$stage/usr/share/doc/limen-system-media-asf"
+media_wine="$project_dir/build/runtime/proton-media-wine"
+(cd "$media_wine" && shasum -a 256 -c artifacts.sha256 >/dev/null)
+for arch in aarch64-windows i386-windows aarch64-unix; do
+    cp -a "$media_wine/$arch/." "$stage/opt/limen/proton/files/lib/wine/$arch/"
+done
+install -d "$stage/usr/share/doc/limen-proton-media-wine"
+cp -a "$media_wine/source" "$media_wine/build.lock" \
+    "$stage/usr/share/doc/limen-proton-media-wine/"
 GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/opt/limen/proton" apply \
     "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch"
+GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/opt/limen/proton" apply \
+    "$project_dir/patches/proton/0018-refresh-media-registration.patch"
+cat "$media_runtime/artifacts.sha256" "$media_plugins/artifacts.sha256" "$media_wine/artifacts.sha256" \
+    | shasum -a 256 | awk '{print $1}' > "$stage/opt/limen/proton/limen-media.version"
 grep -Fq 'prepend_to_env_str(g_session.env, ld_path_var, g_proton.path("files/lib/limen-media"), ":")' \
     "$stage/opt/limen/proton/proton"
 proton_build_lock="$stage/opt/limen/proton/build.lock"
@@ -777,6 +814,36 @@ write_runtime_manifest() {
         /usr/share/doc/limen-proton-media/source/build-proton-media \
         /usr/share/doc/limen-proton-media/source/config.h \
         /usr/share/doc/limen-proton-media/source/config.mak
+    write_component proton-media-plugins 1.22.5 \
+        'https://github.com/ValveSoftware/gstreamer' bf6ce1d64a0697e7910826147b48f8f658366a5a \
+        /opt/limen/proton/files/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so \
+        /opt/limen/proton/files/lib/aarch64-linux-gnu/gstreamer-1.0/libgstmpegpsdemux.so \
+        /opt/limen/proton/files/lib/aarch64-linux-gnu/gstreamer-1.0/libgstadpcmdec.so \
+        /opt/limen/proton/files/lib/aarch64-linux-gnu/libgstriff-1.0.so.0 \
+        /usr/share/doc/limen-proton-media-plugins/build.lock \
+        /usr/share/doc/limen-proton-media-plugins/source/gstreamer.tar.gz \
+        /usr/share/doc/limen-proton-media-plugins/source/config.h \
+        /usr/share/doc/limen-proton-media-plugins/source/build-proton-media-plugins
+    write_component proton-media-wine "$wine_revision" \
+        'https://github.com/ValveSoftware/wine' "$wine_revision" \
+        /opt/limen/proton/limen-media.version \
+        /opt/limen/proton/files/lib/wine/aarch64-unix/winedmo.so \
+        /opt/limen/proton/files/lib/wine/aarch64-unix/winegstreamer.so \
+        /opt/limen/proton/files/lib/wine/aarch64-windows/winegstreamer.dll \
+        /opt/limen/proton/files/lib/wine/i386-windows/winegstreamer.dll \
+        /opt/limen/proton/files/lib/wine/aarch64-windows/wmvdecod.dll \
+        /opt/limen/proton/files/lib/wine/i386-windows/wmvdecod.dll \
+        /opt/limen/proton/files/lib/wine/aarch64-windows/msauddecmft.dll \
+        /opt/limen/proton/files/lib/wine/i386-windows/msauddecmft.dll \
+        /usr/share/doc/limen-proton-media-wine/build.lock \
+        /usr/share/doc/limen-proton-media-wine/source/wine.tar.gz \
+        /usr/share/doc/limen-proton-media-wine/source/build-proton-media-wine
+    write_component system-media-asf 1.22.5 \
+        'https://github.com/ValveSoftware/gstreamer' bf6ce1d64a0697e7910826147b48f8f658366a5a \
+        /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so \
+        /usr/share/doc/limen-system-media-asf/build.lock \
+        /usr/share/doc/limen-system-media-asf/source/gstreamer.tar.gz \
+        /usr/share/doc/limen-system-media-asf/source/build-proton-media-plugins
     write_component proton-fex "$proton_fex_version" \
         'https://github.com/FEX-Emu/FEX' "$proton_fex_revision" \
         /opt/limen/proton/files/lib/wine/aarch64-unix/libarm64ecfex.so \
@@ -794,7 +861,20 @@ write_runtime_manifest() {
         "$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch" \
         "$project_dir/patches/proton/0012-wine-keep-swapchain-pnext-chain.patch" \
         "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch" \
+        "$project_dir/patches/proton/0018-refresh-media-registration.patch" \
         "$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.patch"
+    write_component_patches proton-media-wine \
+        "$project_dir/patches/proton/0015-upstream-wma-input-current-type.patch" \
+        "$project_dir/patches/proton/0016-upstream-wma-output-current-type.patch" \
+        "$project_dir/patches/proton/0017-media-format-coverage.patch" \
+        "$project_dir/patches/proton/0019-pull-source-buffer-offsets.patch"
+    write_component_patches proton-media-plugins \
+        "$project_dir/patches/gstreamer/0001-upstream-adpcm-timestamps.patch" \
+        "$project_dir/patches/gstreamer/0002-upstream-asf-stream-bounds.patch" \
+        "$project_dir/patches/gstreamer/0003-bound-asf-simple-index.patch"
+    write_component_patches system-media-asf \
+        "$project_dir/patches/gstreamer/0002-upstream-asf-stream-bounds.patch" \
+        "$project_dir/patches/gstreamer/0003-bound-asf-simple-index.patch"
     if test "$runtime_variant" = fex-2610-candidate; then
         write_component_patches proton "$project_dir/patches/proton/0009-dxvk-seq-cst-cache-flush.patch"
     else
@@ -1348,6 +1428,39 @@ install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
     "$stage/root/.config/mimeapps.list"
 install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
     "$stage/etc/skel/.config/mimeapps.list"
+
+install -d "$stage/opt/limen/media/fixtures"
+cp -a "$project_dir/tools/tests/fixtures/media/." "$stage/opt/limen/media/fixtures/"
+for file in media_regression.py media_gstreamer_probe.py media_browser_probe.py media_browser_probe.html media_native_probe.py media_progress.py; do
+    install -m 0644 "$project_dir/tools/$file" "$stage/opt/limen/media/$file"
+done
+(cd "$project_dir/build/runtime/media-probes" && shasum -a 256 -c artifacts.sha256 >/dev/null)
+cp -a "$project_dir/build/runtime/media-probes/"*.exe "$stage/opt/limen/media/"
+(cd "$project_dir/build/runtime/native-media-probes" && shasum -a 256 -c artifacts.sha256 >/dev/null)
+cp -a "$project_dir/build/runtime/native-media-probes/"native-reader-* "$stage/opt/limen/media/"
+# Always execute against this staged Proton, even when components came from
+# cache. Decoder availability is insufficient: verify original decoded bytes,
+# geometry, duration and both Windows bitnesses before signing a new runtime.
+media_gate=$(mktemp -d "$runtime_dir/media-regression.XXXXXX")
+chmod 0777 "$media_gate"
+docker run --rm --platform linux/arm64 --network none --memory 3g --cpus 2 \
+    --security-opt seccomp=unconfined --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+    -v "$stage/opt/limen/proton:/opt/limen/proton:ro" \
+    -v "$stage/opt/limen/media:/opt/limen/media:ro" \
+    -v "$stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so:/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so:ro" \
+    -v "$stage/opt/limen/chromium:/opt/limen/chromium:ro" \
+    -v "$project_dir/build/runtime/steam-linuxarm64/1790380355:/opt/limen/steam-probe:ro" \
+    -v "$stage/usr/local/bin/limen-browser:/usr/local/bin/limen-browser:ro" \
+    -v "$project_dir/tools/media_container_session.sh:/media-session.sh:ro" \
+    -v "$project_dir/tools/media_build_gate.sh:/media-build-gate.sh:ro" \
+    -v "$media_gate:/out" "$arm_dev_image" sh /media-build-gate.sh \
+        python3 /opt/limen/media/media_regression.py --root /opt/limen/media --steam /opt/limen/steam-probe --output /out \
+    > "$runtime_dir/media-regression.log" 2>&1 || {
+        echo "Media regression gate failed; see $runtime_dir/media-regression.log" >&2
+        echo "Media evidence: $media_gate" >&2
+        exit 1
+    }
+chmod 0755 "$media_gate"
 
 for dll in d3d11.dll dxgi.dll nptunix.dll; do
     install -m 0644 "$neptune_arm64ec/$dll" \

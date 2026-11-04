@@ -270,7 +270,7 @@ RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
         sfwbar-taskbar-group-actions.patch sfwbar-windowinfo-source-type.patch \
         sfwbar-steam-game-icons.patch > source.sha256
 
-FROM desktop-base AS user
+FROM desktop-base AS desktop-user
 RUN test "$(dpkg-query -W -f='${Version}' libsfdo0)" = '0.1.3-1+b1'
 COPY --from=sfwbar-build /out/opt/limen/sfwbar /opt/limen/sfwbar
 COPY --from=plank-build /out/usr/lib/aarch64-linux-gnu/libplank.so.1.0.0 /usr/lib/aarch64-linux-gnu/libplank.so.1.0.0
@@ -291,10 +291,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# System GStreamer software codecs. Pinned Proton uses its own 1.22 plugins
-# and Steam's FFmpeg 58; these Debian 1.26 plugins cannot fix its missing
-
-# recommendation and the separate pending real-game playback check.
+# System GStreamer software codecs. Proton uses a separate coherent 1.22
+# stack; these 1.26 plugins serve desktop applications. ASF lives in ugly,
+# despite its demuxer being LGPL, and is needed for WMV/WMA files.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgstreamer1.0-0=1.26.2-2 \
     libgstreamer-plugins-base1.0-0=1.26.2-1+deb13u1 \
@@ -319,11 +318,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-FROM user AS dev
-
+# Build checks need Xvfb/strace beside Firefox. The player target removes the
+# two diagnostic executables below; both targets retain the same browser and
+# codec package versions. This also reuses the existing pinned desktop layer.
+FROM desktop-user AS desktop-checks
 RUN apt-get update && apt-get install -y --no-install-recommends \
     firefox-esr=140.16.0esr-1~deb13u1 \
     strace=6.13+ds-1 \
     xvfb=2:21.1.16-1.3+deb13u4 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+FROM desktop-checks AS media-desktop
+COPY install-media-debs.py /tmp/install-media-debs.py
+COPY debian-media-packages.lock.json /tmp/debian-media-packages.lock.json
+RUN python3 /tmp/install-media-debs.py \
+    && rm /tmp/install-media-debs.py /tmp/debian-media-packages.lock.json
+
+FROM media-desktop AS user
+RUN dpkg --remove strace xvfb
+
+FROM media-desktop AS dev

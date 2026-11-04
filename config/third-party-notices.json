@@ -123,6 +123,21 @@
       "repository": "https://github.com/FFmpeg/FFmpeg",
       "submodules": false
     },
+    "proton-media-plugins": {
+      "sources": ["build/upstream/proton/gstreamer"],
+      "repository": "https://github.com/ValveSoftware/gstreamer",
+      "submodules": false
+    },
+    "system-media-asf": {
+      "sources": ["build/upstream/proton/gstreamer"],
+      "repository": "https://github.com/ValveSoftware/gstreamer",
+      "submodules": false
+    },
+    "proton-media-wine": {
+      "sources": ["build/upstream/proton/wine"],
+      "repository": "https://github.com/ValveSoftware/wine",
+      "submodules": false
+    },
     "proton-fex": {
       "sources": [
         "build/upstream/proton/FEX"

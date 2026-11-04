@@ -658,8 +658,9 @@ def guest(collector, arguments):
                 notices=paths, artifacts=artifacts, source_delivery="see-runtime-build-records"))
         else:
             collector.component(name, record, artifacts)
-            if name == "proton-media":
-                source = root / "usr/share/doc/limen-proton-media/source"
+            if name in ("proton-media", "proton-media-plugins", "proton-media-wine",
+                        "system-media-asf"):
+                source = root / f"usr/share/doc/limen-{name}/source"
                 files = sorted(path for path in source.iterdir() if path.is_file())
                 row = collector.components[-1]
                 row["corresponding_source"] = [dict(

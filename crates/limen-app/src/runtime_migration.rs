@@ -133,6 +133,9 @@ const ROOTS: &[&str] = &[
     "/usr/lib/aarch64-linux-gnu/pulseaudio/libpulsedsp.so",
     // Matching LGPL ABI-58 media source/configuration accompanies Proton.
     "/usr/share/doc/limen-proton-media",
+    "/usr/share/doc/limen-proton-media-plugins",
+    "/usr/share/doc/limen-proton-media-wine",
+    "/usr/share/doc/limen-system-media-asf",
     // Refresh codec plugin paths and their ELF dependencies.
     // Includes libgst, scanner and newly introduced ELF dependencies; baseline
     // system libraries and Debian package state remain outside this policy.
@@ -142,6 +145,20 @@ const ROOTS: &[&str] = &[
     "/usr/lib/aarch64-linux-gnu/blas/libblas.so.3.12.1",
     "/usr/lib/aarch64-linux-gnu/gstreamer-1.0",
     "/usr/lib/aarch64-linux-gnu/gstreamer1.0",
+    "/usr/lib/aarch64-linux-gnu/liba52-0.7.4.so",
+    "/usr/lib/aarch64-linux-gnu/libcdio.so.19",
+    "/usr/lib/aarch64-linux-gnu/libcdio.so.19.0.0",
+    "/usr/lib/aarch64-linux-gnu/libsidplay.so.1",
+    "/usr/lib/aarch64-linux-gnu/libsidplay.so.1.0.3",
+    "/usr/lib/aarch64-linux-gnu/libmpeg2.so.0",
+    "/usr/lib/aarch64-linux-gnu/libmpeg2.so.0.1.0",
+    "/usr/lib/aarch64-linux-gnu/libmpeg2convert.so.0",
+    "/usr/lib/aarch64-linux-gnu/libmpeg2convert.so.0.0.0",
+    "/usr/lib/aarch64-linux-gnu/libdav1d.so.7",
+    "/usr/lib/aarch64-linux-gnu/libdav1d.so.7.0.0",
+    "/usr/lib/aarch64-linux-gnu/libevent-2.1.so.7",
+    "/usr/lib/aarch64-linux-gnu/libevent-2.1.so.7.0.2",
+    "/usr/lib/aarch64-linux-gnu/libx264.so.164",
     "/usr/lib/aarch64-linux-gnu/lapack/liblapack.so.3",
     "/usr/lib/aarch64-linux-gnu/lapack/liblapack.so.3.12.1",
     "/usr/lib/aarch64-linux-gnu/libIex-3_1.so.30",

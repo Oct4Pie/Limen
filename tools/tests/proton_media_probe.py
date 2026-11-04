@@ -22,7 +22,7 @@ def probe():
     assert "--enable-gpl" not in config and "--enable-nonfree" not in config
     result = {"configuration": config, "filters": {}, "decoders": {}, "parsers": {}, "demuxers": {}}
     container.av_find_input_format.restype = ctypes.c_void_p
-    for name in ("mp4", "avi", "wav", "asf", "mpeg", "mp3", "matroska"):
+    for name in ("mp4", "avi", "wav", "asf", "mpeg", "mpegts", "mp3", "matroska", "ogg", "flac", "aac"):
         found = bool(container.av_find_input_format(name.encode()))
         result["demuxers"][name] = found
         assert found, name
@@ -31,7 +31,16 @@ def probe():
         found = bool(codec.av_bsf_get_by_name(name.encode()))
         result["filters"][name] = found
         assert found, name
-    for name, identifier in (("h264", 27), ("hevc", 173), ("wmv3", None), ("mp3", 0x15001), ("aac", 0x15002)):
+    for name, identifier in (("h264", 27), ("hevc", 173), ("wmv3", None),
+                             ("wmv2", None), ("vc1", None), ("wmav1", None),
+                             ("wmav2", None), ("wmapro", None), ("xma1", None),
+                             ("xma2", None), ("vp8", None), ("vp9", None),
+                             ("libdav1d", None), ("mpeg1video", None),
+                             ("mpeg2video", None), ("mpeg4", None),
+                             ("theora", None), ("mp3", 0x15001), ("aac", 0x15002),
+                             ("opus", None), ("vorbis", None), ("flac", None),
+                             ("pcm_s16le", None), ("adpcm_ms", None),
+                             ("adpcm_ima_wav", None)):
         codec.avcodec_find_decoder_by_name.restype = ctypes.c_void_p
         found = bool(codec.avcodec_find_decoder_by_name(name.encode()))
         result["decoders"][name] = found

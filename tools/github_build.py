@@ -27,14 +27,22 @@ COMPONENTS = {
     "filesystem": (["scripts/build-ext4-tools-linux"], ["build/runtime/ext4-tools"]),
     "kernel": (["scripts/build-linux-4k"], ["build/boot/linux-6.18.52-4k", "build/upstream/linux-6.18.52.tar.xz"]),
     "fex": (["scripts/build-fex-guest"], ["build/runtime/fex"]),
-    "proton": (["scripts/build-proton-guest"], ["build/runtime/proton-arm64"]),
+    "proton": (["scripts/build-proton-guest", "scripts/build-proton-media",
+                "scripts/build-proton-media-plugins", "scripts/build-proton-media-wine",
+                "scripts/build-native-media", "scripts/build-native-media-probes"],
+               ["build/runtime/proton-arm64", "build/runtime/proton-media-4.4.8",
+                "build/runtime/proton-media-plugins", "build/runtime/proton-media-wine",
+                "build/runtime/native-media-7.1.3", "build/runtime/native-media-8.0.1",
+                "build/runtime/native-media-probes"]),
     "neptune": (["scripts/build-neptune-guest"], ["build/runtime/neptune-arm64ec", "build/runtime/neptune-pe32"]),
     "mesa": (["scripts/build-venus-guest", "scripts/build-zink-guest"],
              ["build/runtime/venus-guest-stable", "build/runtime/zink-stable-1-guest"]),
     "tools": (["scripts/build-d3d11-smoke", "scripts/build-d3d12-smoke", "scripts/build-device-smoke",
-               "scripts/build-legacy-compat", "scripts/build-dxvk-compat", "scripts/build-earlyoom"],
+               "scripts/build-legacy-compat", "scripts/build-dxvk-compat", "scripts/build-earlyoom",
+               "scripts/build-media-probes"],
               ["build/runtime/d3d11-smoke", "build/runtime/d3d12-smoke", "build/runtime/device-smoke",
-               "build/runtime/legacy-compat", "build/runtime/dxvk-compat", "build/runtime/earlyoom"]),
+               "build/runtime/legacy-compat", "build/runtime/dxvk-compat", "build/runtime/earlyoom",
+               "build/runtime/media-probes"]),
     "prewarm": (["scripts/build-prewarm-guest"], ["build/runtime/prewarm"]),
     "initrd": (["scripts/build-runtime-initrd"], ["build/boot/alpine-3.24.2/initramfs-limen"]),
     "x86-rootfs": (["scripts/build-x86-rootfs"], ["build/runtime/x86-rootfs"]),
@@ -85,7 +93,11 @@ def runtime_inputs():
                              "crates/limen-agent/", "crates/limen-probe/", "crates/limen-core/",
                              "crates/limen-protocol/"))
                 or name in {"Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".github/workflows/runtime-build.yml"}):
-            if name.startswith(("tools/tests/", "tools/tests_integration/")):
+            if (name.startswith(("tools/tests/", "tools/tests_integration/"))
+                    and not name.startswith("tools/tests/fixtures/media/")
+                    and name not in {"tools/tests/windows_media_reader.c", "tools/tests/windows_directshow_player.c",
+                                     "tools/tests/windows_d3d12_features.c", "tools/tests/native_media_reader.c",
+                                     "tools/tests/windows_audio_player.c"}):
                 continue
             path = ROOT / name
             if path.is_file():
@@ -125,14 +137,17 @@ def component_key(name):
     dependencies = {
         "kernel": ["scripts/build-linux-4k", "tools/linux-kernel-builder/*"],
         "fex": ["scripts/build-fex-guest", "tools/fex-builder.Dockerfile", "patches/fex/*"],
-        "proton": ["scripts/build-proton-guest", "patches/proton/*", "patches/fex/*"],
+        "proton": ["scripts/build-proton*", "scripts/build-native-media*", "tools/tests/native_media_reader.c",
+                   "patches/proton/*", "patches/fex/*", "patches/gstreamer/*"],
         "neptune": ["scripts/build-neptune-guest", "tools/neptune*", "patches/neptune/*"],
         "mesa": ["scripts/build-venus-guest", "scripts/build-zink-guest", "patches/mesa/*",
                  "tools/venus-guest-builder.Dockerfile", "config/guest-mesa-stable.env"],
         "filesystem": ["scripts/build-ext4-tools-linux", "config/ext4-tools-host.lock.toml"],
         "initrd": ["scripts/build-runtime-initrd", "scripts/lib/build-initrd", "tools/github_release.py"],
         "prewarm": ["scripts/build-prewarm-guest", "tools/*", "guest/runtime/steam-compat/*"],
-        "tools": ["scripts/build-*", "tools/*", "patches/dxvk/*"],
+        "tools": ["scripts/build-*", "tools/*", "tools/tests/windows_media_reader.c",
+                  "tools/tests/windows_directshow_player.c", "tools/tests/windows_d3d12_features.c",
+                  "tools/tests/windows_audio_player.c", "patches/dxvk/*"],
         "x86-rootfs": ["scripts/build-x86-rootfs", "tools/runtime-x86_64.Dockerfile"],
     }[name]
     dependencies += ["scripts/lib/*", "tools/github_build.py", "tools/debian*.sources"]

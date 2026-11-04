@@ -5,7 +5,45 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <mmsystem.h>
 #include <stdio.h>
+
+static void pump(void)
+{
+    MSG message;
+    while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+    { TranslateMessage(&message); DispatchMessageW(&message); }
+}
+
+static BYTE clamp(int value) { return value < 0 ? 0 : value > 255 ? 255 : value; }
+
+static BOOL show_nv12(HWND window, const BYTE *data, DWORD size)
+{
+    BYTE pixels[128 * 96 * 4];
+    BITMAPINFO bitmap = {0};
+    HDC dc;
+    int result;
+    if (size != 128 * 96 * 3 / 2) return FALSE;
+    for (unsigned y = 0; y < 96; ++y)
+        for (unsigned x = 0; x < 128; ++x)
+        {
+            unsigned p = (y * 128 + x) * 4, uv = 128 * 96 + y / 2 * 128 + (x & ~1u);
+            int luma = data[y * 128 + x] - 16, u = data[uv] - 128, v = data[uv + 1] - 128;
+            pixels[p] = clamp((298 * luma + 516 * u + 128) >> 8);
+            pixels[p + 1] = clamp((298 * luma - 100 * u - 208 * v + 128) >> 8);
+            pixels[p + 2] = clamp((298 * luma + 409 * v + 128) >> 8);
+            pixels[p + 3] = 255;
+        }
+    bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bitmap.bmiHeader.biWidth = 128;
+    bitmap.bmiHeader.biHeight = -96;
+    bitmap.bmiHeader.biPlanes = 1;
+    bitmap.bmiHeader.biBitCount = 32;
+    dc = GetDC(window);
+    result = StretchDIBits(dc, 0, 0, 512, 384, 0, 0, 128, 96, pixels, &bitmap, DIB_RGB_COLORS, SRCCOPY);
+    ReleaseDC(window, dc);
+    return result > 0;
+}
 
 int wmain(int argc, WCHAR **argv)
 {
@@ -16,16 +54,43 @@ int wmain(int argc, WCHAR **argv)
     DWORD stream, flags;
     LONGLONG time;
     unsigned samples = 0;
+    unsigned long long bytes = 0;
+    LONGLONG first_time = -1, last_time = -1, duration = 0;
+    DWORD first_hash = 0;
+    BOOL changed = FALSE, eos = FALSE, nonzero = FALSE;
+    BOOL display = argc == 5 && !wcscmp(argv[4], L"--display");
+    HWND window = NULL;
+    HWAVEOUT output = NULL;
+    ULONGLONG start = 0;
     int audio;
     FILE *report = stdout;
-    if (argc != 3 && argc != 4) return 2;
-    if (argc == 4 && !(report = _wfopen(argv[3], L"w"))) return 2;
+    if (argc != 3 && argc != 4 && !display) return 2;
+    if (wcscmp(argv[2], L"audio") && wcscmp(argv[2], L"video")) return 2;
+    if (argc >= 4 && !(report = _wfopen(argv[3], L"w"))) return 2;
     setvbuf(report, NULL, _IONBF, 0);
     audio = !wcscmp(argv[2], L"audio");
     stream = audio ? MF_SOURCE_READER_FIRST_AUDIO_STREAM : MF_SOURCE_READER_FIRST_VIDEO_STREAM;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     if (FAILED(hr)) goto done;
+    if (display && audio)
+    {
+        WAVEFORMATEX wave = {WAVE_FORMAT_PCM, 1, 44100, 88200, 2, 16, 0};
+        if (waveOutOpen(&output, WAVE_MAPPER, &wave, 0, 0, CALLBACK_NULL)) { hr = E_FAIL; goto done; }
+    }
+    if (display && !audio)
+    {
+        WNDCLASSW cls = {0};
+        cls.lpfnWndProc = DefWindowProcW;
+        cls.lpszClassName = L"LimenMFControl";
+        cls.hInstance = GetModuleHandleW(NULL);
+        RegisterClassW(&cls);
+        window = CreateWindowW(cls.lpszClassName, L"Limen Media Foundation media check",
+                WS_OVERLAPPEDWINDOW, 60, 60, 540, 430, NULL, NULL, cls.hInstance, NULL);
+        if (!window) { hr = E_FAIL; goto done; }
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        UpdateWindow(window);
+    }
     fprintf(report, "MEDIA_STAGE source-open\n");
     hr = MFCreateSourceReaderFromURL(argv[1], NULL, &reader);
     if (FAILED(hr)) goto done;
@@ -66,16 +131,71 @@ int wmain(int argc, WCHAR **argv)
     {
         hr = IMFSourceReader_ReadSample(reader, stream, 0, NULL, &flags, &time, &sample);
         if (FAILED(hr)) break;
-        if (sample) { ++samples; IMFSample_Release(sample); sample = NULL; }
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+        if (sample)
+        {
+            IMFMediaBuffer *buffer = NULL;
+            BYTE *data;
+            DWORD length, hash = 2166136261u;
+            ++samples;
+            if (first_time < 0) first_time = time;
+            last_time = time;
+            IMFSample_GetSampleDuration(sample, &duration);
+            hr = IMFSample_ConvertToContiguousBuffer(sample, &buffer);
+            if (SUCCEEDED(hr)) hr = IMFMediaBuffer_Lock(buffer, &data, NULL, &length);
+            if (SUCCEEDED(hr))
+            {
+                for (DWORD j = 0; j < length; ++j)
+                { hash = (hash ^ data[j]) * 16777619u; nonzero |= data[j] != 0; }
+                bytes += length;
+                if (samples == 1) first_hash = hash;
+                changed |= first_hash != hash;
+                if (display && !audio)
+                {
+                    if (!start) start = GetTickCount64();
+                    while (GetTickCount64() - start < (ULONGLONG)((time - first_time) / 10000))
+                    { pump(); Sleep(1); }
+                    if (!show_nv12(window, data, length)) hr = E_FAIL;
+                }
+                if (display && audio)
+                {
+                    WAVEHDR header = {0};
+                    ULONGLONG deadline = GetTickCount64() + 5000;
+                    header.lpData = (char *)data;
+                    header.dwBufferLength = length;
+                    if (waveOutPrepareHeader(output, &header, sizeof(header))
+                            || waveOutWrite(output, &header, sizeof(header))) hr = E_FAIL;
+                    else
+                    {
+                        while (!(header.dwFlags & WHDR_DONE) && GetTickCount64() < deadline)
+                        { pump(); Sleep(1); }
+                        if (!(header.dwFlags & WHDR_DONE)) { waveOutReset(output); hr = E_FAIL; }
+                    }
+                    waveOutUnprepareHeader(output, &header, sizeof(header));
+                }
+                IMFMediaBuffer_Unlock(buffer);
+            }
+            if (buffer) IMFMediaBuffer_Release(buffer);
+            IMFSample_Release(sample); sample = NULL;
+            if (FAILED(hr)) break;
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { eos = TRUE; break; }
         if (flags & MF_SOURCE_READERF_ERROR) { hr = E_FAIL; break; }
     }
 done:
+    if (window)
+    {
+        ULONGLONG deadline = GetTickCount64() + 1500;
+        while (GetTickCount64() < deadline) { pump(); Sleep(10); }
+        DestroyWindow(window);
+    }
+    if (output) waveOutClose(output);
+    fprintf(report, "MEDIA_CONTENT bytes=%llu first=%lld last=%lld duration=%lld changed=%d nonzero=%d eos=%d\n",
+            bytes, first_time, last_time, duration, changed, nonzero, eos);
     fprintf(report, "MEDIA_RESULT kind=%s hr=%08lx samples=%u\n", audio ? "audio" : "video", (unsigned long)hr, samples);
     if (report != stdout) fclose(report);
     if (type) IMFMediaType_Release(type);
     if (reader) IMFSourceReader_Release(reader);
     MFShutdown();
     CoUninitialize();
-    return FAILED(hr) || !samples;
+    return FAILED(hr) || !samples || !bytes || !nonzero || !eos || (!audio && !changed);
 }

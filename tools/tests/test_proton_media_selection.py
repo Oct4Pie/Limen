@@ -16,7 +16,10 @@ class MediaSelectorTests(unittest.TestCase):
     def test_selector_is_applied_inside_and_outside_a_repository(self):
         builder = (ROOT / 'scripts/build-runtime-guest').read_text()
         start = builder.index('GIT_CEILING_DIRECTORIES="$stage"')
-        command = builder[start:builder.index('\nproton_build_lock=', start)]
+        # This regression isolates 0014's repository boundary. The following
+        # prefix-registration patch needs a complete Proton script and has its
+        # own migration control plus the assembly/live prefix gate.
+        command = builder[start:builder.index('\nGIT_CEILING_DIRECTORIES=', start + 1)]
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
             for inside in (False, True):
