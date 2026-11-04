@@ -828,6 +828,7 @@ write_runtime_manifest() {
     write_component proton-media-wine "$wine_revision" \
         'https://github.com/ValveSoftware/wine' "$wine_revision" \
         /opt/limen/proton/limen-media.version \
+        /opt/limen/proton/files/lib/wine/aarch64-unix/ntdll.so \
         /opt/limen/proton/files/lib/wine/aarch64-unix/winedmo.so \
         /opt/limen/proton/files/lib/wine/aarch64-unix/winegstreamer.so \
         /opt/limen/proton/files/lib/wine/aarch64-windows/winegstreamer.dll \
@@ -870,7 +871,8 @@ write_runtime_manifest() {
         "$project_dir/patches/proton/0017-media-format-coverage.patch" \
         "$project_dir/patches/proton/0019-pull-source-buffer-offsets.patch" \
         "$project_dir/patches/proton/0020-winedmo-release-filters-before-context.patch" \
-        "$project_dir/patches/proton/0021-upstream-winedmo-wow64-destroy-params.patch"
+        "$project_dir/patches/proton/0021-upstream-winedmo-wow64-destroy-params.patch" \
+        "$project_dir/patches/proton/0022-wine-block-quit-during-pthread-teardown.patch"
     write_component_patches proton-media-plugins \
         "$project_dir/patches/gstreamer/0001-upstream-adpcm-timestamps.patch" \
         "$project_dir/patches/gstreamer/0002-upstream-asf-stream-bounds.patch" \
