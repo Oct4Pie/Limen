@@ -1448,6 +1448,11 @@ docker run --rm --platform linux/arm64 --network none --memory 3g --cpus 2 \
     --security-opt seccomp=unconfined --cap-add SYS_ADMIN --cap-add NET_ADMIN \
     -v "$stage/opt/limen/proton:/opt/limen/proton:ro" \
     -v "$stage/opt/limen/media:/opt/limen/media:ro" \
+    -v "$stage/opt/limen/x86-rootfs:/opt/limen/x86-rootfs:ro" \
+    -v "$stage/usr/bin/FEX:/usr/bin/FEX:ro" \
+    -v "$stage/usr/bin/FEXServer:/usr/bin/FEXServer:ro" \
+    -v "$stage/usr/share/fex-emu:/usr/share/fex-emu:ro" \
+    -v "$project_dir/build/runtime/native-media-probes/scout-libs:/opt/limen/scout-probe:ro" \
     -v "$stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so:/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so:ro" \
     -v "$stage/opt/limen/chromium:/opt/limen/chromium:ro" \
     -v "$project_dir/build/runtime/steam-linuxarm64/1790380355:/opt/limen/steam-probe:ro" \
@@ -1455,7 +1460,8 @@ docker run --rm --platform linux/arm64 --network none --memory 3g --cpus 2 \
     -v "$project_dir/tools/media_container_session.sh:/media-session.sh:ro" \
     -v "$project_dir/tools/media_build_gate.sh:/media-build-gate.sh:ro" \
     -v "$media_gate:/out" "$arm_dev_image" sh /media-build-gate.sh \
-        python3 /opt/limen/media/media_regression.py --root /opt/limen/media --steam /opt/limen/steam-probe --output /out \
+        python3 /opt/limen/media/media_regression.py --root /opt/limen/media --steam /opt/limen/steam-probe \
+            --scout-libraries /opt/limen/scout-probe/x86_64 --output /out \
     > "$runtime_dir/media-regression.log" 2>&1 || {
         echo "Media regression gate failed; see $runtime_dir/media-regression.log" >&2
         echo "Media evidence: $media_gate" >&2

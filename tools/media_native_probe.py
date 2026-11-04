@@ -18,10 +18,16 @@ def main():
     parser.add_argument('--probes', type=Path, required=True)
     parser.add_argument('--libraries', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--major', type=int, choices=(58, 61, 62), required=True)
+    parser.add_argument('--major', type=int, choices=(53, 58, 61, 62), required=True)
     parser.add_argument('--steam-baseline', action='store_true',
                         help='gate known Valve coverage; never claim complete coverage')
+    parser.add_argument('--emulator', type=Path,
+                        help='run the cross-built Linux x86-64 reader through guest FEX')
+    parser.add_argument('--inventory-stub', action='store_true',
+                        help='verify Scout 53 has no registered codecs; never claims decoded-format support')
     args = parser.parse_args()
+    if args.inventory_stub and args.major != 53:
+        parser.error('--inventory-stub is only valid for Scout ABI 53')
     args.output.mkdir(parents=True, exist_ok=False)
     rows = []
     for case in json.loads((args.fixtures / 'manifest.json').read_text())['cases']:
@@ -32,8 +38,12 @@ def main():
         if args.major == 61 and not (args.libraries / 'libavcodec.so.61').exists():
             env['LD_PRELOAD'] = ':'.join(str(args.libraries / ('lib' + name + '.so'))
                                        for name in ('avutil', 'avcodec', 'avformat'))
-        proc = subprocess.run([str(args.probes / ('native-reader-' + str(args.major))),
-                               str(args.fixtures / case['file'])], env=env, capture_output=True,
+        command = [str(args.probes / ('native-reader-' + str(args.major)))]
+        if args.emulator:
+            env.update(FEX_ROOTFS='/opt/limen/x86-rootfs', FEX_DISKCACHE='0')
+            reader = 'native-reader-scout-x86_64' if args.major == 53 else 'native-reader-linux-x86_64'
+            command = [str(args.emulator), str(args.probes / reader)]
+        proc = subprocess.run([*command, str(args.fixtures / case['file'])], env=env, capture_output=True,
                               text=True, timeout=20)
         out.with_suffix(out.suffix + '.stderr').write_text(proc.stderr)
         try:
@@ -48,10 +58,14 @@ def main():
         # stay visible in results.json and coverage_complete below.
         baseline = {'hevc.mp4', 'vp8.webm', 'aac.m4a', 'mp3.mp3', 'vorbis.ogg', 'flac.flac', 'pcm.wav'}
         result['regression_passed'] = result['passed'] or (args.steam_baseline and case['file'] not in baseline)
+        if args.inventory_stub:
+            result['regression_passed'] = bool(result.get('stub') and result.get('avcodec_major') == 53
+                and result.get('decoder_count') == 0 and result.get('demuxer_count') == 0)
         rows.append(dict(file=case['file'], exit=proc.returncode, **result))
         (args.output / 'results.json').write_text(json.dumps(rows, indent=2) + '\n')
     print(json.dumps(dict(major=args.major, passed=sum(r['passed'] for r in rows), total=len(rows),
-                          coverage_complete=all(r['passed'] for r in rows), steam_baseline=args.steam_baseline)))
+                          coverage_complete=all(r['passed'] for r in rows), steam_baseline=args.steam_baseline,
+                          inventory_only=args.inventory_stub)))
     return int(any(not r['regression_passed'] for r in rows))
 
 

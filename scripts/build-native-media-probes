@@ -5,6 +5,32 @@ project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 output="$project_dir/build/runtime/native-media-probes"
 sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
 mkdir -p "$output"
+"$project_dir/scripts/stage-steam-arm64" >/dev/null
+libav_source="$project_dir/build/upstream/libav-0.8.21"
+libav_revision=28544f7c699d5b2e9d3c27e32b8b717a4eaa2193
+if test ! -d "$libav_source/.git"; then
+    git init -q "$libav_source"
+    git -C "$libav_source" fetch --depth 1 https://github.com/libav/libav.git "$libav_revision"
+    git -C "$libav_source" -c advice.detachedHead=false checkout --detach FETCH_HEAD
+fi
+test "$(git -C "$libav_source" rev-parse HEAD)" = "$libav_revision"
+test -z "$(git -C "$libav_source" status --porcelain --untracked-files=no)"
+python3 - "$project_dir/build/runtime/steam-linuxarm64/1790380355/ubuntu12_32/steam-runtime.tar.xz" "$output" <<'PY'
+import hashlib,json,sys,tarfile
+from pathlib import Path
+archive,out=map(Path,sys.argv[1:]);rows=[]
+with tarfile.open(archive,'r:xz') as stream:
+    for abi,triplet in [('x86_64','x86_64-linux-gnu'),('i386','i386-linux-gnu')]:
+        directory=out/'scout-libs'/abi;directory.mkdir(parents=True,exist_ok=True)
+        for name in ['libavcodec.so.53.35.0','libavformat.so.53.21.1','libavutil.so.51.22.3']:
+            source='steam-runtime/usr/lib/'+triplet+'/'+name
+            data=stream.extractfile(source).read();(directory/name).write_bytes(data)
+            alias=directory/(name.split('.so.')[0]+'.so.'+name.split('.so.')[1].split('.')[0])
+            if alias.is_symlink():alias.unlink()
+            alias.symlink_to(name)
+            rows.append(dict(path=source,sha256=hashlib.sha256(data).hexdigest()))
+(out/'scout-source.lock').write_text(json.dumps(dict(archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),files=rows),indent=2)+'\n')
+PY
 docker run --rm --platform linux/arm64 --network none --memory 1g --cpus 2 \
     -v "$project_dir/tools/tests/native_media_reader.c:/source/reader.c:ro" \
     -v "$project_dir/build/runtime/native-media-7.1.3:/ff61:ro" \
@@ -15,7 +41,47 @@ docker run --rm --platform linux/arm64 --network none --memory 1g --cpus 2 \
         cc -O2 -Wall -Wextra -Werror -I/ff$major/include /source/reader.c \
             -L/ff$major/lib -lavformat -lavcodec -lavutil \
             -Wl,-rpath-link,/ff$major/lib -o /out/native-reader-$major
-    done'
-cp "$project_dir/tools/tests/native_media_reader.c" "$0" "$output/"
+    done
+    cp /usr/bin/make /out/make-arm64-build-tool'
+# Native Linux games execute x86 ELF inside the guest, independently of the
+# ARM64 Steam client above. Cross-build its reader with the existing ARM64
+# Linux-games toolchain. A minimal pinned FFmpeg reference supplies link-time
+# ABI 61 only; none of these reference libraries is shipped or executed.
+docker build --platform linux/arm64 -t limen-linux-games-builder \
+    -f "$project_dir/tools/linux-games-builder.Dockerfile" "$project_dir/tools" >/dev/null
+reference="$project_dir/build/build/native-media-probe-x86_64"
+mkdir -p "$reference"
+docker run --rm --platform linux/arm64 --network none --memory 2g --cpus 4 \
+    -v "$project_dir/build/upstream/ffmpeg-7.1.3:/source:ro" \
+    -v "$project_dir/tools/tests/native_media_reader.c:/reader.c:ro" \
+    -v "$project_dir/tools/tests/legacy_media_reader.c:/legacy-reader.c:ro" \
+    -v "$libav_source:/libav-source:ro" \
+    -v "$reference:/build" -v "$output:/out" limen-linux-games-builder sh -ec '
+    cd /build
+    /source/configure --prefix=/build/install --enable-cross-compile \
+      --arch=x86_64 --target-os=linux --cross-prefix=x86_64-linux-gnu- \
+      --disable-autodetect --disable-everything --disable-programs --disable-doc \
+      --disable-x86asm --disable-debug --disable-gpl --disable-nonfree \
+      --disable-version3 --enable-shared --disable-static --disable-avdevice \
+      --disable-avfilter --disable-swscale --disable-swresample
+    /out/make-arm64-build-tool -j4 >/dev/null
+    /out/make-arm64-build-tool install >/dev/null
+    x86_64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -I/build/install/include /reader.c \
+      -L/build/install/lib -lavformat -lavcodec -lavutil \
+      -Wl,-rpath-link,/build/install/lib -o /out/native-reader-linux-x86_64
+    readelf -h /out/native-reader-linux-x86_64 | grep "Machine:.*X86-64"
+    dpkg-query -W gcc-14-x86-64-linux-gnu libc6-dev-amd64-cross > /out/linux-cross-packages.lock
+    mkdir -p /build/scout-config
+    cd /build/scout-config
+    /libav-source/configure --enable-cross-compile --arch=x86_64 --target-os=linux \
+      --cross-prefix=x86_64-linux-gnu- --disable-everything --disable-asm --disable-yasm \
+      --disable-doc --disable-avconv --disable-avprobe --disable-avserver --disable-avplay
+    x86_64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -I/build/scout-config -I/libav-source \
+      /legacy-reader.c -L/out/scout-libs/x86_64 -Wl,-rpath-link,/out/scout-libs/x86_64 \
+      -l:libavformat.so.53 -l:libavcodec.so.53 -l:libavutil.so.51 -lm \
+      -o /out/native-reader-scout-x86_64
+    ' > "$reference/build.log" 2>&1 || { tail -60 "$reference/build.log" >&2; exit 1; }
+docker image inspect limen-linux-games-builder --format '{{.Id}}' > "$output/linux-cross-image.lock"
+cp "$project_dir/tools/tests/native_media_reader.c" "$project_dir/tools/tests/legacy_media_reader.c" "$0" "$output/"
 printf 'sdk=%s\nsteam_client=1790380355\nffmpeg61=f46e514491172d15bd74b4abb1814cd2f05a763e\nffmpeg62=894da5ca7d742e4429ffb2af534fcda0103ef593\n' "$sdk" > "$output/build.lock"
-(cd "$output" && shasum -a 256 native-reader-* native_media_reader.c build-native-media-probes build.lock > artifacts.sha256)
+(cd "$output" && shasum -a 256 native-reader-* make-arm64-build-tool native_media_reader.c legacy_media_reader.c build-native-media-probes build.lock linux-cross-*.lock scout-source.lock scout-libs/*/*.so.* > artifacts.sha256)

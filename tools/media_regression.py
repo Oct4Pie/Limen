@@ -18,7 +18,7 @@ from media_progress import progress
 
 
 CONSUMERS = ('system-gstreamer', 'proton-gstreamer', 'mf', 'directshow', 'chromium', 'firefox',
-             'native-ffmpeg', 'steam-cef', 'xaudio', 'xact')
+             'native-ffmpeg', 'linux-ffmpeg', 'steam-cef', 'xaudio', 'xact')
 FIXTURES = {'h264.mp4', 'h264.mkv', 'h264.ts', 'hevc.mp4', 'vp8.webm', 'vp9.webm',
             'av1.webm', 'av1.mp4', 'mpeg1.mpg', 'mpeg2.mpg', 'mpeg4.avi', 'wmv.asf',
             'theora.ogv', 'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac',
@@ -65,11 +65,45 @@ def windows_report_passed(text, kind):
                 and (kind == 'audio' or (changed and 'width=128 height=96' in text)))
 
 
+def browser_report_passed(data, consumer):
+    required = {'h264.mp4', 'vp8.webm', 'vp9.webm', 'av1.webm', 'av1.mp4',
+                'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac', 'pcm.wav'}
+    if consumer == 'firefox':
+        required.add('hevc.mp4')
+    if consumer == 'chromium':
+        required.add('h264.mkv')
+    if consumer == 'steam-cef':
+        required.remove('h264.mp4')
+    passed = required <= {r['file'] for r in data.get('rows', []) if r.get('passed')}
+    passed &= data.get('webaudio', {}).get('passed', False)
+    passed &= data.get('webrtc', {}).get('passed', False)
+    expected_mse = {'vp8-v-mse.webm', 'vp9-v-mse.webm', 'av1-v-mse.webm'}
+    if consumer != 'steam-cef':
+        expected_mse.add('h264-mse.mp4')
+    passed &= data.get('mse', {}).get('supported', False)
+    passed &= expected_mse <= {r['file'] for r in data.get('mse', {}).get('rows', []) if r.get('passed')}
+    expected_webcodecs = {'vp8', 'vp9', 'av1'}
+    if consumer != 'steam-cef':
+        expected_webcodecs.add('h264')
+    passed &= expected_webcodecs <= {r['family'] for r in data.get('webcodecs', {}).get('decode_cases', []) if r.get('passed')}
+    for api in ('mse', 'webcodecs', 'webrtc'):
+        value = data.get(api, {})
+        if value.get('supported'):
+            if api == 'mse':
+                passed &= all(r.get('passed', False) for r in value['rows'] if r.get('supported')
+                              and not (consumer == 'steam-cef' and r['file'] == 'h264-mse.mp4'))
+            else:
+                passed &= value.get('passed', False)
+    return bool(passed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument('--proton', type=Path, default=Path('/opt/limen/proton'))
     parser.add_argument('--steam', type=Path, default=Path.home() / '.local/share/Steam')
+    parser.add_argument('--scout-libraries', type=Path,
+                        help='qualification-only public Scout library snapshot; defaults to the installed Scout')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--consumer', action='append', choices=CONSUMERS)
     parser.add_argument('--display', action='store_true')
@@ -97,7 +131,27 @@ def main():
         progress('starting')
         directory = args.output / consumer
         directory.mkdir(exist_ok=True)
-        if consumer == 'native-ffmpeg':
+        if consumer == 'linux-ffmpeg':
+            command = [sys.executable, str(args.root / 'media_native_probe.py'),
+                       '--fixtures', str(fixtures), '--probes', str(args.root),
+                       '--libraries', '/usr/lib/x86_64-linux-gnu', '--emulator', '/usr/bin/FEX',
+                       '--output', str(directory / 'abi-61-x86_64'), '--major', '61']
+            result = run(command, env, directory / 'trace')
+            rows.append(dict(consumer=consumer, passed=result == 0, exit=result,
+                             scope='base FEX Linux RootFS; individual Steam containers require live inspection'))
+            scout = args.scout_libraries or (args.steam / 'steamapps/common/SteamLinuxRuntime/steam-runtime/amd64/usr/lib/x86_64-linux-gnu')
+            command = [sys.executable, str(args.root / 'media_native_probe.py'),
+                       '--fixtures', str(fixtures), '--probes', str(args.root), '--libraries', str(scout),
+                       '--emulator', '/usr/bin/FEX', '--major', '53', '--inventory-stub',
+                       '--output', str(directory / 'scout-inventory')]
+            inventory_exit = run(command, env, directory / 'scout-trace')
+            inventory = directory / 'scout-inventory/results.json'
+            entries = json.loads(inventory.read_text()) if inventory.exists() else []
+            stub = len(entries) == len(FIXTURES) and all(r.get('stub') and r.get('avcodec_major') == 53
+                and r.get('decoder_count') == 0 and r.get('demuxer_count') == 0 for r in entries)
+            rows.append(dict(consumer='scout-libav-inventory', passed=stub and inventory_exit == 0, exit=inventory_exit,
+                control='compatibility stub, zero registered decoders/demuxers; no decoded-format success claimed'))
+        elif consumer == 'native-ffmpeg':
             for major in (58, 61, 62):
                 command = [sys.executable, str(args.root / 'media_native_probe.py'),
                            '--fixtures', str(fixtures), '--probes', str(args.root),
@@ -181,7 +235,7 @@ def main():
             browser = 'cef' if consumer == 'steam-cef' else consumer
             browser_env = dict(env)
             if consumer == 'steam-cef':
-                browser_env['LD_LIBRARY_PATH'] = str(args.root.parent / 'media-libs') + ':' + str(args.steam / 'steamrtarm64')
+                browser_env['LD_LIBRARY_PATH'] = str(args.steam / 'steamrtarm64')
             cmd = [sys.executable, str(args.root / 'media_browser_probe.py'), browser, str(fixtures),
                    str(directory), '--binary', binary]
             if args.display:
@@ -192,34 +246,7 @@ def main():
             passed = result == 0
             if passed:
                 data = json.loads((directory / 'results.json').read_text())
-                required = {'h264.mp4', 'vp8.webm', 'vp9.webm', 'av1.webm', 'av1.mp4',
-                            'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac', 'pcm.wav'}
-                if consumer == 'firefox':
-                    required.add('hevc.mp4')
-                if consumer == 'chromium':
-                    required.add('h264.mkv')
-                if consumer == 'steam-cef':
-                    required.remove('h264.mp4')
-                passed = required <= {r['file'] for r in data.get('rows', []) if r.get('passed')}
-                passed &= data.get('webaudio', {}).get('passed', False)
-                passed &= data.get('webrtc', {}).get('passed', False)
-                expected_mse = {'vp8-v-mse.webm', 'vp9-v-mse.webm', 'av1-v-mse.webm'}
-                if consumer != 'steam-cef':
-                    expected_mse.add('h264-mse.mp4')
-                passed &= data.get('mse', {}).get('supported', False)
-                passed &= expected_mse <= {r['file'] for r in data.get('mse', {}).get('rows', []) if r.get('passed')}
-                expected_webcodecs = {'vp8', 'vp9', 'av1'}
-                if consumer != 'steam-cef':
-                    expected_webcodecs.add('h264')
-                passed &= expected_webcodecs <= {r['family'] for r in data.get('webcodecs', {}).get('decode_cases', []) if r.get('passed')}
-                for api in ('mse', 'webcodecs', 'webrtc'):
-                    value = data.get(api, {})
-                    if value.get('supported'):
-                        if api == 'mse':
-                            passed &= all(r.get('passed', False) for r in value['rows'] if r.get('supported')
-                                          and not (consumer == 'steam-cef' and r['file'] == 'h264-mse.mp4'))
-                        else:
-                            passed &= value.get('passed', False)
+                passed = browser_report_passed(data, consumer)
             rows.append(dict(consumer=consumer, passed=bool(passed), exit=result))
     (args.output / 'results.json').write_text(json.dumps(rows, indent=2) + '\n')
     print(json.dumps(dict(passed=all(r['passed'] for r in rows), checks=len(rows),

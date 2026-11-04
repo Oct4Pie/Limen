@@ -10,10 +10,27 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import unittest
 
-from media_regression import verify_fixtures, windows_report_passed
+from media_regression import FIXTURES, browser_report_passed, verify_fixtures, windows_report_passed
 
 
 class MediaRegressionTests(unittest.TestCase):
+    def test_browser_cannot_lose_working_formats_or_apis_silently(self):
+        data = dict(rows=[dict(file=f, passed=True) for f in FIXTURES],
+                    webaudio=dict(supported=True, passed=True),
+                    webrtc=dict(supported=True, passed=True),
+                    mse=dict(supported=True, rows=[dict(file=f, supported=True, passed=True) for f in
+                        ('h264-mse.mp4', 'vp8-v-mse.webm', 'vp9-v-mse.webm', 'av1-v-mse.webm')]),
+                    webcodecs=dict(supported=True, passed=True, decode_cases=[dict(family=f, passed=True)
+                        for f in ('h264', 'vp8', 'vp9', 'av1')]))
+        for browser in ('chromium', 'firefox', 'steam-cef'):
+            self.assertTrue(browser_report_passed(data, browser))
+            self.assertFalse(browser_report_passed(dict(data, webrtc=dict(supported=False)), browser))
+            self.assertFalse(browser_report_passed(dict(data, webcodecs=dict(supported=False)), browser))
+        without_mkv = dict(data, rows=[r for r in data['rows'] if r['file'] != 'h264.mkv'])
+        self.assertFalse(browser_report_passed(without_mkv, 'chromium'))
+        without_hevc = dict(data, rows=[r for r in data['rows'] if r['file'] != 'hevc.mp4'])
+        self.assertFalse(browser_report_passed(without_hevc, 'firefox'))
+
     def report(self, **changes):
         fields = dict(size=178164, first=0, last=20192517, duration=7482,
                       changed=1, nonzero=1, eos=1)
