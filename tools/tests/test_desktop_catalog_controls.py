@@ -234,8 +234,9 @@ class CatalogTests(unittest.TestCase):
         browser = App("limen-browser.desktop", "Browser", "Network;WebBrowser;")
         duplicate = App(terminal.identifier, "duplicate")
         internal = App("foot.desktop", "Foot")
-        self.assertEqual(APPS.visible_apps([terminal, duplicate, internal, hidden, browser]),
-                         [browser, terminal])
+        firefox = App("firefox-esr.desktop", "Firefox ESR", "Network;WebBrowser;")
+        self.assertEqual(APPS.visible_apps([terminal, duplicate, internal, hidden, browser, firefox]),
+                         [browser, firefox, terminal])
 
     def test_categories_respect_game_priority_and_missing_metadata(self):
         self.assertEqual(APPS.app_category(App("steam.desktop", "Steam", "Network;Game;")), "Games")

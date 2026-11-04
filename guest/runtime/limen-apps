@@ -12,7 +12,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 INTERNAL_LAUNCHERS = {
-    "debian-uxterm.desktop", "debian-xterm.desktop", "firefox-esr.desktop", "chromium.desktop",
+    "debian-uxterm.desktop", "debian-xterm.desktop", "chromium.desktop",
     "foot.desktop", "foot-server.desktop", "footclient.desktop",
     "pcmanfm.desktop", "pcmanfm-qt.desktop", "pcmanfm-desktop-pref.desktop",
     "pcmanfm-qt-desktop-pref.desktop", "picom.desktop", "plank.desktop",
