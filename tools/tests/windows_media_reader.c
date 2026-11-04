@@ -23,8 +23,10 @@ int wmain(int argc, WCHAR **argv)
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     if (FAILED(hr)) goto done;
+    fprintf(stderr, "MEDIA_STAGE source-open\n");
     hr = MFCreateSourceReaderFromURL(argv[1], NULL, &reader);
     if (FAILED(hr)) goto done;
+    fprintf(stderr, "MEDIA_STAGE stream-selection\n");
     hr = IMFSourceReader_SetStreamSelection(reader, MF_SOURCE_READER_ALL_STREAMS, FALSE);
     if (FAILED(hr)) goto done;
     hr = IMFSourceReader_SetStreamSelection(reader, stream, TRUE);
@@ -33,8 +35,10 @@ int wmain(int argc, WCHAR **argv)
     if (FAILED(hr)) goto done;
     IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, audio ? &MFMediaType_Audio : &MFMediaType_Video);
     IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, audio ? &MFAudioFormat_PCM : &MFVideoFormat_NV12);
+    fprintf(stderr, "MEDIA_STAGE output-type\n");
     hr = IMFSourceReader_SetCurrentMediaType(reader, stream, NULL, type);
     if (FAILED(hr)) goto done;
+    fprintf(stderr, "MEDIA_STAGE read-samples\n");
     for (unsigned i = 0; i < 1000; ++i)
     {
         hr = IMFSourceReader_ReadSample(reader, stream, 0, NULL, &flags, &time, &sample);
