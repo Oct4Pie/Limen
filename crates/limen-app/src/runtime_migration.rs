@@ -112,6 +112,7 @@ const ROOTS: &[&str] = &[
     "/usr/bin/pw-top",
     "/usr/bin/pactl",
     "/usr/bin/pacat",
+    "/usr/bin/parec",
     "/usr/bin/paplay",
     "/usr/lib/aarch64-linux-gnu/libconfig++.so.11",
     "/usr/lib/aarch64-linux-gnu/libconfig++.so.11.1.0",
