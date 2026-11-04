@@ -24,7 +24,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--binary", required=True)
     parser.add_argument("--display", action="store_true")
-    parser.add_argument("--only", choices=('mse', 'webaudio', 'webrtc', 'webcodecs'))
+    parser.add_argument("--only", choices=('mse', 'webaudio', 'webrtc', 'webcodecs', 'audio_webcodecs'))
     parser.add_argument("--verbose", action='store_true')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)

@@ -90,8 +90,8 @@ def generate(output, ffmpeg, expected_sha256, theora_receipt=None):
                    duration=2, width=128 if video else None, height=96 if video else None,
                    sha256=sha(output / name), command=cmd[1:-1])
         manifest["cases"].append(row)
-    # FFmpeg has no VC-1/WMV3 encoder. Never substitute WMV2 for either claim.
-    manifest["unavailable"].append(dict(file="vc1.asf", reason="FFmpeg has no VC-1/WMV3 encoder; no downloaded sample substituted"))
+    from media_vc1_fixtures import generate as vc1_fixtures
+    vc1_fixtures(output, ffmpeg, manifest)
     mse = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", '-fflags', '+bitexact', "-i", str(output / "h264.mp4"),
            "-c", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", '-fflags', '+bitexact', str(output / "h264-mse.mp4")]
     subprocess.run(mse, check=True)

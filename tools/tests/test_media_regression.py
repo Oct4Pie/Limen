@@ -11,14 +11,18 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import unittest
 
-from media_regression import FIXTURES, browser_report_passed, verify_fixtures, windows_report_passed
+from media_regression import AUDIO_CODECS, AUDIO_ONLY, FIXTURES, browser_report_passed, verify_fixtures, windows_report_passed
 
 
 class MediaRegressionTests(unittest.TestCase):
     def test_browser_cannot_lose_working_formats_or_apis_silently(self):
-        data = dict(rows=[dict(file=f, passed=True) for f in FIXTURES],
-                    webaudio=dict(supported=True, passed=True),
-                    webrtc=dict(supported=True, passed=True),
+        data = dict(rows=[dict(file=f, element='audio' if f in AUDIO_ONLY else 'video', passed=True) for f in FIXTURES],
+                    webaudio=dict(supported=True, passed=True, rows=[dict(file=f, passed=True) for f in FIXTURES]),
+                    audio_webcodecs=dict(supported=True, passed=True,
+                        decode_cases=[dict(family=f, passed=True, samplesMatch=True) for f in AUDIO_CODECS], roundtrip=dict(passed=True)),
+                    webrtc=dict(supported=True, passed=True, advertisedCommon=['video/VP8', 'video/VP9', 'video/AV1', 'video/H264'],
+                        cases=[dict(family=f, passed=True, actualVideoCodec=f, actualAudioCodec='audio/opus',
+                                    remote=dict(changed=True, nonzero=True)) for f in ('video/VP8', 'video/VP9', 'video/AV1', 'video/H264')]),
                     mse=dict(supported=True, rows=[dict(file=f, supported=True, passed=True) for f in
                         ('h264-mse.mp4', 'vp8-v-mse.webm', 'vp9-v-mse.webm', 'av1-v-mse.webm')]),
                     webcodecs=dict(supported=True, passed=True, decode_cases=[dict(family=f, passed=True)
@@ -26,11 +30,35 @@ class MediaRegressionTests(unittest.TestCase):
         for browser in ('chromium', 'firefox', 'steam-cef'):
             self.assertTrue(browser_report_passed(data, browser))
             self.assertFalse(browser_report_passed(dict(data, webrtc=dict(supported=False)), browser))
+            self.assertFalse(browser_report_passed(dict(data, webrtc=dict(data['webrtc'],
+                cases=data['webrtc']['cases'][:1])), browser))
+            black = dict(data['webrtc'], cases=[dict(r, remote=dict(changed=False, nonzero=False)) for r in data['webrtc']['cases']])
+            self.assertFalse(browser_report_passed(dict(data, webrtc=black), browser))
+            wrong_codec = dict(data['webrtc'], cases=[dict(r, actualVideoCodec='video/VP8') for r in data['webrtc']['cases']])
+            self.assertFalse(browser_report_passed(dict(data, webrtc=wrong_codec), browser))
             self.assertFalse(browser_report_passed(dict(data, webcodecs=dict(supported=False)), browser))
+            self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=dict(supported=False)), browser))
+            lost = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=f!='aac') for f in AUDIO_CODECS])
+            self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=lost), browser))
+            self.assertFalse(browser_report_passed(dict(data, webaudio=dict(supported=True, passed=True,
+                rows=[dict(file=f, passed=f!='opus.ogg') for f in FIXTURES])), browser))
         without_mkv = dict(data, rows=[r for r in data['rows'] if r['file'] != 'h264.mkv'])
         self.assertFalse(browser_report_passed(without_mkv, 'chromium'))
         without_hevc = dict(data, rows=[r for r in data['rows'] if r['file'] != 'hevc.mp4'])
         self.assertFalse(browser_report_passed(without_hevc, 'firefox'))
+        cef_h264_missing = dict(data, webrtc=dict(data['webrtc'], passed=False,
+            cases=[dict(r, passed=r['family'] != 'video/H264') for r in data['webrtc']['cases']]))
+        self.assertTrue(browser_report_passed(cef_h264_missing, 'steam-cef'))
+        self.assertFalse(browser_report_passed(cef_h264_missing, 'firefox'))
+        self.assertFalse(browser_report_passed(cef_h264_missing, 'chromium'))
+        false_pcm = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=f!='pcm-s16') for f in AUDIO_CODECS])
+        self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=false_pcm), 'firefox'))
+        bad_samples = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=True,
+            samplesMatch=f!='pcm-s24') for f in AUDIO_CODECS])
+        self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=bad_samples), 'firefox'))
+        empty_priming = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=True,
+            zeroFrameOutputs=int(f=='vorbis')) for f in AUDIO_CODECS])
+        self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=empty_priming), 'firefox'))
 
     def report(self, **changes):
         fields = dict(size=178164, first=0, last=20192517, duration=7482,
@@ -61,9 +89,12 @@ class MediaRegressionTests(unittest.TestCase):
     def test_frozen_fixture_set_is_complete_and_hashes_match(self):
         fixtures = Path(__file__).parent / 'fixtures/media'
         manifest = verify_fixtures(fixtures)
-        self.assertEqual(len(manifest['cases']), 21)
+        self.assertEqual(len(manifest['cases']), 23)
         self.assertEqual(len(manifest['audio_apis']), 7)
-        self.assertEqual(manifest['unavailable'][0]['file'], 'vc1.asf')
+        self.assertEqual(manifest['unavailable'], [])
+        self.assertEqual({r['video'] for r in manifest['cases'] if r['file'] in ('wmv3.asf', 'vc1.asf')},
+                         {'wmv3', 'vc1'})
+        self.assertIn('no inter prediction', manifest['vc1_generation']['scope'])
 
     def test_xwma_has_implicit_codec_flags_and_bank_has_same_validated_packets(self):
         from media_audio_fixtures import chunks
@@ -85,7 +116,7 @@ class MediaRegressionTests(unittest.TestCase):
             root = Path(directory)
             manifest['cases'][0]['file'] = 'not-h264.mp4'
             (root / 'manifest.json').write_text(json.dumps(manifest))
-            with self.assertRaisesRegex(ValueError, 'complete 21-file'):
+            with self.assertRaisesRegex(ValueError, 'complete 23-file'):
                 verify_fixtures(root)
 
     def test_dropped_audio_api_case_cannot_shrink_the_gate(self):

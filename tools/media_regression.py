@@ -4,6 +4,8 @@
 The default build gate checks original decoded content and timestamps through
 both GStreamer ABIs, Windows MF/DirectShow at both bitnesses, and both
 browsers. --display uses actual sinks/windows.
+Actual Steam store/broadcast playback, a native game's loader selection,
+inter-predicted VC-1 and displayed sync still require separate live qualification.
 """
 import argparse
 import hashlib
@@ -23,9 +25,12 @@ CONSUMERS = ('system-gstreamer', 'proton-gstreamer', 'mf', 'directshow', 'chromi
 FIXTURES = {'h264.mp4', 'h264.mkv', 'h264.ts', 'hevc.mp4', 'vp8.webm', 'vp9.webm',
             'av1.webm', 'av1.mp4', 'mpeg1.mpg', 'mpeg2.mpg', 'mpeg4.avi', 'wmv.asf',
             'theora.ogv', 'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac',
-            'pcm.wav', 'adpcm-ms.wav', 'adpcm-ima.wav'}
+            'pcm.wav', 'adpcm-ms.wav', 'adpcm-ima.wav', 'wmv3.asf', 'vc1.asf'}
 AUDIO_APIS = {('xaudio', 'pcm.wav'), ('xaudio', 'adpcm-ms.wav'), ('xaudio', 'adpcm-xact.wav'),
               ('xaudio', 'xwma.wav'), ('xact', 'pcm.xwb'), ('xact', 'adpcm.xwb'), ('xact', 'wma.xwb')}
+AUDIO_ONLY = {'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac',
+              'pcm.wav', 'adpcm-ms.wav', 'adpcm-ima.wav'}
+AUDIO_CODECS = {'aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm-u8', 'pcm-s16', 'pcm-s24', 'pcm-s32', 'pcm-f32'}
 
 
 def run(command, environment, output, timeout=300):
@@ -49,17 +54,23 @@ def audible_run(command, environment, output, timeout):
 def verify_fixtures(fixtures):
     manifest = json.loads((fixtures / 'manifest.json').read_text())
     if len(manifest['cases']) != len(FIXTURES) or {r['file'] for r in manifest['cases']} != FIXTURES:
-        raise ValueError('the complete 21-file media baseline is required')
+        raise ValueError('the complete 23-file media baseline is required')
     audio = manifest.get('audio_apis', [])
     if len(audio) != len(AUDIO_APIS) or {(r['api'], r['file']) for r in audio} != AUDIO_APIS:
         raise ValueError('the complete XAudio/XACT/xWMA baseline is required')
-    for row in [*manifest['cases'], *manifest['mse'], manifest['webcodecs'],
+    for row in [*manifest['cases'], *manifest['mse'], manifest['webcodecs'], manifest['webcodecs_audio'],
                 *[part for case in manifest['mse'] for part in case.get('parts', [])],
                 *manifest.get('audio_apis', [])]:
         if Path(row['file']).name != row['file']:
             raise ValueError('fixture must be a file in the fixture directory')
         if hashlib.sha256((fixtures / row['file']).read_bytes()).hexdigest() != row['sha256']:
             raise ValueError('fixture hash mismatch: ' + row['file'])
+    packets = json.loads((fixtures / manifest['webcodecs_audio']['file']).read_text())
+    if len(packets) != len(AUDIO_CODECS) or {r['family'] for r in packets} != AUDIO_CODECS:
+        raise ValueError('the complete WebCodecs audio baseline is required')
+    for row in packets:
+        if row['source'] not in FIXTURES or row['source_sha256'] != hashlib.sha256((fixtures / row['source']).read_bytes()).hexdigest():
+            raise ValueError('WebCodecs audio source differs from its original fixture')
     return manifest
 
 
@@ -75,6 +86,11 @@ def windows_report_passed(text, kind):
 
 
 def browser_report_passed(data, consumer):
+    entries = data.get('rows', [])
+    if len(entries) != len(FIXTURES) or {r['file'] for r in entries} != FIXTURES:
+        return False
+    if any(r.get('element') != ('audio' if r['file'] in AUDIO_ONLY else 'video') for r in entries):
+        return False
     required = {'h264.mp4', 'vp8.webm', 'vp9.webm', 'av1.webm', 'av1.mp4',
                 'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac', 'pcm.wav'}
     if consumer == 'firefox':
@@ -85,7 +101,26 @@ def browser_report_passed(data, consumer):
         required.remove('h264.mp4')
     passed = required <= {r['file'] for r in data.get('rows', []) if r.get('passed')}
     passed &= data.get('webaudio', {}).get('passed', False)
-    passed &= data.get('webrtc', {}).get('passed', False)
+    webaudio = data.get('webaudio', {}).get('rows', [])
+    expected_audio = {'h264.mp4', 'hevc.mp4', 'vp8.webm', 'vp9.webm', 'av1.webm', 'av1.mp4',
+                      'theora.ogv', 'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac', 'pcm.wav'}
+    if consumer != 'firefox':
+        expected_audio.add('h264.mkv')
+    passed &= len(webaudio) == len(FIXTURES) and {r['file'] for r in webaudio} == FIXTURES
+    passed &= expected_audio <= {r['file'] for r in webaudio if r.get('passed')}
+    rtc = data.get('webrtc', {})
+    passed &= rtc.get('supported', False)
+    advertised = rtc.get('advertisedCommon', [])
+    rtc_cases = rtc.get('cases', [])
+    passed &= {'video/VP8', 'video/VP9', 'video/AV1', 'video/H264'} <= set(advertised)
+    passed &= len(rtc_cases) == len(advertised) and {r['family'] for r in rtc_cases} == set(advertised)
+    # CEF 126's embedded H.264 decoder is a known missing feature, also
+    # recorded as failed in the returned matrix. Don't let that exception
+    # hide a regression in any other advertised family or desktop browser.
+    required_rtc = [r for r in rtc_cases if not (consumer == 'steam-cef' and r['family'] == 'video/H264')]
+    passed &= all(r.get('passed') and r.get('remote', {}).get('changed') and r.get('remote', {}).get('nonzero')
+                  and r.get('actualVideoCodec', '').lower() == r['family'].lower()
+                  and r.get('actualAudioCodec', '').lower() == 'audio/opus' for r in required_rtc)
     expected_mse = {'vp8-v-mse.webm', 'vp9-v-mse.webm', 'av1-v-mse.webm'}
     if consumer != 'steam-cef':
         expected_mse.add('h264-mse.mp4')
@@ -95,13 +130,21 @@ def browser_report_passed(data, consumer):
     if consumer != 'steam-cef':
         expected_webcodecs.add('h264')
     passed &= expected_webcodecs <= {r['family'] for r in data.get('webcodecs', {}).get('decode_cases', []) if r.get('passed')}
+    audio_api = data.get('audio_webcodecs', {})
+    audio_cases = audio_api.get('decode_cases', [])
+    expected_audio_codecs = AUDIO_CODECS if consumer != 'steam-cef' else {'aac', 'mp3', 'opus', 'vorbis', 'flac'}
+    passed &= audio_api.get('supported', False) and audio_api.get('passed', False)
+    passed &= len(audio_cases) == len(AUDIO_CODECS) and {r['family'] for r in audio_cases} == AUDIO_CODECS
+    passed &= expected_audio_codecs <= {r['family'] for r in audio_cases if r.get('passed')
+        and not r.get('zeroFrameOutputs') and (not r['family'].startswith('pcm-') or r.get('samplesMatch') is True)}
+    passed &= audio_api.get('roundtrip', {}).get('passed', False)
     for api in ('mse', 'webcodecs', 'webrtc'):
         value = data.get(api, {})
         if value.get('supported'):
             if api == 'mse':
                 passed &= all(r.get('passed', False) for r in value['rows'] if r.get('supported')
                               and not (consumer == 'steam-cef' and r['file'] == 'h264-mse.mp4'))
-            else:
+            elif not (api == 'webrtc' and consumer == 'steam-cef'):
                 passed &= value.get('passed', False)
     return bool(passed)
 
@@ -145,6 +188,7 @@ def main():
                        '--fixtures', str(fixtures), '--probes', str(args.root),
                        '--libraries', '/usr/lib/x86_64-linux-gnu', '--emulator', '/usr/bin/FEX',
                        '--output', str(directory / 'abi-61-x86_64'), '--major', '61']
+            command.append('--display')
             result = run(command, env, directory / 'trace')
             rows.append(dict(consumer=consumer, passed=result == 0, exit=result,
                              scope='base FEX Linux RootFS; individual Steam containers require live inspection'))
@@ -166,7 +210,11 @@ def main():
                            '--fixtures', str(fixtures), '--probes', str(args.root),
                            '--libraries', str(args.steam / 'steamrtarm64'), '--steam-baseline',
                            '--output', str(directory / ('abi-' + str(major))), '--major', str(major)]
-                result = run(command, env, directory / ('trace-' + str(major)))
+                command.append('--display')
+                # The ABI-61 discovery control touches about 2 GiB before
+                # returning. Keep the complete file sweep within an explicit
+                # bound, without confusing slow setup with decoder failure.
+                result = run(command, env, directory / ('trace-' + str(major)), timeout=600 if major == 61 else 300)
                 rows.append(dict(consumer=consumer, major=major, passed=result == 0, exit=result,
                                  coverage='known Valve baseline; see individual unsupported formats'))
         elif consumer.endswith('gstreamer'):
@@ -249,7 +297,7 @@ def main():
                     run([str(args.proton / 'files/bin-arm64/wineserver'), '-w'], server_env, directory / 'server-wait', timeout=20)
         else:
             binary = ('/usr/local/bin/limen-browser' if consumer == 'chromium' else
-                      str(args.steam / 'steamrtarm64/cefsimple') if consumer == 'steam-cef' else '/usr/bin/firefox-esr')
+                      str(args.steam / 'steamrtarm64/cefsimple') if consumer == 'steam-cef' else '/usr/lib/firefox-esr/limen-launch')
             browser = 'cef' if consumer == 'steam-cef' else consumer
             browser_env = dict(env)
             if consumer == 'steam-cef':
@@ -258,14 +306,14 @@ def main():
                    str(directory), '--binary', binary]
             if args.display:
                 cmd.append('--display')
-            result = run(cmd, browser_env, directory, timeout=300)
+            result, decoded_tone = audible_run(cmd, browser_env, directory, timeout=300)
             # Retain the complete matrix; expected web formats are narrower than
             # file-player formats. Unsupported containers remain visible rows.
-            passed = result == 0
+            passed = result == 0 and decoded_tone
             if passed:
                 data = json.loads((directory / 'results.json').read_text())
                 passed = browser_report_passed(data, consumer)
-            rows.append(dict(consumer=consumer, passed=bool(passed), exit=result))
+            rows.append(dict(consumer=consumer, passed=bool(passed), exit=result, decoded_tone=decoded_tone))
     (args.output / 'results.json').write_text(json.dumps(rows, indent=2) + '\n')
     print(json.dumps(dict(passed=all(r['passed'] for r in rows), checks=len(rows),
                          missing_fixtures=manifest['unavailable'],

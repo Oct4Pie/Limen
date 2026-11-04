@@ -911,14 +911,33 @@
         "-fflags",
         "+bitexact"
       ]
-    }
-  ],
-  "unavailable": [
+    },
+    {
+      "file": "wmv3.asf",
+      "video": "wmv3",
+      "audio": "wmav2",
+      "mime": "video/x-ms-asf",
+      "duration": 2,
+      "width": 128,
+      "height": 96,
+      "sha256": "ed19538c21ddb66781d929eda5684350451403e122c53370d1792828f9c65baf",
+      "profile": "Main",
+      "fixture": "original animated DC-only intra pictures"
+    },
     {
       "file": "vc1.asf",
-      "reason": "FFmpeg has no VC-1/WMV3 encoder; no downloaded sample substituted"
+      "video": "vc1",
+      "audio": "wmav2",
+      "mime": "video/x-ms-asf",
+      "duration": 2,
+      "width": 128,
+      "height": 96,
+      "sha256": "8208c1d8e40b3f3ec10fb6f8759b31981f1f848f5c027051e284ce3943d3eec1",
+      "profile": "Advanced level 0",
+      "fixture": "original animated DC-only intra pictures"
     }
   ],
+  "unavailable": [],
   "mse": [
     {
       "file": "h264-mse.mp4",
@@ -1217,5 +1236,25 @@
     "file": "webcodecs.json",
     "sha256": "88f5ae91e010f8b8eefbc059c9e614eac50ad3ef8f591bdea1d982b4ca07d86b",
     "ffprobe_sha256": "bfe676bfc3a889bebe63af07c71a926a6167f568c7a932a79c2f1fe51ae6d5a1"
+  },
+  "webcodecs_audio": {
+    "file": "webcodecs-audio.json",
+    "sha256": "7ae3e35b7554b913d2def54b409806d1951d2dd0b38d67f0f3df32043b2735ae",
+    "ffprobe_sha256": "bfe676bfc3a889bebe63af07c71a926a6167f568c7a932a79c2f1fe51ae6d5a1",
+    "registrations": "https://www.w3.org/TR/webcodecs-codec-registry/",
+    "unregistered_families": [
+      "mp2",
+      "wmav2",
+      "adpcm_ms",
+      "adpcm_ima_wav"
+    ]
+  },
+  "vc1_generation": {
+    "reference_revision": "209fceb8783e7996d04f35503d62fae0c42f2575",
+    "reference": "https://github.com/FFmpeg/FFmpeg/tree/209fceb8783e7996d04f35503d62fae0c42f2575/libavcodec",
+    "table_sha256": "d44fb9afc90d5b56c7da742c25d3af5504be6fa739ea8328f004a49f110ad790",
+    "generator": "tools/media_vc1_fixtures.py",
+    "generator_sha256": "b2887926377ba03926456c6d6f02d90b7cd98148d4fd23120246bb939960c36f",
+    "scope": "original intra/DC-only Main and Advanced profiles; no inter prediction or interlace"
   }
 }
