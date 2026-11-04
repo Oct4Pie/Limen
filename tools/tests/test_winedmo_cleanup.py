@@ -7,6 +7,47 @@ import unittest
 
 
 class WinedmoCleanupTests(unittest.TestCase):
+    def test_wow64_destroy_passes_the_native_destroy_layout(self):
+        compiler = shutil.which('clang')
+        if not compiler:
+            self.skipTest('clang required')
+        patch = (Path(__file__).resolve().parents[2] /
+                 'patches/proton/0021-upstream-winedmo-wow64-destroy-params.patch').read_text()
+        # Native LP64 layout from the paired Wine unixlib.h. The outer WoW64
+        # thunk converts its PTR32 fields before making this native call.
+        source = r'''
+#include <stdint.h>
+#include <string.h>
+struct handle { uint64_t value; };
+struct demuxer_create_params {
+    const char *url; void *context; struct handle demuxer;
+    char mime_type[256]; uint32_t stream_count; int64_t duration;
+};
+struct demuxer_destroy_params { struct handle demuxer; void *context; };
+static int destroy(void *arg) {
+    struct demuxer_destroy_params *p = arg;
+    if (p->demuxer.value != 0x12345678) return 1;
+    p->context = (void *)(uintptr_t)0x76543210; return 0;
+}
+int main(void) {
+    DECLARATION
+    memset(&params, 0xa5, sizeof(params));
+    params.demuxer.value = 0x12345678;
+    return destroy(&params) || params.context != (void *)(uintptr_t)0x76543210;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='winedmo-wow64-') as directory:
+            root = Path(directory)
+            for fixed, marker in ((False, '-'), (True, '+')):
+                declaration = next(line[1:].strip() for line in patch.splitlines()
+                                   if line.startswith(marker + '    struct demuxer_'))
+                path = root / 'check.c'; path.write_text(source.replace('DECLARATION', declaration))
+                binary = root / 'check'
+                subprocess.run([compiler, '-Wall', '-Wextra', '-Werror', str(path), '-o', str(binary)], check=True)
+                result = subprocess.run([str(binary)])
+                with self.subTest(fixed=fixed):
+                    self.assertEqual(result.returncode, 0 if fixed else 1)
+
     def test_both_cleanup_paths_release_filters_before_context(self):
         compiler = shutil.which('clang')
         if not compiler:
