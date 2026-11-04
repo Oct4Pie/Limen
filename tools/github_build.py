@@ -97,7 +97,7 @@ def runtime_inputs():
                     and not name.startswith("tools/tests/fixtures/media/")
                     and name not in {"tools/tests/windows_media_reader.c", "tools/tests/windows_directshow_player.c",
                                      "tools/tests/windows_d3d12_features.c", "tools/tests/native_media_reader.c", "tools/tests/legacy_media_reader.c",
-                                     "tools/tests/windows_audio_player.c"}):
+                                     "tools/tests/windows_audio_player.c", "tools/tests/windows_mf_av_player.c"}):
                 continue
             path = ROOT / name
             if path.is_file():
@@ -148,7 +148,7 @@ def component_key(name):
         "prewarm": ["scripts/build-prewarm-guest", "tools/*", "guest/runtime/steam-compat/*"],
         "tools": ["scripts/build-*", "tools/*", "tools/tests/windows_media_reader.c",
                   "tools/tests/windows_directshow_player.c", "tools/tests/windows_d3d12_features.c",
-                  "tools/tests/windows_audio_player.c", "patches/dxvk/*"],
+                  "tools/tests/windows_audio_player.c", "tools/tests/windows_mf_av_player.c", "patches/dxvk/*"],
         "x86-rootfs": ["scripts/build-x86-rootfs", "tools/runtime-x86_64.Dockerfile"],
     }[name]
     dependencies += ["scripts/lib/*", "tools/github_build.py", "tools/debian*.sources"]

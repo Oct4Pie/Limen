@@ -1,5 +1,6 @@
 """Catch truncated, replaced and stale media controls, without launching Wine."""
 import json
+import struct
 from pathlib import Path
 import tempfile
 import os
@@ -63,6 +64,20 @@ class MediaRegressionTests(unittest.TestCase):
         self.assertEqual(len(manifest['cases']), 21)
         self.assertEqual(len(manifest['audio_apis']), 7)
         self.assertEqual(manifest['unavailable'][0]['file'], 'vc1.asf')
+
+    def test_xwma_has_implicit_codec_flags_and_bank_has_same_validated_packets(self):
+        from media_audio_fixtures import chunks
+        fixtures = Path(__file__).parent / 'fixtures/media'
+        manifest = json.loads((fixtures / 'manifest.json').read_text())
+        riff = chunks((fixtures / 'xwma.wav').read_bytes())
+        self.assertEqual(len(riff[b'fmt ']), 18)
+        self.assertEqual(struct.unpack_from('<H', riff[b'fmt '], 16)[0], 0)
+        bank = (fixtures / 'wma.xwb').read_bytes()
+        offset, size = struct.unpack_from('<II', bank, 44)
+        self.assertEqual(bank[offset:offset + size], riff[b'data'])
+        seek_offset, seek_size = struct.unpack_from('<II', bank, 28)
+        self.assertEqual(bank[seek_offset + 8:seek_offset + seek_size], riff[b'dpds'])
+        self.assertTrue(manifest['audio_generation']['xwma_pcm_equals_asf'])
 
     def test_dropped_or_renamed_format_cannot_shrink_the_gate(self):
         manifest = json.loads((Path(__file__).parent / 'fixtures/media/manifest.json').read_text())

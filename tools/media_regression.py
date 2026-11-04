@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from media_progress import progress
+from media_audio_monitor import Monitor
 
 
 CONSUMERS = ('system-gstreamer', 'proton-gstreamer', 'mf', 'directshow', 'chromium', 'firefox',
@@ -35,6 +36,14 @@ def run(command, environment, output, timeout=300):
             return subprocess.run(command, env=env, stdout=log, stderr=log, timeout=timeout).returncode
         except subprocess.TimeoutExpired:
             return 'timeout'
+
+
+def audible_run(command, environment, output, timeout):
+    with Monitor(environment) as monitor:
+        result = run(command, environment, output, timeout=timeout)
+    measurement = monitor.report()
+    (output / 'audio-monitor.json').write_text(json.dumps(measurement, indent=2) + '\n')
+    return result, measurement['passed']
 
 
 def verify_fixtures(fixtures):
@@ -194,33 +203,42 @@ def main():
                                 argv = [str(args.root / ('audio-player-' + arch + '.exe')), consumer, path,
                                         'Z:' + str(report).replace('/', '\\')]
                                 progress(case['file'], arch=arch, kind='audio')
-                                result = run(proton + ['runinprefix', *argv], e, out, timeout=30)
-                                passed = result == 0 and report.is_file() and 'passed=1' in report.read_text()
-                                rows.append(dict(consumer=consumer, arch=arch, file=case['file'], passed=passed, exit=result))
+                                result, audible = audible_run(proton + ['runinprefix', *argv], e, out, timeout=30)
+                                passed = result == 0 and audible and report.is_file() and 'passed=1' in report.read_text()
+                                rows.append(dict(consumer=consumer, arch=arch, file=case['file'], passed=passed, exit=result,
+                                                 decoded_tone=audible))
                             continue
                         for case in manifest['cases']:
-                            kinds = ('video', 'audio') if consumer == 'mf' else ('av',)
+                            kinds = ('video', 'audio', 'av') if consumer == 'mf' else ('av',)
                             for kind in kinds:
                                 if kind != 'av' and not case[kind]:
+                                    continue
+                                if consumer == 'mf' and kind == 'av' and not (case['audio'] and case['video']):
                                     continue
                                 name = case['file'].replace('.', '-') + '-' + arch + '-' + kind
                                 out = directory / name
                                 report = out / 'content.txt'
-                                exe = args.root / (('media-reader-' if consumer == 'mf' else 'directshow-player-') + arch + '.exe')
+                                exe = args.root / (('mf-av-player-' if consumer == 'mf' and kind == 'av' else
+                                    'media-reader-' if consumer == 'mf' else 'directshow-player-') + arch + '.exe')
                                 path = 'Z:' + str(fixtures / case['file']).replace('/', '\\')
-                                argv = [str(exe), path, *([kind] if consumer == 'mf' else []),
+                                argv = [str(exe), path, *([kind] if consumer == 'mf' and kind != 'av' else []),
                                         'Z:' + str(report).replace('/', '\\')]
                                 if consumer == 'directshow':
                                     argv.append('video' if case['video'] else 'audio')
-                                if consumer == 'mf' and args.display:
+                                if consumer == 'mf' and args.display and kind != 'av':
                                     argv.append('--display')
                                 progress(case['file'], arch=arch, kind=kind)
-                                result = run(proton + ['runinprefix', *argv], e, out, timeout=45)
-                                passed = result == 0 and report.is_file()
+                                audible = None
+                                if consumer == 'directshow' or kind == 'av' or (args.display and kind == 'audio'):
+                                    result, audible = audible_run(proton + ['runinprefix', *argv], e, out, timeout=45)
+                                else:
+                                    result = run(proton + ['runinprefix', *argv], e, out, timeout=45)
+                                passed = result == 0 and report.is_file() and audible is not False
                                 if consumer == 'mf':
-                                    passed &= windows_report_passed(report.read_text() if report.exists() else '', kind)
+                                    text = report.read_text() if report.exists() else ''
+                                    passed &= ('MF_AV_RESULT' in text and 'passed=1' in text) if kind == 'av' else windows_report_passed(text, kind)
                                 rows.append(dict(consumer=consumer, arch=arch, file=case['file'], kind=kind,
-                                                 passed=bool(passed), exit=result))
+                                                 passed=bool(passed), exit=result, decoded_tone=audible))
                                 (args.output / 'results.json').write_text(json.dumps(rows, indent=2) + '\n')
                                 if result == 'timeout':
                                     raise RuntimeError('stalled Windows decoder in disposable prefix')

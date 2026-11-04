@@ -1140,7 +1140,7 @@
     {
       "api": "xaudio",
       "file": "xwma.wav",
-      "sha256": "3444078ebc0560438b5422526945bf88dd6f9cb344b93ddccb6164be737e0e4c"
+      "sha256": "a1b42f5fe65cd68d6def3f3f3f71f96c273abf571003015240d3f0b0a318610a"
     },
     {
       "api": "xact",
@@ -1155,7 +1155,7 @@
     {
       "api": "xact",
       "file": "wma.xwb",
-      "sha256": "70270c89655e94c6cf3883132952aace9240aabf005f9c5287a2333922e8b31e"
+      "sha256": "4653cf218cbac3fc60c0f73c87628a92915afa6fce2ab44f99cb1b76c501fe82"
     }
   ],
   "audio_generation": {
@@ -1192,11 +1192,11 @@
       "-f",
       "lavfi",
       "-i",
-      "sine=frequency=1000:sample_rate=32000:duration=2",
+      "sine=frequency=1000:sample_rate=32000:duration=2[t];anoisesrc=sample_rate=32000:duration=2:amplitude=0.01:seed=12345[n];[t][n]amix=inputs=2:normalize=0",
       "-c:a",
       "wmav2",
       "-b:a",
-      "160k",
+      "144k",
       "-threads:a",
       "1",
       "-flags:a",
@@ -1204,8 +1204,13 @@
       "-fflags",
       "+bitexact"
     ],
-    "xwma_packet_count": 32,
-    "samples_per_wma_packet": 2048,
+    "xwma_packet_count": 15,
+    "coded_frame_count": 32,
+    "samples_per_wma_frame": 2048,
+    "bit_counter_sha256": "f2f89bf09da893ee4c96e4a94e27c316316191450a92855297604d8ce44dafe5",
+    "bit_counter_sdk": "registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a",
+    "xwma_pcm_sha256": "2bcc20655257496e56facf8b414da183a155fe0261497e5ee541956a7a8ad4c9",
+    "xwma_pcm_equals_asf": true,
     "wavebank_format_source": "Wine dc26e61847081a1b5cb0733dc30feba6ee575482 include/xact3wb.h; FAudio FACT_internal.c"
   },
   "webcodecs": {

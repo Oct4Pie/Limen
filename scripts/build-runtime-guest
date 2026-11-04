@@ -1432,7 +1432,7 @@ install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
 
 install -d "$stage/opt/limen/media/fixtures"
 cp -a "$project_dir/tools/tests/fixtures/media/." "$stage/opt/limen/media/fixtures/"
-for file in media_regression.py media_gstreamer_probe.py media_browser_probe.py media_browser_probe.html media_native_probe.py media_progress.py; do
+for file in media_regression.py media_gstreamer_probe.py media_browser_probe.py media_browser_probe.html media_native_probe.py media_progress.py media_audio_monitor.py; do
     install -m 0644 "$project_dir/tools/$file" "$stage/opt/limen/media/$file"
 done
 (cd "$project_dir/build/runtime/media-probes" && shasum -a 256 -c artifacts.sha256 >/dev/null)

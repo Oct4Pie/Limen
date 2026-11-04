@@ -30,6 +30,9 @@ docker run --rm --platform linux/arm64 --network none --memory 1g --cpus 2 \
             -ffile-prefix-map=/source=. /source/windows_media_reader.c \
             -o /out/media-reader-$arch.exe -lmfreadwrite -lmfplat -lmfuuid -lole32 -lgdi32 -lwinmm
         "$arch-w64-mingw32-gcc" -O2 -Wall -Wextra -Werror -municode \
+            -ffile-prefix-map=/source=. /source/windows_mf_av_player.c \
+            -o /out/mf-av-player-$arch.exe -lmfreadwrite -lmfplat -lmfuuid -lole32 -lgdi32 -lwinmm
+        "$arch-w64-mingw32-gcc" -O2 -Wall -Wextra -Werror -municode \
             -ffile-prefix-map=/source=. /source/windows_directshow_player.c \
             -o /out/directshow-player-$arch.exe -lstrmiids -lole32 -loleaut32 -luuid
         "$arch-w64-mingw32-gcc" -O2 -Wall -Wextra -Werror -municode \
