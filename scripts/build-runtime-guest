@@ -260,6 +260,7 @@ build_component "$project_dir/scripts/build-d3d12-smoke"
 build_component "$project_dir/scripts/build-device-smoke"
 build_component "$project_dir/scripts/build-legacy-compat"
 if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-proton-guest"; fi
+build_component "$project_dir/scripts/build-proton-media"
 build_component "$project_dir/scripts/build-dxvk-compat"
 if test "$reuse_mesa" = 0; then
     LIMEN_ZINK_DESKTOP="$desktop_zink" LIMEN_ZINK_DESKTOP_SHADOW="$desktop_zink" build_component "$project_dir/scripts/build-zink-guest"
@@ -619,6 +620,16 @@ project_revision=$(git -C "$project_dir" rev-parse HEAD)
 # name a file that did not exist at signing time.
 cp -a "$proton_runtime/." \
     "$stage/opt/limen/proton/"
+media_runtime="$project_dir/build/runtime/proton-media-4.4.8"
+(cd "$media_runtime" && shasum -a 256 -c artifacts.sha256 >/dev/null)
+install -d "$stage/opt/limen/proton/files/lib/limen-media"
+cp -a "$media_runtime/lib/." "$stage/opt/limen/proton/files/lib/limen-media/"
+install -d "$stage/usr/share/doc/limen-proton-media"
+cp -a "$media_runtime/source" "$media_runtime/build.lock" \
+    "$media_runtime/COPYING.LGPLv2.1" "$media_runtime/LICENSE.md" \
+    "$stage/usr/share/doc/limen-proton-media/"
+git -C "$stage/opt/limen/proton" apply \
+    "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch"
 proton_build_lock="$stage/opt/limen/proton/build.lock"
 proton_version=$(sed -n 's/^proton_tag=//p' "$proton_build_lock")
 proton_revision=$(sed -n 's/^proton_revision=//p' "$proton_build_lock")
@@ -749,6 +760,18 @@ write_runtime_manifest() {
         /opt/limen/proton/files/lib/wine/aarch64-windows/ntdll.dll \
         /opt/limen/proton/files/lib/wine/dxvk/aarch64-windows/d3d11.dll \
         /opt/limen/proton/files/lib/wine/dxvk/aarch64-windows/dxgi.dll
+    write_component proton-media 4.4.8 \
+        'https://github.com/FFmpeg/FFmpeg' 209fceb8783e7996d04f35503d62fae0c42f2575 \
+        /opt/limen/proton/files/lib/limen-media/libavcodec.so.58 \
+        /opt/limen/proton/files/lib/limen-media/libavformat.so.58 \
+        /opt/limen/proton/files/lib/limen-media/libavutil.so.56 \
+        /opt/limen/proton/files/lib/limen-media/libswresample.so.3 \
+        /opt/limen/proton/files/lib/limen-media/libswscale.so.5 \
+        /usr/share/doc/limen-proton-media/build.lock \
+        /usr/share/doc/limen-proton-media/source/ffmpeg-4.4.8.tar.gz \
+        /usr/share/doc/limen-proton-media/source/build-proton-media \
+        /usr/share/doc/limen-proton-media/source/config.h \
+        /usr/share/doc/limen-proton-media/source/config.mak
     write_component proton-fex "$proton_fex_version" \
         'https://github.com/FEX-Emu/FEX' "$proton_fex_revision" \
         /opt/limen/proton/files/lib/wine/aarch64-unix/libarm64ecfex.so \
@@ -765,6 +788,7 @@ write_runtime_manifest() {
         "$project_dir/patches/proton/0010-wine-per-process-d3d-routes.patch" \
         "$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch" \
         "$project_dir/patches/proton/0012-wine-keep-swapchain-pnext-chain.patch" \
+        "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch" \
         "$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.patch"
     if test "$runtime_variant" = fex-2610-candidate; then
         write_component_patches proton "$project_dir/patches/proton/0009-dxvk-seq-cst-cache-flush.patch"

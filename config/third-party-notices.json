@@ -118,6 +118,11 @@
       "repository": "https://github.com/FEX-Emu/FEX",
       "submodules": true
     },
+    "proton-media": {
+      "sources": ["build/upstream/ffmpeg-4.4.8"],
+      "repository": "https://github.com/FFmpeg/FFmpeg",
+      "submodules": false
+    },
     "proton-fex": {
       "sources": [
         "build/upstream/proton/FEX"

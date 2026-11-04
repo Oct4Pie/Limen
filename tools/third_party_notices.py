@@ -658,6 +658,13 @@ def guest(collector, arguments):
                 notices=paths, artifacts=artifacts, source_delivery="see-runtime-build-records"))
         else:
             collector.component(name, record, artifacts)
+            if name == "proton-media":
+                source = root / "usr/share/doc/limen-proton-media/source"
+                files = sorted(path for path in source.iterdir() if path.is_file())
+                row = collector.components[-1]
+                row["corresponding_source"] = [dict(
+                    path="/" + str(path.relative_to(root)), sha256=digest(path)) for path in files]
+                row["source_delivery"] = "complete unmodified source, configuration and builder embedded in guest"
     collector.debian(root, "debian-arm64")
     x86 = root / "opt/limen/x86-rootfs"
     if x86.is_dir():

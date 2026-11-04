@@ -131,6 +131,8 @@ const ROOTS: &[&str] = &[
     "/usr/lib/aarch64-linux-gnu/libxml++-2.6.so.2",
     "/usr/lib/aarch64-linux-gnu/libxml++-2.6.so.2.0.7",
     "/usr/lib/aarch64-linux-gnu/pulseaudio/libpulsedsp.so",
+    // Matching LGPL ABI-58 media source/configuration accompanies Proton.
+    "/usr/share/doc/limen-proton-media",
     // Refresh codec plugin paths and their ELF dependencies.
     // Includes libgst, scanner and newly introduced ELF dependencies; baseline
     // system libraries and Debian package state remain outside this policy.
