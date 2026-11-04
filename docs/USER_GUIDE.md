@@ -238,6 +238,10 @@ also needs Direct3D 12.
 **History…** shows the graphics each program in a past session actually used.
 The Settings sheet shows what the next launch will use.
 
+If a game offers its own renderer setting, choose that inside the game too.
+Limen's graphics settings control how that renderer runs. For Path of Exile,
+follow the [DirectX11 instructions](TROUBLESHOOTING.md#known-problems-with-specific-games).
+
 ### Prepared shaders
 
 **Download Prepared Shaders** is on by default in Limen Settings. It gets

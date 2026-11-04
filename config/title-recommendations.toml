@@ -18,7 +18,9 @@ d3d11 = "dxvk-kosmickrisp"
 [[games]]
 title_id = "steam-238960" # Path of Exile, D3D11 (Vulkan is not recommended)
 result = "runs-with-issues"
-date = "2026-10-29"
+date = "2026-11-03"
+# Select DirectX11 in the game's own Options and Save too. Its Vulkan
+# allocation failure otherwise falls back while leaving a Vulkan UI label.
 [games.settings.api_stacks]
 d3d11 = "dxvk-kosmickrisp"
 

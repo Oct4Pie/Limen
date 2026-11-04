@@ -253,8 +253,10 @@ your Mac keyboard) is smoother but not fully fixed.
 
 ### Known problems with specific games
 
-- **Path of Exile** doesn't open in Vulkan mode: it can hang before its window
-  appears. Use Direct3D 11 for now.
+- **Path of Exile** can fail in Vulkan mode and switch to DirectX11 while its
+  Renderer label still says Vulkan. In the game's **Options → Graphics**,
+  select **DirectX11** under **Renderer**, then **Save** and restart the game.
+  Changing Limen's Direct3D 11 graphics setting doesn't choose the game's API.
 - **Warframe** shows evenly spaced horizontal bands over large, steeply angled
   surfaces that move as the camera turns, with both Direct3D 11 and 12. There
   is no workaround yet.
