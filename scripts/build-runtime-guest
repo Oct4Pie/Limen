@@ -764,6 +764,7 @@ write_runtime_manifest() {
         'https://github.com/FFmpeg/FFmpeg' 209fceb8783e7996d04f35503d62fae0c42f2575 \
         /opt/limen/proton/files/lib/limen-media/libavcodec.so.58 \
         /opt/limen/proton/files/lib/limen-media/libavformat.so.58 \
+        /opt/limen/proton/files/lib/limen-media/libavfilter.so.7 \
         /opt/limen/proton/files/lib/limen-media/libavutil.so.56 \
         /opt/limen/proton/files/lib/limen-media/libswresample.so.3 \
         /opt/limen/proton/files/lib/limen-media/libswscale.so.5 \

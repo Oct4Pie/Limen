@@ -35,7 +35,7 @@ docker run --rm --platform linux/arm64 --network none --cpus "$jobs" --memory 4g
             --enable-shared --disable-static --disable-autodetect \
             --disable-gpl --disable-nonfree --disable-version3 \
             --disable-programs --disable-doc --disable-network \
-            --disable-avdevice --disable-avfilter --disable-postproc \
+            --disable-avdevice --disable-postproc \
             --disable-encoders --disable-muxers --disable-debug \
             --extra-cflags="-O2 -ffile-prefix-map=/source=. -ffile-prefix-map=/build=." \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,null

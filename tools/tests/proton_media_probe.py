@@ -12,6 +12,7 @@ from pathlib import Path
 def probe():
     codec = ctypes.CDLL("libavcodec.so.58")
     util = ctypes.CDLL("libavutil.so.56")
+    container = ctypes.CDLL("libavformat.so.58")
     codec.avcodec_version.restype = ctypes.c_uint
     util.avutil_version.restype = ctypes.c_uint
     assert codec.avcodec_version() >> 16 == 58
@@ -19,7 +20,12 @@ def probe():
     codec.avcodec_configuration.restype = ctypes.c_char_p
     config = codec.avcodec_configuration().decode()
     assert "--enable-gpl" not in config and "--enable-nonfree" not in config
-    result = {"configuration": config, "filters": {}, "decoders": {}, "parsers": {}}
+    result = {"configuration": config, "filters": {}, "decoders": {}, "parsers": {}, "demuxers": {}}
+    container.av_find_input_format.restype = ctypes.c_void_p
+    for name in ("mp4", "avi", "wav", "asf", "mpeg", "mp3", "matroska"):
+        found = bool(container.av_find_input_format(name.encode()))
+        result["demuxers"][name] = found
+        assert found, name
     for name in ("h264_mp4toannexb", "hevc_mp4toannexb", "null"):
         codec.av_bsf_get_by_name.restype = ctypes.c_void_p
         found = bool(codec.av_bsf_get_by_name(name.encode()))
