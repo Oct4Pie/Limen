@@ -263,6 +263,9 @@ if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-pr
 build_component "$project_dir/scripts/build-proton-media"
 build_component "$project_dir/scripts/build-proton-media-plugins"
 build_component "$project_dir/scripts/build-proton-media-wine"
+build_component "$project_dir/scripts/build-firefox-media"
+build_component "$project_dir/scripts/build-firefox-gmp"
+build_component "$project_dir/scripts/build-chromium-media"
 build_component "$project_dir/scripts/build-media-probes"
 build_component "$project_dir/scripts/build-native-media"
 build_component "$project_dir/scripts/build-native-media-probes"
@@ -846,6 +849,38 @@ write_runtime_manifest() {
         /usr/share/doc/limen-system-media-asf/build.lock \
         /usr/share/doc/limen-system-media-asf/source/gstreamer.tar.gz \
         /usr/share/doc/limen-system-media-asf/source/build-proton-media-plugins
+    write_component firefox-media 140.16.0esr+limen1 \
+        'https://snapshot.debian.org/package/firefox-esr/140.16.0esr-1~deb13u1/' \
+        "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["dsc_sha256"])' "$project_dir/config/firefox-media.lock.json")" \
+        /usr/lib/firefox-esr/firefox-esr \
+        /usr/lib/firefox-esr/libxul.so \
+        /usr/lib/firefox-esr/libmozavcodec.so \
+        /usr/lib/firefox-esr/libmozavutil.so \
+        /usr/lib/firefox-esr/distribution/policies.json \
+        /usr/share/applications/firefox-esr.desktop \
+        /opt/limen/firefox-media/version \
+        /opt/limen/firefox-media/build-info.json \
+        /opt/limen/firefox-media/firefox-media.lock.json \
+        /opt/limen/firefox-media/firefox-media-sdk.lock.json
+    write_component_patches firefox-media "$project_dir/patches/firefox/"*.patch
+    write_component firefox-gmp 2.7.0 \
+        'https://github.com/cisco/openh264' 1bca62311e447fd9c39fc93de2c4b96cd5ce971c \
+        /opt/limen/firefox-gmp/gmp-gmpopenh264/2.7.0/libgmpopenh264.so \
+        /opt/limen/firefox-gmp/gmp-gmpopenh264/2.7.0/gmpopenh264.info \
+        /opt/limen/firefox-gmp/build.lock \
+        /usr/lib/firefox-esr/limen-launch
+    write_component chromium-media 153.0.8010.47+limen1 \
+        'https://snapshot.debian.org/package/chromium/153.0.8010.47-2~deb13u1/' \
+        "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["dsc_sha256"])' "$project_dir/config/chromium-media.lock.json")" \
+        /opt/limen/chromium/chromium \
+        /opt/limen/chromium/chrome-sandbox \
+        /opt/limen/chromium/resources.pak \
+        /opt/limen/chromium/locales/en-US.pak \
+        /opt/limen/chromium-media/version \
+        /opt/limen/chromium-media/build-info.json \
+        /opt/limen/chromium-media/chromium-media.lock.json \
+        /opt/limen/chromium-media/chromium-media-sdk.lock.json
+    write_component_patches chromium-media "$project_dir/patches/chromium/"*.patch
     write_component proton-fex "$proton_fex_version" \
         'https://github.com/FEX-Emu/FEX' "$proton_fex_revision" \
         /opt/limen/proton/files/lib/wine/aarch64-unix/libarm64ecfex.so \
@@ -1434,6 +1469,12 @@ install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
 install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
     "$stage/etc/skel/.config/mimeapps.list"
 
+python3 "$project_dir/tools/stage_chromium_media.py" --root "$stage" \
+    --packages "$project_dir/build/runtime/chromium-media"
+python3 "$project_dir/tools/stage_firefox_media.py" --root "$stage" \
+    --package "$project_dir/build/runtime/firefox-media/firefox-esr-media_arm64.deb"
+install -d "$stage/usr/lib/firefox-esr/distribution"
+install -m 0644 "$project_dir/guest/runtime/firefox-policy.json" "$stage/usr/lib/firefox-esr/distribution/policies.json"
 install -d "$stage/opt/limen/media/fixtures"
 cp -a "$project_dir/tools/tests/fixtures/media/." "$stage/opt/limen/media/fixtures/"
 for file in media_regression.py media_gstreamer_probe.py media_browser_probe.py media_browser_probe.html media_native_probe.py media_progress.py media_audio_monitor.py; do
@@ -1443,6 +1484,7 @@ done
 cp -a "$project_dir/build/runtime/media-probes/"*.exe "$stage/opt/limen/media/"
 (cd "$project_dir/build/runtime/native-media-probes" && shasum -a 256 -c artifacts.sha256 >/dev/null)
 cp -a "$project_dir/build/runtime/native-media-probes/"native-reader-* "$stage/opt/limen/media/"
+cp -a "$project_dir/build/runtime/native-media-probes/native-output" "$stage/opt/limen/media/"
 # Always execute against this staged Proton, even when components came from
 # cache. Decoder availability is insufficient: verify original decoded bytes,
 # geometry, duration and both Windows bitnesses before signing a new runtime.
@@ -1459,6 +1501,8 @@ docker run --rm --platform linux/arm64 --network none --memory 3g --cpus 2 \
     -v "$project_dir/build/runtime/native-media-probes/scout-libs:/opt/limen/scout-probe:ro" \
     -v "$stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so:/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so:ro" \
     -v "$stage/opt/limen/chromium:/opt/limen/chromium:ro" \
+    -v "$stage/usr/lib/firefox-esr:/usr/lib/firefox-esr:ro" \
+    -v "$stage/opt/limen/firefox-gmp:/opt/limen/firefox-gmp:ro" \
     -v "$project_dir/build/runtime/steam-linuxarm64/1790380355:/opt/limen/steam-probe:ro" \
     -v "$stage/usr/local/bin/limen-browser:/usr/local/bin/limen-browser:ro" \
     -v "$project_dir/tools/media_container_session.sh:/media-session.sh:ro" \
@@ -1560,6 +1604,8 @@ tar -xf "$arm_dev_tar" -C "$stage"
 # source-built runtime replacement before trimming; the developer image must
 # satisfy the same signed media manifest as the release image.
 install -m 0755 "$media_plugins/lib/libgstasf.so" "$stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so"
+python3 "$project_dir/tools/stage_firefox_media.py" --root "$stage" \
+    --package "$project_dir/build/runtime/firefox-media/firefox-esr-media_arm64.deb"
 python3 "$project_dir/tools/trim_runtime.py" --root "$stage" \
     --symbols "$symbols_work/developer" --objcopy "$objcopy" --preserve-index \
     > "$runtime_dir/developer-size-trim.json"

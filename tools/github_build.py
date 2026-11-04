@@ -27,6 +27,9 @@ COMPONENTS = {
     "filesystem": (["scripts/build-ext4-tools-linux"], ["build/runtime/ext4-tools"]),
     "kernel": (["scripts/build-linux-4k"], ["build/boot/linux-6.18.52-4k", "build/upstream/linux-6.18.52.tar.xz"]),
     "fex": (["scripts/build-fex-guest"], ["build/runtime/fex"]),
+    "firefox": (["scripts/build-firefox-media", "scripts/build-firefox-gmp"],
+                ["build/runtime/firefox-media", "build/runtime/firefox-gmp"]),
+    "chromium": (["scripts/build-chromium-media"], ["build/runtime/chromium-media"]),
     "proton": (["scripts/build-proton-guest", "scripts/build-proton-media",
                 "scripts/build-proton-media-plugins", "scripts/build-proton-media-wine",
                 "scripts/build-native-media", "scripts/build-native-media-probes"],
@@ -96,7 +99,7 @@ def runtime_inputs():
             if (name.startswith(("tools/tests/", "tools/tests_integration/"))
                     and not name.startswith("tools/tests/fixtures/media/")
                     and name not in {"tools/tests/windows_media_reader.c", "tools/tests/windows_directshow_player.c",
-                                     "tools/tests/windows_d3d12_features.c", "tools/tests/native_media_reader.c", "tools/tests/legacy_media_reader.c",
+                                     "tools/tests/windows_d3d12_features.c", "tools/tests/native_media_reader.c", "tools/tests/native_media_output.h", "tools/tests/legacy_media_reader.c",
                                      "tools/tests/windows_audio_player.c", "tools/tests/windows_mf_av_player.c"}):
                 continue
             path = ROOT / name
@@ -137,7 +140,11 @@ def component_key(name):
     dependencies = {
         "kernel": ["scripts/build-linux-4k", "tools/linux-kernel-builder/*"],
         "fex": ["scripts/build-fex-guest", "tools/fex-builder.Dockerfile", "patches/fex/*"],
-        "proton": ["scripts/build-proton*", "scripts/build-native-media*", "tools/tests/native_media_reader.c", "tools/tests/legacy_media_reader.c",
+        "firefox": ["scripts/build-firefox-media", "scripts/build-firefox-gmp", "tools/firefox-media*", "tools/fetch_firefox_media_source.py",
+                    "config/firefox-media*.json", "patches/firefox/*"],
+        "chromium": ["scripts/build-chromium-media", "tools/chromium-media*", "tools/fetch_chromium_media_source.py",
+                     "tools/fetch_firefox_media_source.py", "config/chromium-media*.json", "patches/chromium/*"],
+        "proton": ["scripts/build-proton*", "scripts/build-native-media*", "tools/tests/native_media_reader.c", "tools/tests/native_media_output.h", "tools/tests/legacy_media_reader.c",
                    "tools/linux-games-builder.Dockerfile", "tools/debian-trixie.sources",
                    "patches/proton/*", "patches/fex/*", "patches/gstreamer/*"],
         "neptune": ["scripts/build-neptune-guest", "tools/neptune*", "patches/neptune/*"],
@@ -198,7 +205,7 @@ def build_component(name):
     if run("uname", "-m", capture_output=True, text=True).stdout.strip() != expected:
         raise ValueError("component requires native " + expected)
     before = shutil.disk_usage(ROOT).free
-    required = (32 if name == "proton" else 8) * 1024**3
+    required = (32 if name in ("proton", "firefox", "chromium") else 8) * 1024**3
     if before < required:
         raise ValueError(f"{name} requires {required // 1024**3} GiB free after runner cleanup; available {before // 1024**3} GiB")
     started = time.monotonic()
