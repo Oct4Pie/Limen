@@ -214,9 +214,8 @@ off.
 
 ### Game intro videos don't play
 
-Some games' intro or cut-scene videos use formats the desktop can't play. The
-RE4 demo, for example, stops at its intro movie. Skip the video if the game
-allows it.
+Some games' intro or cut-scene videos use formats the desktop can't play.
+Skip the video if the game allows it.
 
 ### Games with anti-cheat
 
