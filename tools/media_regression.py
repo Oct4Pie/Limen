@@ -202,6 +202,7 @@ def main():
                     required.remove('h264.mp4')
                 passed = required <= {r['file'] for r in data.get('rows', []) if r.get('passed')}
                 passed &= data.get('webaudio', {}).get('passed', False)
+                passed &= data.get('webrtc', {}).get('passed', False)
                 expected_mse = {'vp8-v-mse.webm', 'vp9-v-mse.webm', 'av1-v-mse.webm'}
                 if consumer != 'steam-cef':
                     expected_mse.add('h264-mse.mp4')
