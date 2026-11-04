@@ -1,5 +1,5 @@
-/* Original-file decode control, compiled separately against each FFmpeg ABI.
- * It doesn't identify a game's chosen library or prove displayed output. */
+/* Original-file decode/output control, built separately for each FFmpeg ABI.
+ * A window submission doesn't identify a game's library or prove Mac output. */
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavcodec/bsf.h>
@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "native_media_output.h"
 
 struct stream {
     AVCodecContext *decoder;
@@ -17,7 +18,7 @@ struct stream {
     unsigned timestamped;
 };
 
-static void receive(struct stream *s, AVFrame *frame)
+static void receive(struct stream *s, AVFrame *frame, struct media_output *output, AVRational timebase)
 {
     while (avcodec_receive_frame(s->decoder, frame) == 0) {
         unsigned hash = 2166136261u;
@@ -44,13 +45,15 @@ static void receive(struct stream *s, AVFrame *frame)
             s->timestamped++;
         }
         s->frames++;
+        output_collect(output, frame, timebase);
         av_frame_unref(frame);
     }
 }
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) return 2;
+    if (argc != 2 && !(argc == 3 && !strcmp(argv[2], "--display"))) return 2;
+    struct media_output output = {.enabled = argc == 3, .valid = 1};
     AVFormatContext *format = NULL;
     struct stream streams[8] = {{0}};
     int result = avformat_open_input(&format, argv[1], NULL, NULL);
@@ -74,7 +77,7 @@ int main(int argc, char **argv)
         struct stream *s = &streams[packet->stream_index];
         if (s->decoder) {
             if (avcodec_send_packet(s->decoder, packet) < 0) passed = 0;
-            receive(s, frame);
+            receive(s, frame, &output, format->streams[packet->stream_index]->time_base);
         }
         av_packet_unref(packet);
     }
@@ -87,7 +90,7 @@ int main(int argc, char **argv)
         struct stream *s = &streams[i];
         if (!s->decoder) continue;
         avcodec_send_packet(s->decoder, NULL);
-        receive(s, frame);
+        receive(s, frame, &output, format->streams[i]->time_base);
         double span = (s->last_pts - s->first_pts) * av_q2d(format->streams[i]->time_base);
         int video = s->decoder->codec_type == AVMEDIA_TYPE_VIDEO;
         double duration = video ? span : (double)s->audio_samples / s->decoder->sample_rate;
@@ -97,7 +100,15 @@ int main(int argc, char **argv)
                comma++ ? "," : "", avcodec_get_name(s->decoder->codec_id), s->frames, s->changed, s->nonzero, span, s->timestamped, duration);
         avcodec_free_context(&s->decoder);
     }
-    printf("],\"passed\":%s}\n", passed && comma ? "true" : "false");
+    if (!passed) output.valid = 0;
+    int output_passed = output_play(&output);
+    passed &= output_passed;
+    printf("],\"display_requested\":%s,\"output_passed\":%s,\"video_presented\":%u,"
+           "\"audio_output_frames\":%u,\"maximum_clock_skew_ms\":%.3f,"
+           "\"presenter\":\"%s\",\"passed\":%s}\n",
+           output.enabled ? "true" : "false", output_passed ? "true" : "false",
+           output.video_presented, output.audio_count, output.maximum_skew_ms,
+           output.enabled ? "explicit SDL software window" : "none", passed && comma ? "true" : "false");
     av_packet_free(&packet); av_frame_free(&frame); avformat_close_input(&format);
     return !(passed && comma);
 }
