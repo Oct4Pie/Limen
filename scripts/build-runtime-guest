@@ -352,7 +352,9 @@ docker build --platform linux/amd64 \
 fi
 
 mkdir -p "$runtime_dir" "$guest_dir"
-stage=$(mktemp -d "/tmp/limen-runtime-root-$runtime_variant.XXXXXX")
+# Extracted directories keep upstream timestamps. Keep the long-lived tree
+# with this build's outputs, outside macOS's periodically cleaned /tmp.
+stage=$(mktemp -d "$runtime_dir/.stage-root.XXXXXX")
 arm_tar=$(mktemp /tmp/limen-runtime-arm64.XXXXXX)
 arm_dev_tar=$(mktemp /tmp/limen-runtime-arm64-dev.XXXXXX)
 x86_tar=$(mktemp /tmp/limen-runtime-x86.XXXXXX)
