@@ -38,7 +38,8 @@ AUDIO_CODECS = {'aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm-u8', 'pcm-s16', 'pc
 KNOWN_FAILURES = {
     # RemovePlanar() omits kSampleFormatS24 and traps the renderer, so it isn't run.
     'chromium': {'audio_webcodecs': {'pcm-s24'}},
-    # Integer PCM is mapped to float, and empty Vorbis priming output is emitted.
+    # Integer PCM is mapped to float, and empty Vorbis priming output can be
+    # emitted (the source defect is present; one stock run passed).
     # H.264 WebRTC needs Firefox's OpenH264 download, unavailable offline.
     'firefox': {'audio_webcodecs': {'vorbis', 'pcm-u8', 'pcm-s16', 'pcm-s24', 'pcm-s32'},
                 'webrtc': {'video/H264'}},

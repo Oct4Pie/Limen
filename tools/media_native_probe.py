@@ -95,7 +95,9 @@ def main():
         result['regression_passed'] = result['passed'] or (args.steam_baseline and case['file'] not in baseline
                                                         and proc.returncode in (1, 3))
         if args.inventory_stub:
-            result['regression_passed'] = bool(proc.returncode == 0 and result.get('stub') and result.get('avcodec_major') == 53
+            # An empty stub has no demuxer, so the reader's open-failure exit 3
+            # is the expected outcome; a crash or any decoder still fails.
+            result['regression_passed'] = bool(proc.returncode in (0, 3) and result.get('stub') and result.get('avcodec_major') == 53
                 and result.get('decoder_count') == 0 and result.get('demuxer_count') == 0)
         result['regression_passed'] &= not timed_out
         rows.append(dict(file=case['file'], exit=proc.returncode, timed_out=timed_out, **result))
