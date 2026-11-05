@@ -32,6 +32,17 @@ AUDIO_APIS = {('xaudio', 'pcm.wav'), ('xaudio', 'adpcm-ms.wav'), ('xaudio', 'adp
 AUDIO_ONLY = {'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac',
               'pcm.wav', 'adpcm-ms.wav', 'adpcm-ima.wav'}
 AUDIO_CODECS = {'aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm-u8', 'pcm-s16', 'pcm-s24', 'pcm-s32', 'pcm-f32'}
+# Limen ships Debian's browsers unmodified. A known failure that passes is
+# reported so the entry can be removed. Never add a row here to hide a new
+# regression.
+KNOWN_FAILURES = {
+    # RemovePlanar() omits kSampleFormatS24 and traps the renderer, so it isn't run.
+    'chromium': {'audio_webcodecs': {'pcm-s24'}},
+    # Integer PCM is mapped to float, and empty Vorbis priming output is emitted.
+    # H.264 WebRTC needs Firefox's OpenH264 download, unavailable offline.
+    'firefox': {'audio_webcodecs': {'vorbis', 'pcm-u8', 'pcm-s16', 'pcm-s24', 'pcm-s32'},
+                'webrtc': {'video/H264'}},
+}
 
 
 def run(command, environment, output, timeout=300):
@@ -111,16 +122,19 @@ def browser_report_passed(data, consumer):
         expected_audio.add('h264.mkv')
     passed &= len(webaudio) == len(FIXTURES) and {r['file'] for r in webaudio} == FIXTURES
     passed &= expected_audio <= {r['file'] for r in webaudio if r.get('passed')}
+    known = KNOWN_FAILURES.get(consumer, {})
+    known_rtc, known_audio = known.get('webrtc', set()), known.get('audio_webcodecs', set())
     rtc = data.get('webrtc', {})
     passed &= rtc.get('supported', False)
     advertised = rtc.get('advertisedCommon', [])
     rtc_cases = rtc.get('cases', [])
-    passed &= {'video/VP8', 'video/VP9', 'video/AV1', 'video/H264'} <= set(advertised)
+    passed &= {'video/VP8', 'video/VP9', 'video/AV1', 'video/H264'} - known_rtc <= set(advertised)
     passed &= len(rtc_cases) == len(advertised) and {r['family'] for r in rtc_cases} == set(advertised)
     # CEF 126's embedded H.264 decoder is a known missing feature, also
     # recorded as failed in the returned matrix. Don't let that exception
     # hide a regression in any other advertised family or desktop browser.
-    required_rtc = [r for r in rtc_cases if not (consumer == 'steam-cef' and r['family'] == 'video/H264')]
+    required_rtc = [r for r in rtc_cases if not (consumer == 'steam-cef' and r['family'] == 'video/H264')
+                    and r['family'] not in known_rtc]
     passed &= all(r.get('passed') and r.get('remote', {}).get('changed') and r.get('remote', {}).get('nonzero')
                   and r.get('actualVideoCodec', '').lower() == r['family'].lower()
                   and r.get('actualAudioCodec', '').lower() == 'audio/opus' for r in required_rtc)
@@ -147,7 +161,10 @@ def browser_report_passed(data, consumer):
     audio_api = data.get('audio_webcodecs', {})
     audio_cases = audio_api.get('decode_cases', [])
     expected_audio_codecs = AUDIO_CODECS if consumer not in ('steam-cef', 'steam-client') else {'aac', 'mp3', 'opus', 'vorbis', 'flac'}
-    passed &= audio_api.get('supported', False) and audio_api.get('passed', False)
+    expected_audio_codecs = expected_audio_codecs - known_audio
+    passed &= audio_api.get('supported', False)
+    passed &= all(r.get('passed') or r.get('skipped') or r['family'] in known_audio
+                  for r in audio_cases if r.get('supported'))
     passed &= len(audio_cases) == len(AUDIO_CODECS) and {r['family'] for r in audio_cases} == AUDIO_CODECS
     passed &= expected_audio_codecs <= {r['family'] for r in audio_cases if r.get('passed')
         and not r.get('zeroFrameOutputs') and (not r['family'].startswith('pcm-') or r.get('samplesMatch') is True)}
@@ -158,9 +175,19 @@ def browser_report_passed(data, consumer):
             if api == 'mse':
                 passed &= all(r.get('passed', False) for r in value['rows'] if r.get('supported')
                               and not (consumer == 'steam-cef' and r['file'] == 'h264-mse.mp4'))
+            elif api == 'webrtc' and known_rtc:
+                pass  # per-family cases are checked above
             elif not (api == 'webrtc' and consumer == 'steam-cef'):
                 passed &= value.get('passed', False)
     return bool(passed)
+
+
+def known_failures_now_passing(data, consumer):
+    known = KNOWN_FAILURES.get(consumer, {})
+    cases = {'audio_webcodecs': data.get('audio_webcodecs', {}).get('decode_cases', []),
+             'webrtc': data.get('webrtc', {}).get('cases', [])}
+    return sorted(api + ':' + r['family'] for api, families in known.items()
+                  for r in cases.get(api, []) if r['family'] in families and r.get('passed'))
 
 
 def main():
@@ -329,23 +356,30 @@ def main():
             rows.append(dict(consumer=consumer, passed=bool(passed), exit=result, decoded_tone=decoded_tone))
         else:
             binary = ('/usr/local/bin/limen-browser' if consumer == 'chromium' else
-                      str(args.steam / 'steamrtarm64/cefsimple') if consumer == 'steam-cef' else '/usr/lib/firefox-esr/limen-launch')
+                      str(args.steam / 'steamrtarm64/cefsimple') if consumer == 'steam-cef' else '/usr/lib/firefox-esr/firefox-esr')
             browser = 'cef' if consumer == 'steam-cef' else consumer
             browser_env = dict(env)
             if consumer == 'steam-cef':
                 browser_env['LD_LIBRARY_PATH'] = str(args.steam / 'steamrtarm64')
             cmd = [sys.executable, str(args.root / 'media_browser_probe.py'), browser, str(fixtures),
                    str(directory), '--binary', binary]
+            skip = KNOWN_FAILURES.get(consumer, {}).get('audio_webcodecs', set()) if consumer == 'chromium' else set()
+            if skip:
+                cmd += ['--skip', ','.join(sorted(skip))]
             if args.display:
                 cmd.append('--display')
             result, decoded_tone = audible_run(cmd, browser_env, directory, timeout=300)
             # Retain the complete matrix; expected web formats are narrower than
             # file-player formats. Unsupported containers remain visible rows.
             passed = result == 0 and decoded_tone
+            fixed = []
             if passed:
                 data = json.loads((directory / 'results.json').read_text())
                 passed = browser_report_passed(data, consumer)
-            rows.append(dict(consumer=consumer, passed=bool(passed), exit=result, decoded_tone=decoded_tone))
+                fixed = known_failures_now_passing(data, consumer)
+            rows.append(dict(consumer=consumer, passed=bool(passed), exit=result, decoded_tone=decoded_tone,
+                             known_failures=sorted(api + ':' + f for api, fs in KNOWN_FAILURES.get(consumer, {}).items() for f in fs),
+                             known_failures_now_passing=fixed))
     (args.output / 'results.json').write_text(json.dumps(rows, indent=2) + '\n')
     print(json.dumps(dict(passed=all(r['passed'] for r in rows), checks=len(rows),
                          missing_fixtures=manifest['unavailable'],

@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--display", action="store_true")
     parser.add_argument("--only", choices=('mse', 'webaudio', 'webrtc', 'webcodecs', 'audio_webcodecs'))
     parser.add_argument("--verbose", action='store_true')
+    parser.add_argument("--skip", default='', help="comma-separated WebCodecs audio families not to run")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     completed = threading.Event()
@@ -66,8 +67,9 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     host, port = server.server_address
     url = f'http://{host}:{port}/probe.html'
-    if args.only:
-        url += '?only=' + args.only
+    query = [k + '=' + v for k, v in (('only', args.only), ('skip', args.skip)) if v]
+    if query:
+        url += '?' + '&'.join(query)
     with tempfile.TemporaryDirectory(prefix='limen-media-profile-') as directory:
         if args.browser in ('chromium', 'cef'):
             cmd = [args.binary, '--user-data-dir=' + directory, '--no-first-run',

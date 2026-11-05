@@ -11,12 +11,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import unittest
 
-from media_regression import AUDIO_CODECS, AUDIO_ONLY, FIXTURES, browser_report_passed, verify_fixtures, windows_report_passed
+from media_regression import (AUDIO_CODECS, AUDIO_ONLY, FIXTURES, browser_report_passed, known_failures_now_passing,
+                              verify_fixtures, windows_report_passed)
 
 
 class MediaRegressionTests(unittest.TestCase):
-    def test_browser_cannot_lose_working_formats_or_apis_silently(self):
-        data = dict(userAgent='Linux aarch64; Valve Steam Client', rows=[dict(file=f, element='audio' if f in AUDIO_ONLY else 'video', passed=True) for f in FIXTURES],
+    def browser_data(self):
+        return dict(userAgent='Linux aarch64; Valve Steam Client', rows=[dict(file=f, element='audio' if f in AUDIO_ONLY else 'video', passed=True) for f in FIXTURES],
                     webaudio=dict(supported=True, passed=True, rows=[dict(file=f, passed=True) for f in FIXTURES]),
                     audio_webcodecs=dict(supported=True, passed=True,
                         decode_cases=[dict(family=f, passed=True, samplesMatch=True) for f in AUDIO_CODECS], roundtrip=dict(passed=True)),
@@ -27,6 +28,9 @@ class MediaRegressionTests(unittest.TestCase):
                         ('h264-mse.mp4', 'vp8-v-mse.webm', 'vp9-v-mse.webm', 'av1-v-mse.webm')]),
                     webcodecs=dict(supported=True, passed=True, decoded=5, changed=True, errors=[],
                         decode_cases=[dict(family=f, passed=True, supported=True) for f in ('h264', 'hevc', 'vp8', 'vp9', 'av1')]))
+
+    def test_browser_cannot_lose_working_formats_or_apis_silently(self):
+        data = self.browser_data()
         for browser in ('chromium', 'firefox', 'steam-cef', 'steam-client'):
             self.assertTrue(browser_report_passed(data, browser))
             self.assertFalse(browser_report_passed(dict(data, webrtc=dict(supported=False)), browser))
@@ -53,7 +57,11 @@ class MediaRegressionTests(unittest.TestCase):
         cef_h264_missing = dict(data, webrtc=dict(data['webrtc'], passed=False,
             cases=[dict(r, passed=r['family'] != 'video/H264') for r in data['webrtc']['cases']]))
         self.assertTrue(browser_report_passed(cef_h264_missing, 'steam-cef'))
-        self.assertFalse(browser_report_passed(cef_h264_missing, 'firefox'))
+        # Stock Firefox has no OpenH264 offline; a known, still-visible failure.
+        self.assertTrue(browser_report_passed(cef_h264_missing, 'firefox'))
+        vp9_missing = dict(data, webrtc=dict(data['webrtc'], passed=False,
+            cases=[dict(r, passed=r['family'] != 'video/VP9') for r in data['webrtc']['cases']]))
+        self.assertFalse(browser_report_passed(vp9_missing, 'firefox'))
         self.assertFalse(browser_report_passed(cef_h264_missing, 'chromium'))
         self.assertFalse(browser_report_passed(cef_h264_missing, 'steam-client'))
         self.assertFalse(browser_report_passed(dict(data, userAgent='ordinary Chromium'), 'steam-client'))
@@ -66,13 +74,32 @@ class MediaRegressionTests(unittest.TestCase):
         self.assertFalse(browser_report_passed(h264_failed, 'steam-client'))
         self.assertTrue(browser_report_passed(h264_failed, 'steam-cef'))
         false_pcm = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=f!='pcm-s16') for f in AUDIO_CODECS])
-        self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=false_pcm), 'firefox'))
+        self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=false_pcm), 'chromium'))
         bad_samples = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=True,
-            samplesMatch=f!='pcm-s24') for f in AUDIO_CODECS])
-        self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=bad_samples), 'firefox'))
+            samplesMatch=f!='pcm-s32') for f in AUDIO_CODECS])
+        self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=bad_samples), 'chromium'))
         empty_priming = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=True,
             zeroFrameOutputs=int(f=='vorbis')) for f in AUDIO_CODECS])
-        self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=empty_priming), 'firefox'))
+        self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=empty_priming), 'chromium'))
+
+    def test_known_stock_browser_failures_stay_visible_without_hiding_others(self):
+        base = self.browser_data()
+        firefox_known = {'vorbis', 'pcm-u8', 'pcm-s16', 'pcm-s24', 'pcm-s32'}
+        stock_firefox = dict(base, audio_webcodecs=dict(base['audio_webcodecs'], passed=False,
+            decode_cases=[dict(family=f, supported=True, samplesMatch=True, passed=f not in firefox_known) for f in AUDIO_CODECS]))
+        self.assertTrue(browser_report_passed(stock_firefox, 'firefox'))
+        self.assertFalse(browser_report_passed(stock_firefox, 'chromium'))
+        self.assertEqual(known_failures_now_passing(stock_firefox, 'firefox'), ['webrtc:video/H264'])
+        f32_lost = dict(stock_firefox, audio_webcodecs=dict(stock_firefox['audio_webcodecs'],
+            decode_cases=[dict(r, passed=r['passed'] and r['family'] != 'pcm-f32')
+                          for r in stock_firefox['audio_webcodecs']['decode_cases']]))
+        self.assertFalse(browser_report_passed(f32_lost, 'firefox'))
+        skipped = dict(base, audio_webcodecs=dict(base['audio_webcodecs'], passed=True,
+            decode_cases=[dict(family=f, supported=True, samplesMatch=True, passed=f != 'pcm-s24', skipped='known crash' if f == 'pcm-s24' else None)
+                          for f in AUDIO_CODECS]))
+        self.assertTrue(browser_report_passed(skipped, 'chromium'))
+        self.assertEqual(known_failures_now_passing(skipped, 'chromium'), [])
+        self.assertEqual(known_failures_now_passing(base, 'chromium'), ['audio_webcodecs:pcm-s24'])
 
     def report(self, **changes):
         fields = dict(size=178164, first=0, last=20192517, duration=7482,
