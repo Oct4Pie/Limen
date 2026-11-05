@@ -96,7 +96,7 @@ def runtime_inputs():
             if (name.startswith(("tools/tests/", "tools/tests_integration/"))
                     and not name.startswith("tools/tests/fixtures/media/")
                     and name not in {"tools/tests/windows_media_reader.c", "tools/tests/windows_directshow_player.c",
-                                     "tools/tests/windows_d3d12_features.c", "tools/tests/native_media_reader.c", "tools/tests/legacy_media_reader.c",
+                                     "tools/tests/windows_d3d12_features.c", "tools/tests/native_media_reader.c", "tools/tests/native_media_output.h", "tools/tests/legacy_media_reader.c",
                                      "tools/tests/windows_audio_player.c", "tools/tests/windows_mf_av_player.c"}):
                 continue
             path = ROOT / name
@@ -137,7 +137,7 @@ def component_key(name):
     dependencies = {
         "kernel": ["scripts/build-linux-4k", "tools/linux-kernel-builder/*"],
         "fex": ["scripts/build-fex-guest", "tools/fex-builder.Dockerfile", "patches/fex/*"],
-        "proton": ["scripts/build-proton*", "scripts/build-native-media*", "tools/tests/native_media_reader.c", "tools/tests/legacy_media_reader.c",
+        "proton": ["scripts/build-proton*", "scripts/build-native-media*", "tools/tests/native_media_reader.c", "tools/tests/native_media_output.h", "tools/tests/legacy_media_reader.c",
                    "tools/linux-games-builder.Dockerfile", "tools/debian-trixie.sources",
                    "patches/proton/*", "patches/fex/*", "patches/gstreamer/*"],
         "neptune": ["scripts/build-neptune-guest", "tools/neptune*", "patches/neptune/*"],
