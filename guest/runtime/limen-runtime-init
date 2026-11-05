@@ -697,7 +697,10 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
     # Root owns mounts, Xorg and shutdown. The actual desktop never runs as
     # root: Steam and user-facing state belong to the persistent Limen user.
     install -d -m 0700 -o 1000 -g 1000 /run/user/1000
-    /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
+    # BusyBox prefers its own su applet for an unqualified command. That
+    # bypasses PAM and loses the audio group's realtime limit, stalling the
+    # shared sound clock. Use Debian's PAM-aware su for every user session.
+    /bin/busybox setsid /usr/bin/su -s /bin/sh "$desktop_user" -c '
         export TERM=xterm-256color
         export HOME=/home/limen
         export USER=limen
@@ -763,7 +766,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
         # The Wayland smoke is deliberately separate from X11's EWMH checks.
         # A compositor answering wlr-randr is only a startup gate; the host
         # still has to inspect a presented frame and exercise real input.
-        if /bin/busybox setsid su -s /bin/sh "$desktop_user" -c \
+        if /bin/busybox setsid /usr/bin/su -s /bin/sh "$desktop_user" -c \
             'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 wlr-randr' \
             </dev/null > /var/log/limen/labwc-output.log 2>&1; then
             echo LIMEN_LINUX_WAYLAND_OUTPUT_OK
@@ -820,7 +823,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
         xterm_ready=/tmp/limen-xterm-ready
         xterm_log=/var/log/limen/xterm-smoke.log
         rm -f "$xterm_ready"
-        /bin/busybox setsid su -s /bin/sh "$desktop_user" -c \
+        /bin/busybox setsid /usr/bin/su -s /bin/sh "$desktop_user" -c \
             "DISPLAY=:99 HOME=/home/limen USER=limen LIMEN_XTERM_READY=$xterm_ready \
             exec /usr/local/bin/limen-desktop-smoke" \
             </dev/null > "$xterm_log" 2>&1 &
@@ -867,7 +870,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
         # game. Steam handles the selected AppID, sign-in and compatibility.
         if test "$desktop_backend" = x11 && grep -qw limen.launch_steam=1 /proc/cmdline; then
             echo LIMEN_STEAM_LAUNCH_REQUESTED
-            /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
+            /bin/busybox setsid /usr/bin/su -s /bin/sh "$desktop_user" -c '
                 export DISPLAY=:99
                 export HOME=/home/limen
                 export USER=limen
@@ -876,7 +879,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
             steam_pid=$!
         fi
         if test "$desktop_backend" = x11 && grep -qw limen.linux_browser=1 /proc/cmdline; then
-            /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
+            /bin/busybox setsid /usr/bin/su -s /bin/sh "$desktop_user" -c '
                 export DISPLAY=:99
                 export HOME=/home/limen
                 export USER=limen

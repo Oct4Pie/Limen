@@ -2,9 +2,32 @@
 from array import array
 import json
 import math
+import os
+from pathlib import Path
+import resource
 import subprocess
 import threading
 import time
+
+
+def desktop_scheduling(env, proc=Path('/proc')):
+    """Inspect the connected server, never the SSH probe's unrelated limits."""
+    objects = json.loads(subprocess.check_output(['pw-dump'], env=env, text=True, timeout=10))
+    core, = [item for item in objects if item.get('type') == 'PipeWire:Interface:Core']
+    pid = int(core['info']['props']['application.process.id'])
+    if (proc / str(pid) / 'comm').read_text().strip() != 'pipewire':
+        raise ValueError('the connected audio server is not PipeWire')
+    limits = resource.prlimit(pid, resource.RLIMIT_RTPRIO)
+    loops = []
+    for task in (proc / str(pid) / 'task').iterdir():
+        if task.joinpath('comm').read_text().strip().startswith('data-loop'):
+            tid = int(task.name)
+            loops.append(dict(tid=tid, policy=os.sched_getscheduler(tid),
+                              priority=os.sched_getparam(tid).sched_priority))
+    passed = limits == (88, 88) and bool(loops) and all(
+        row['policy'] & ~os.SCHED_RESET_ON_FORK == os.SCHED_FIFO and row['priority'] == 88
+        for row in loops)
+    return dict(pid=pid, realtime_limit=limits, data_loops=loops, passed=passed)
 
 
 class Signal:

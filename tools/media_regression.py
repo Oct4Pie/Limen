@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 from media_progress import progress
-from media_audio_monitor import Monitor
+from media_audio_monitor import Monitor, desktop_scheduling
 
 
 CONSUMERS = ('system-gstreamer', 'proton-gstreamer', 'mf', 'directshow', 'chromium', 'firefox',
@@ -176,6 +176,11 @@ def main():
                 'GST_PLUGIN_PATH_1_0', 'GST_PLUGIN_SYSTEM_PATH_1_0'):
         env.pop(key, None)
     rows = []
+    if args.display:
+        scheduling = desktop_scheduling(env)
+        (args.output / 'desktop-audio-scheduling.json').write_text(json.dumps(scheduling, indent=2) + '\n')
+        if not scheduling['passed']:
+            raise RuntimeError('desktop audio lacks its PAM real-time limit or FIFO data thread')
     consumers = args.consumer or list(CONSUMERS)
     for consumer in consumers:
         env['LIMEN_MEDIA_CONSUMER'] = consumer

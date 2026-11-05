@@ -1,7 +1,13 @@
 from array import array
 import math
+import json
+from pathlib import Path
+import tempfile
 import unittest
-from media_audio_monitor import Signal
+from unittest.mock import patch
+from types import SimpleNamespace
+from media_audio_monitor import Signal, desktop_scheduling
+import media_audio_monitor as monitor
 
 
 class AudioMonitorTests(unittest.TestCase):
@@ -24,6 +30,37 @@ class AudioMonitorTests(unittest.TestCase):
 
     def test_wrong_playback_rate_fails(self):
         self.assertFalse(self.signal(hz=1500)['passed'])
+
+    def scheduling(self, limit=(88, 88), policy=1073741825):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            server = proc / '531'
+            task = server / 'task/533'
+            task.mkdir(parents=True)
+            (server / 'comm').write_text('pipewire\n')
+            (task / 'comm').write_text('data-loop.0\n')
+            data = [{'type': 'PipeWire:Interface:Core',
+                     'info': {'props': {'application.process.id': 531}}}]
+            with (patch.object(monitor.subprocess, 'check_output', return_value=json.dumps(data)),
+                  patch.object(monitor.resource, 'prlimit', create=True, return_value=limit) as limits,
+                  patch.object(monitor.resource, 'RLIMIT_RTPRIO', create=True, new=14),
+                  patch.object(monitor.os, 'sched_getscheduler', create=True, return_value=policy),
+                  patch.object(monitor.os, 'sched_getparam', create=True,
+                               return_value=SimpleNamespace(sched_priority=88)),
+                  patch.object(monitor.os, 'SCHED_RESET_ON_FORK', create=True, new=1073741824),
+                  patch.object(monitor.os, 'SCHED_FIFO', create=True, new=1)):
+                result = desktop_scheduling({}, proc=proc)
+                limits.assert_called_once_with(531, 14)
+                return result
+
+    def test_connected_server_fifo_with_reset_on_fork_passes(self):
+        self.assertTrue(self.scheduling()['passed'])
+
+    def test_ssh_limit_cannot_hide_the_desktop_zero_limit(self):
+        self.assertFalse(self.scheduling(limit=(0, 0))['passed'])
+
+    def test_realtime_limit_without_realtime_thread_fails(self):
+        self.assertFalse(self.scheduling(policy=0)['passed'])
 
 
 if __name__ == '__main__':

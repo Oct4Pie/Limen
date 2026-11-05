@@ -1491,7 +1491,11 @@ cp -a "$project_dir/build/runtime/native-media-probes/native-output" "$stage/opt
 media_gate=$(mktemp -d "$runtime_dir/media-regression.XXXXXX")
 chmod 0777 "$media_gate"
 docker run --rm --platform linux/arm64 --network none --memory 3g --cpus 2 \
-    --security-opt seccomp=unconfined --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+    --security-opt seccomp=unconfined --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_RESOURCE \
+    -e LIMEN_MEDIA_INIT_SOURCE=/runtime-init-source \
+    -v "$stage/sbin/limen-runtime-init:/runtime-init-source:ro" \
+    -v "$stage/etc/security/limits.d/90-limen-audio.conf:/etc/security/limits.d/90-limen-audio.conf:ro" \
+    -v "$project_dir/tools/media_desktop_limits.py:/media-desktop-limits.py:ro" \
     -v "$stage/opt/limen/proton:/opt/limen/proton:ro" \
     -v "$stage/opt/limen/media:/opt/limen/media:ro" \
     -v "$stage/opt/limen/x86-rootfs:/opt/limen/x86-rootfs:ro" \
