@@ -2,12 +2,15 @@ Subject: [Limen] Refresh media registration in existing Proton prefixes
 
 Apply the bundled ABI-58 path to every Proton verb. Register the new generic
 MF input types once for each exact media build, including existing prefixes.
-Both Windows bitnesses must succeed before the marker advances. Prefix locks
+Both Windows bitnesses must succeed before the marker advances. Each helper
+waits for wineserver to exit before the next one starts, because a client
+that connects while the server is exiting is reset. A failed refresh is
+logged and retried on the next launch; it never stops the game. Prefix locks
 serialize refresh with normal Proton updates; no prefix reset is performed.
 
 
 diff --git a/proton b/proton
-index 0f14fe0..23f7095 100755
+index 0f14fe0..e8c36cf 100755
 --- a/proton
 +++ b/proton
 @@ -1988,8 +1988,12 @@ class Session:
@@ -23,7 +26,7 @@ index 0f14fe0..23f7095 100755
  
          if "nod3d11" in self.compat_config:
              self.dlloverrides["d3d11"] = ""
-@@ -2048,6 +2052,28 @@ class Session:
+@@ -2048,6 +2052,39 @@ class Session:
  
              self.env["FEX_APP_CONFIG_LOCATION"] = os.path.join(g_proton.dist_dir, "share/fex-emu/")
  
@@ -38,12 +41,23 @@ index 0f14fe0..23f7095 100755
 +                with open(marker, "r") as source:
 +                    if source.read().strip() == version:
 +                        return
-+            for directory in ("system32", "syswow64"):
-+                for dll in ("wmvdecod.dll", "msauddecmft.dll"):
-+                    subprocess.run([g_proton.wine_bin,
-+                                    "C:\\windows\\" + directory + "\\regsvr32.exe", "/s", dll],
-+                                   env=self.env, stderr=self.log_file, stdout=self.log_file,
-+                                   check=True, timeout=60)
++            try:
++                for directory in ("system32", "syswow64"):
++                    for dll in ("wmvdecod.dll", "msauddecmft.dll"):
++                        subprocess.run([g_proton.wine_bin,
++                                        "C:\\windows\\" + directory + "\\regsvr32.exe", "/s", dll],
++                                       env=self.env, stderr=self.log_file, stdout=self.log_file,
++                                       check=True, timeout=60)
++                        # wineserver exits shortly after its last client. A
++                        # client that connects during that exit is reset, so
++                        # let it finish before starting the next helper.
++                        subprocess.run([g_proton.wineserver_bin, "-w"], env=self.env,
++                                       stderr=self.log_file, stdout=self.log_file,
++                                       check=True, timeout=60)
++            except (OSError, subprocess.SubprocessError) as error:
++                # The game still starts; the next launch retries the refresh.
++                log("Media registration refresh failed: " + str(error))
++                return
 +            # A failed registration never marks an existing prefix as updated.
 +            with open(marker + ".tmp", "w") as target:
 +                target.write(version + "\n")

@@ -8,7 +8,7 @@ import subprocess
 import textwrap
 import threading
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import unittest
 
 from media_regression import (AUDIO_CODECS, AUDIO_ONLY, FIXTURES, browser_report_passed, known_failures_now_passing,
@@ -189,25 +189,34 @@ class PrefixMediaMigrationTests(unittest.TestCase):
             (runtime / 'limen-media.version').write_text(version + '\n')
             marker = prefix / 'limen-media.version'
             marker.write_text('b' * 64 + '\n')
+            # Registration, server wait, registration, then a reset client.
             invoke = Mock(side_effect=[None, None, subprocess.CalledProcessError(1, ['unstarted-test'])])
-            namespace = dict(os=os, subprocess=SimpleNamespace(run=invoke),
-                g_proton=SimpleNamespace(path=lambda name: runtime / name, wine_bin='/unstarted/wine'),
+            logged = []
+            namespace = dict(os=os, subprocess=subprocess, log=logged.append,
+                g_proton=SimpleNamespace(path=lambda name: runtime / name, wine_bin='/unstarted/wine',
+                                         wineserver_bin='/unstarted/wineserver'),
                 g_compatdata=SimpleNamespace(path=lambda name: str(prefix / name), prefix_lock=threading.Lock()))
             exec(textwrap.dedent('\n'.join(body)), namespace)
             refresh = namespace['update_media_registration']
             session = SimpleNamespace(env={}, log_file=None)
-            with self.assertRaises(subprocess.CalledProcessError):
-                refresh(session)
+            with patch.object(subprocess, 'run', invoke):
+                refresh(session)  # a failed refresh never stops the game
             self.assertEqual(marker.read_text().strip(), 'b' * 64)
+            self.assertEqual(len(logged), 1)
             invoke.reset_mock(side_effect=True)
-            refresh(session)
+            with patch.object(subprocess, 'run', invoke):
+                refresh(session)
             self.assertEqual(marker.read_text().strip(), version)
-            self.assertEqual(invoke.call_count, 4)
-            paths = [call.args[0][1] for call in invoke.call_args_list]
+            self.assertEqual(invoke.call_count, 8)
+            commands = [call.args[0] for call in invoke.call_args_list]
+            # Every helper is followed by waiting for wineserver to exit.
+            self.assertEqual([c[0] for c in commands[1::2]], ['/unstarted/wineserver'] * 4)
+            paths = [c[1] for c in commands[0::2]]
             self.assertEqual(sum('system32' in path for path in paths), 2)
             self.assertEqual(sum('syswow64' in path for path in paths), 2)
             invoke.reset_mock()
-            refresh(session)
+            with patch.object(subprocess, 'run', invoke):
+                refresh(session)
             invoke.assert_not_called()
 
 
