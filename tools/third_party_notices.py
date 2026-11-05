@@ -642,11 +642,30 @@ def host(collector, arguments):
         collector.cargo(["limen-app", "limen-vmm", "limen-xpc"])
 
 
+def local_browser_sources(collector, components):
+    """Associate local Debian builds with real upstream sources and patches."""
+    owners = {'firefox-esr': 'firefox-media', 'chromium': 'chromium-media',
+              'chromium-common': 'chromium-media', 'chromium-sandbox': 'chromium-media'}
+    for row in collector.components:
+        owner = owners.get(row.get('package', '').split(':', 1)[0])
+        if not owner or owner not in components or not row.get('version', '').endswith('+limen1'):
+            continue
+        record = components[owner]
+        repository = record['source_repository']
+        if not repository.startswith('https://snapshot.debian.org/package/'):
+            raise ValueError('local browser source must identify its pinned Debian source')
+        row.update(source_repository=repository, source_version=repository.rstrip('/').rsplit('/', 1)[1],
+                   source_revision=record['source_revision'], local_patches=record.get('patches', []),
+                   source_delivery='local source build; see ' + owner + ' source and patch receipts')
+
+
 def guest(collector, arguments):
     root = arguments.root
     manifest_path = root / "usr/local/share/limen/runtime-manifest.toml"
     manifest = tomllib.loads(manifest_path.read_text())
-    embedded = {"memory-guard": "usr/share/doc/earlyoom/limen", "dependencies": "opt/limen/dependencies"}
+    embedded = {"memory-guard": "usr/share/doc/earlyoom/limen", "dependencies": "opt/limen/dependencies",
+                "firefox-media": "usr/share/doc/firefox-esr", "firefox-gmp": "opt/limen/firefox-gmp",
+                "chromium-media": "opt/limen/chromium/licenses", "media-client-probe": "opt/limen/media/vendor"}
     for name, record in manifest["components"].items():
         artifacts = [item["path"] for item in record.get("artifacts", [])]
         if name in embedded:
@@ -655,7 +674,8 @@ def guest(collector, arguments):
                 collector.gap(name, "notices_missing", embedded[name])
             collector.components.append(dict(id=name, version=record.get("version"),
                 source_repository=record.get("source_repository"), source_revision=record.get("source_revision"),
-                notices=paths, artifacts=artifacts, source_delivery="see-runtime-build-records"))
+                notices=paths, artifacts=artifacts, patches=record.get("patches", []),
+                source_delivery="see-runtime-build-records"))
         else:
             collector.component(name, record, artifacts)
             if name in ("proton-media", "proton-media-plugins", "proton-media-wine",
@@ -681,6 +701,7 @@ def guest(collector, arguments):
             collector.components.append(dict(id=name, notices=paths, source_delivery="see-runtime-build-records"))
     if (root / "opt/limen/chromium/chromium").exists():
         collector.relocated_debian(root / "opt/limen/chromium/licenses", "chromium-distribution")
+    local_browser_sources(collector, manifest["components"])
     labwc = root / "usr/share/doc/labwc/limen-build"
     if labwc.is_dir():
         for archive in sorted(labwc.glob("*.tar.gz")):
