@@ -22,6 +22,8 @@ from urllib.parse import urlsplit
 from media_progress import progress
 
 PUBLIC_TARGET = 'https://store.steampowered.com/app/570/'
+# Guest loopback only; never a network host.
+LOOPBACK, LOOPBACK_NAME = '127.0.0.1', 'localhost'
 
 
 def local_debugger_url(url, port):
@@ -39,7 +41,7 @@ class ChromiumProtocol:
         sys.path.insert(0, str(Path(__file__).resolve().parent / 'vendor'))
         import websocket
         self.socket = websocket.create_connection(local_debugger_url(url, port),
-            origin=f'http://' f'localhost:{port}', timeout=45,
+            origin=f'http://{LOOPBACK_NAME}:{port}', timeout=45,
             http_no_proxy=['127.0.0.1', 'localhost', '::1'])
         self.sequence = 0
 
@@ -118,7 +120,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     if (args.output / 'results.json').exists():
         raise ValueError('a stale real-client matrix cannot qualify a new run')
-    targets = json.load(urllib.request.urlopen(f'http://' f'127.0.0.1:{args.port}/json', timeout=10))
+    targets = json.load(urllib.request.urlopen(f'http://{LOOPBACK}:{args.port}/json', timeout=10))
     selected = [target for target in targets if target.get('type') == 'page' and target.get('url', '').startswith(PUBLIC_TARGET)]
     if len(selected) != 1:
         raise RuntimeError('Open the public Dota 2 store page in the owned diagnostic Steam client')
@@ -162,7 +164,7 @@ def main():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        url = f'http://' f'127.0.0.1:{server.server_port}/probe.html?defer=1'
+        url = f'http://{LOOPBACK}:{server.server_port}/probe.html?defer=1'
         page.command('Page.navigate', dict(url=url))
         for unused in range(50):
             time.sleep(.1)
