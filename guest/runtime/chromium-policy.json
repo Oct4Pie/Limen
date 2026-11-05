@@ -2,6 +2,5 @@
   "MetricsReportingEnabled": false,
   "UrlKeyedAnonymizedDataCollectionEnabled": false,
   "BrowserSignin": 0,
-  "SyncDisabled": true,
-  "ComponentUpdatesEnabled": false
+  "SyncDisabled": true
 }
