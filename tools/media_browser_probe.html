@@ -326,7 +326,7 @@ async function audioCodecs() {
   }
   return {supported:true,decode_cases,roundtrip,passed:decode_cases.every(r=>!r.supported || r.passed) && (!roundtrip.supported || roundtrip.passed)};
 }
-(async()=>{
+async function runMediaProbe(){
   const manifest=await (await fetch('/manifest.json')).json();
   const only=new URLSearchParams(location.search).get('only');
   const progress=async stage=>fetch('/progress',{method:'POST',body:JSON.stringify({stage})});
@@ -341,5 +341,13 @@ async function audioCodecs() {
   }
   document.querySelector('#status').textContent=JSON.stringify(result,null,2);
   await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
-})().catch(async e=>{await fetch('/result',{method:'POST',body:JSON.stringify({fatal:String(e)})});});
+}
+const reportFatal=async e=>{await fetch('/result',{method:'POST',body:JSON.stringify({fatal:String(e)})});};
+if(new URLSearchParams(location.search).has('defer')){
+  // An existing Steam client keeps its ordinary autoplay policy. Start from
+  // a real diagnostic-page button gesture rather than changing that policy.
+  const start=document.createElement('button');start.id='start-media-check';start.textContent='Start media check';
+  start.onclick=()=>{start.disabled=true;runMediaProbe().catch(reportFatal);};
+  document.body.insertBefore(start,document.querySelector('#video'));
+}else runMediaProbe().catch(reportFatal);
 </script>
