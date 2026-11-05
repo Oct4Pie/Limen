@@ -214,8 +214,10 @@ off.
 
 ### Game intro videos don't play
 
-Some games' intro or cut-scene videos use formats the desktop can't play.
-Skip the video if the game allows it.
+Video support differs between games, desktop browsers and Steam. A video
+working in one doesn't guarantee it will work in another. Skip the video if
+the game allows it; include the game name and whether picture or sound is
+missing when reporting the problem. DRM-protected streaming isn't supported.
 
 ### Games with anti-cheat
 
