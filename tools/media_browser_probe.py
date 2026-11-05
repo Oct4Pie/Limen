@@ -76,7 +76,10 @@ def main():
             if args.verbose:
                 cmd += ['--enable-logging=stderr', '--vmodule=*demuxer*=2,*webm*=2,*video_decoder*=2']
             if args.browser == 'cef':
-                cmd += ['--cache-path=' + directory]
+                # Match the selected Steam launcher, rather than qualifying a
+                # separate accelerated CEF path that Steam disables by default.
+                cmd += ['--cache-path=' + directory, '--enable-chrome-runtime',
+                        '--disable-gpu', '--disable-gpu-compositing']
             elif not args.display:
                 cmd += ['--headless']
         else:
