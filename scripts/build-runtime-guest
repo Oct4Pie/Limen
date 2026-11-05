@@ -1450,6 +1450,7 @@ python3 "$project_dir/tools/stage_media_client_probe.py" --output "$stage/opt/li
 cp -a "$project_dir/build/runtime/media-probes/"*.exe "$stage/opt/limen/media/"
 (cd "$project_dir/build/runtime/native-media-probes" && shasum -a 256 -c artifacts.sha256 >/dev/null)
 cp -a "$project_dir/build/runtime/native-media-probes/"native-reader-* "$stage/opt/limen/media/"
+cp -a "$project_dir/build/runtime/native-media-probes/native-output" "$stage/opt/limen/media/"
 # Always execute against this staged Proton, even when components came from
 # cache. Decoder availability is insufficient: verify original decoded bytes,
 # geometry, duration and both Windows bitnesses before signing a new runtime.
