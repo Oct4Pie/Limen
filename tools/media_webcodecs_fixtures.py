@@ -4,7 +4,6 @@ from decimal import Decimal
 import hashlib
 import json
 import subprocess
-import struct
 from media_audio_fixtures import FFPROBE_SHA256
 
 
@@ -45,49 +44,3 @@ def generate(output, ffmpeg, manifest):
     file.write_text(json.dumps(rows, separators=(',', ':')) + '\n')
     manifest['webcodecs'] = dict(file=file.name, sha256=hashlib.sha256(file.read_bytes()).hexdigest(),
                                 ffprobe_sha256=FFPROBE_SHA256)
-    audio_rows = []
-    for family, source, codec in [('aac', 'aac.m4a', 'mp4a.40.2'), ('mp3', 'mp3.mp3', 'mp3'),
-                                  ('opus', 'opus.ogg', 'opus'), ('vorbis', 'vorbis.ogg', 'vorbis'),
-                                  ('flac', 'flac.flac', 'flac'), ('pcm', 'pcm.wav', 'pcm-s16')]:
-        data = json.loads(subprocess.check_output([str(ffprobe), '-v', 'error', '-select_streams', 'a:0',
-            '-show_streams', '-show_packets', '-show_data', '-of', 'json', str(output / source)]))
-        stream = data['streams'][0]
-        extra = unhex(stream.get('extradata', ''))
-        config = dict(codec=codec, sampleRate=int(stream['sample_rate']), numberOfChannels=stream['channels'])
-        # W3C codec registrations: AAC uses ASC, Opus its identification
-        # header, Vorbis Xiph extradata. FLAC requires its marker and metadata
-        # block header as well as FFmpeg's raw 34-byte STREAMINFO payload.
-        if family == 'flac':
-            if len(extra) != 34:
-                raise ValueError('expected the FLAC STREAMINFO payload')
-            extra = b'fLaC\x80\x00\x00\x22' + extra
-        if family in ('aac', 'opus', 'vorbis', 'flac'):
-            config['description_base64'] = base64.b64encode(extra).decode()
-        chunks = [dict(type='key', timestamp=int(Decimal(p['pts_time']) * 1_000_000),
-                       duration=int(Decimal(p['duration_time']) * 1_000_000),
-                       data_base64=base64.b64encode(unhex(p['data'])).decode()) for p in data['packets']]
-        audio_rows.append(dict(family=family, source=source,
-            source_sha256=hashlib.sha256((output / source).read_bytes()).hexdigest(), config=config, chunks=chunks))
-    pcm = audio_rows.pop()
-    for layout in ('u8', 's16', 's24', 's32', 'f32'):
-        converted = []
-        for chunk in pcm['chunks']:
-            raw = base64.b64decode(chunk['data_base64'])
-            samples = [x[0] for x in struct.iter_unpack('<h', raw)]
-            if layout == 'u8':
-                raw = bytes((s + 32768) >> 8 for s in samples)
-            elif layout == 's24':
-                raw = b''.join(struct.pack('<i', s << 8)[:3] for s in samples)
-            elif layout == 's32':
-                raw = b''.join(struct.pack('<i', s << 16) for s in samples)
-            elif layout == 'f32':
-                raw = b''.join(struct.pack('<f', s / 32768) for s in samples)
-            converted.append(dict(chunk, data_base64=base64.b64encode(raw).decode()))
-        audio_rows.append(dict(pcm, family='pcm-' + layout,
-            config=dict(pcm['config'], codec='pcm-' + layout), chunks=converted))
-    file = output / 'webcodecs-audio.json'
-    file.write_text(json.dumps(audio_rows, separators=(',', ':')) + '\n')
-    manifest['webcodecs_audio'] = dict(file=file.name, sha256=hashlib.sha256(file.read_bytes()).hexdigest(),
-        ffprobe_sha256=FFPROBE_SHA256,
-        registrations='https://www.w3.org/TR/webcodecs-codec-registry/',
-        unregistered_families=['mp2', 'wmav2', 'adpcm_ms', 'adpcm_ima_wav'])
