@@ -881,6 +881,12 @@ write_runtime_manifest() {
         /opt/limen/chromium-media/chromium-media.lock.json \
         /opt/limen/chromium-media/chromium-media-sdk.lock.json
     write_component_patches chromium-media "$project_dir/patches/chromium/"*.patch
+    write_component media-client-probe 1.10.0 \
+        'https://github.com/websocket-client/websocket-client.git' b6cff278b0bfa515884da4037a175e2fe9318c7e \
+        /opt/limen/media/media_steam_client_probe.py \
+        /opt/limen/media/vendor/source.json \
+        /opt/limen/media/vendor/websocket/__init__.py \
+        /opt/limen/media/vendor/websocket-client.LICENSE
     write_component proton-fex "$proton_fex_version" \
         'https://github.com/FEX-Emu/FEX' "$proton_fex_revision" \
         /opt/limen/proton/files/lib/wine/aarch64-unix/libarm64ecfex.so \
@@ -1477,9 +1483,10 @@ install -d "$stage/usr/lib/firefox-esr/distribution"
 install -m 0644 "$project_dir/guest/runtime/firefox-policy.json" "$stage/usr/lib/firefox-esr/distribution/policies.json"
 install -d "$stage/opt/limen/media/fixtures"
 cp -a "$project_dir/tools/tests/fixtures/media/." "$stage/opt/limen/media/fixtures/"
-for file in media_regression.py media_gstreamer_probe.py media_browser_probe.py media_browser_probe.html media_native_probe.py media_progress.py media_audio_monitor.py; do
+for file in media_regression.py media_gstreamer_probe.py media_browser_probe.py media_browser_probe.html media_native_probe.py media_progress.py media_audio_monitor.py media_steam_client_probe.py; do
     install -m 0644 "$project_dir/tools/$file" "$stage/opt/limen/media/$file"
 done
+python3 "$project_dir/tools/stage_media_client_probe.py" --output "$stage/opt/limen/media/vendor"
 (cd "$project_dir/build/runtime/media-probes" && shasum -a 256 -c artifacts.sha256 >/dev/null)
 cp -a "$project_dir/build/runtime/media-probes/"*.exe "$stage/opt/limen/media/"
 (cd "$project_dir/build/runtime/native-media-probes" && shasum -a 256 -c artifacts.sha256 >/dev/null)

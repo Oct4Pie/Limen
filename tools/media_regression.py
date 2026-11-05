@@ -3,7 +3,8 @@
 
 The default build gate checks original decoded content and timestamps through
 both GStreamer ABIs, Windows MF/DirectShow at both bitnesses, and both
-browsers. --display uses actual sinks/windows.
+browsers. --display uses actual sinks/windows and requires an already-running
+diagnostic real Steam client in addition to its standalone CEF control.
 Actual Steam store/broadcast playback, a native game's loader selection,
 inter-predicted VC-1 and displayed sync still require separate live qualification.
 """
@@ -21,7 +22,7 @@ from media_audio_monitor import Monitor, desktop_scheduling
 
 
 CONSUMERS = ('system-gstreamer', 'proton-gstreamer', 'mf', 'directshow', 'chromium', 'firefox',
-             'native-ffmpeg', 'linux-ffmpeg', 'steam-cef', 'xaudio', 'xact')
+             'native-ffmpeg', 'linux-ffmpeg', 'steam-cef', 'xaudio', 'xact', 'steam-client')
 FIXTURES = {'h264.mp4', 'h264.mkv', 'h264.ts', 'hevc.mp4', 'vp8.webm', 'vp9.webm',
             'av1.webm', 'av1.mp4', 'mpeg1.mpg', 'mpeg2.mpg', 'mpeg4.avi', 'wmv.asf',
             'theora.ogv', 'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac',
@@ -86,6 +87,8 @@ def windows_report_passed(text, kind):
 
 
 def browser_report_passed(data, consumer):
+    if consumer == 'steam-client' and 'Valve Steam Client' not in data.get('userAgent', ''):
+        return False
     entries = data.get('rows', [])
     if len(entries) != len(FIXTURES) or {r['file'] for r in entries} != FIXTURES:
         return False
@@ -93,9 +96,9 @@ def browser_report_passed(data, consumer):
         return False
     required = {'h264.mp4', 'vp8.webm', 'vp9.webm', 'av1.webm', 'av1.mp4',
                 'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac', 'pcm.wav'}
-    if consumer == 'firefox':
+    if consumer in ('firefox', 'steam-client'):
         required.add('hevc.mp4')
-    if consumer == 'chromium':
+    if consumer in ('chromium', 'steam-client'):
         required.add('h264.mkv')
     if consumer == 'steam-cef':
         required.remove('h264.mp4')
@@ -125,14 +128,25 @@ def browser_report_passed(data, consumer):
     if consumer != 'steam-cef':
         expected_mse.add('h264-mse.mp4')
     passed &= data.get('mse', {}).get('supported', False)
-    passed &= expected_mse <= {r['file'] for r in data.get('mse', {}).get('rows', []) if r.get('passed')}
+    mse_rows = data.get('mse', {}).get('rows', [])
+    passed &= len(mse_rows) == 4 and {r['file'] for r in mse_rows} == expected_mse | {'h264-mse.mp4'}
+    passed &= expected_mse <= {r['file'] for r in mse_rows if r.get('passed')}
     expected_webcodecs = {'vp8', 'vp9', 'av1'}
     if consumer != 'steam-cef':
         expected_webcodecs.add('h264')
-    passed &= expected_webcodecs <= {r['family'] for r in data.get('webcodecs', {}).get('decode_cases', []) if r.get('passed')}
+    video_api = data.get('webcodecs', {})
+    video_cases = video_api.get('decode_cases', [])
+    passed &= len(video_cases) == 5 and {r['family'] for r in video_cases} == {'h264', 'hevc', 'vp8', 'vp9', 'av1'}
+    passed &= expected_webcodecs <= {r['family'] for r in video_cases if r.get('passed')}
+    # The real CEF 126 client advertises HEVC WebCodecs but cannot decode it.
+    # Keep that failed row visible; it cannot excuse any other supported loss.
+    passed &= all(r.get('passed') for r in video_cases if r.get('supported')
+                  and not (consumer == 'steam-client' and r['family'] == 'hevc')
+                  and not (consumer == 'steam-cef' and r['family'] in ('h264', 'hevc')))
+    passed &= video_api.get('decoded') == 5 and video_api.get('changed', False) and video_api.get('errors') == []
     audio_api = data.get('audio_webcodecs', {})
     audio_cases = audio_api.get('decode_cases', [])
-    expected_audio_codecs = AUDIO_CODECS if consumer != 'steam-cef' else {'aac', 'mp3', 'opus', 'vorbis', 'flac'}
+    expected_audio_codecs = AUDIO_CODECS if consumer not in ('steam-cef', 'steam-client') else {'aac', 'mp3', 'opus', 'vorbis', 'flac'}
     passed &= audio_api.get('supported', False) and audio_api.get('passed', False)
     passed &= len(audio_cases) == len(AUDIO_CODECS) and {r['family'] for r in audio_cases} == AUDIO_CODECS
     passed &= expected_audio_codecs <= {r['family'] for r in audio_cases if r.get('passed')
@@ -159,6 +173,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--consumer', action='append', choices=CONSUMERS)
     parser.add_argument('--display', action='store_true')
+    parser.add_argument('--steam-cdp-port', type=int, default=8080,
+                        help='guest-loopback diagnostic port of the already-running owned Steam client')
     parser.add_argument('--progress-file', type=Path)
     args = parser.parse_args()
     args.root, args.proton, args.output = args.root.resolve(), args.proton.resolve(), args.output.resolve()
@@ -181,7 +197,9 @@ def main():
         (args.output / 'desktop-audio-scheduling.json').write_text(json.dumps(scheduling, indent=2) + '\n')
         if not scheduling['passed']:
             raise RuntimeError('desktop audio lacks its PAM real-time limit or FIFO data thread')
-    consumers = args.consumer or list(CONSUMERS)
+    consumers = args.consumer or [c for c in CONSUMERS if args.display or c != 'steam-client']
+    if 'steam-client' in consumers and not args.display:
+        parser.error('steam-client requires --display and an already-running diagnostic client')
     for consumer in consumers:
         env['LIMEN_MEDIA_CONSUMER'] = consumer
         os.environ['LIMEN_MEDIA_CONSUMER'] = consumer
@@ -300,6 +318,15 @@ def main():
                     server_env = dict(e, WINEPREFIX=prefix + '/pfx')
                     run([str(args.proton / 'files/bin-arm64/wineserver'), '-k'], server_env, directory / 'server-stop', timeout=20)
                     run([str(args.proton / 'files/bin-arm64/wineserver'), '-w'], server_env, directory / 'server-wait', timeout=20)
+        elif consumer == 'steam-client':
+            command = [sys.executable, str(args.root / 'media_steam_client_probe.py'),
+                       '--fixtures', str(fixtures), '--output', str(directory),
+                       '--steam', str(args.steam), '--port', str(args.steam_cdp_port)]
+            result, decoded_tone = audible_run(command, env, directory, timeout=360)
+            passed = result == 0 and decoded_tone
+            if passed:
+                passed = browser_report_passed(json.loads((directory / 'results.json').read_text()), consumer)
+            rows.append(dict(consumer=consumer, passed=bool(passed), exit=result, decoded_tone=decoded_tone))
         else:
             binary = ('/usr/local/bin/limen-browser' if consumer == 'chromium' else
                       str(args.steam / 'steamrtarm64/cefsimple') if consumer == 'steam-cef' else '/usr/lib/firefox-esr/limen-launch')

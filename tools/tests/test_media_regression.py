@@ -16,7 +16,7 @@ from media_regression import AUDIO_CODECS, AUDIO_ONLY, FIXTURES, browser_report_
 
 class MediaRegressionTests(unittest.TestCase):
     def test_browser_cannot_lose_working_formats_or_apis_silently(self):
-        data = dict(rows=[dict(file=f, element='audio' if f in AUDIO_ONLY else 'video', passed=True) for f in FIXTURES],
+        data = dict(userAgent='Linux aarch64; Valve Steam Client', rows=[dict(file=f, element='audio' if f in AUDIO_ONLY else 'video', passed=True) for f in FIXTURES],
                     webaudio=dict(supported=True, passed=True, rows=[dict(file=f, passed=True) for f in FIXTURES]),
                     audio_webcodecs=dict(supported=True, passed=True,
                         decode_cases=[dict(family=f, passed=True, samplesMatch=True) for f in AUDIO_CODECS], roundtrip=dict(passed=True)),
@@ -25,9 +25,9 @@ class MediaRegressionTests(unittest.TestCase):
                                     remote=dict(changed=True, nonzero=True)) for f in ('video/VP8', 'video/VP9', 'video/AV1', 'video/H264')]),
                     mse=dict(supported=True, rows=[dict(file=f, supported=True, passed=True) for f in
                         ('h264-mse.mp4', 'vp8-v-mse.webm', 'vp9-v-mse.webm', 'av1-v-mse.webm')]),
-                    webcodecs=dict(supported=True, passed=True, decode_cases=[dict(family=f, passed=True)
-                        for f in ('h264', 'vp8', 'vp9', 'av1')]))
-        for browser in ('chromium', 'firefox', 'steam-cef'):
+                    webcodecs=dict(supported=True, passed=True, decoded=5, changed=True, errors=[],
+                        decode_cases=[dict(family=f, passed=True, supported=True) for f in ('h264', 'hevc', 'vp8', 'vp9', 'av1')]))
+        for browser in ('chromium', 'firefox', 'steam-cef', 'steam-client'):
             self.assertTrue(browser_report_passed(data, browser))
             self.assertFalse(browser_report_passed(dict(data, webrtc=dict(supported=False)), browser))
             self.assertFalse(browser_report_passed(dict(data, webrtc=dict(data['webrtc'],
@@ -37,6 +37,10 @@ class MediaRegressionTests(unittest.TestCase):
             wrong_codec = dict(data['webrtc'], cases=[dict(r, actualVideoCodec='video/VP8') for r in data['webrtc']['cases']])
             self.assertFalse(browser_report_passed(dict(data, webrtc=wrong_codec), browser))
             self.assertFalse(browser_report_passed(dict(data, webcodecs=dict(supported=False)), browser))
+            self.assertFalse(browser_report_passed(dict(data, webcodecs=dict(data['webcodecs'],
+                decode_cases=data['webcodecs']['decode_cases'][:-1])), browser))
+            self.assertFalse(browser_report_passed(dict(data, webcodecs=dict(data['webcodecs'], decoded=0)), browser))
+            self.assertFalse(browser_report_passed(dict(data, mse=dict(data['mse'], rows=data['mse']['rows'][1:])), browser))
             self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=dict(supported=False)), browser))
             lost = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=f!='aac') for f in AUDIO_CODECS])
             self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=lost), browser))
@@ -51,6 +55,16 @@ class MediaRegressionTests(unittest.TestCase):
         self.assertTrue(browser_report_passed(cef_h264_missing, 'steam-cef'))
         self.assertFalse(browser_report_passed(cef_h264_missing, 'firefox'))
         self.assertFalse(browser_report_passed(cef_h264_missing, 'chromium'))
+        self.assertFalse(browser_report_passed(cef_h264_missing, 'steam-client'))
+        self.assertFalse(browser_report_passed(dict(data, userAgent='ordinary Chromium'), 'steam-client'))
+        hevc_failed = dict(data, webcodecs=dict(data['webcodecs'], decode_cases=[
+            dict(r, passed=r['family'] != 'hevc') for r in data['webcodecs']['decode_cases']]))
+        self.assertTrue(browser_report_passed(hevc_failed, 'steam-client'))
+        self.assertFalse(browser_report_passed(hevc_failed, 'firefox'))
+        h264_failed = dict(hevc_failed, webcodecs=dict(hevc_failed['webcodecs'], decode_cases=[
+            dict(r, passed=r['family'] not in ('hevc', 'h264')) for r in data['webcodecs']['decode_cases']]))
+        self.assertFalse(browser_report_passed(h264_failed, 'steam-client'))
+        self.assertTrue(browser_report_passed(h264_failed, 'steam-cef'))
         false_pcm = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=f!='pcm-s16') for f in AUDIO_CODECS])
         self.assertFalse(browser_report_passed(dict(data, audio_webcodecs=false_pcm), 'firefox'))
         bad_samples = dict(data['audio_webcodecs'], decode_cases=[dict(family=f, passed=True,
