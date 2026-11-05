@@ -97,8 +97,13 @@ def loader_proof(steam, proc=Path('/proc')):
     expected_cef = (steam / 'steamrtarm64/libcef.so').resolve()
     if expected_cef not in {path.resolve() for path in loaded}:
         raise RuntimeError('the real client has no loader initialization for its CEF library')
-    return [dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                 bytes=path.stat().st_size, proof='LD_DEBUG calling init') for path in sorted(loaded)]
+    proof = []
+    for path in sorted(loaded):
+        with path.open('rb') as library:
+            digest = hashlib.file_digest(library, 'sha256').hexdigest()
+        proof.append(dict(path=str(path), sha256=digest, bytes=path.stat().st_size,
+                          proof='LD_DEBUG calling init'))
+    return proof
 
 
 def main():

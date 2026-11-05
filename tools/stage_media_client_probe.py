@@ -15,6 +15,8 @@ def stage(archive, output, lock):
     if hashlib.sha256(archive).hexdigest() != lock['archive_sha256']:
         raise ValueError('CDP qualification source archive changed')
     output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise ValueError('CDP source output must be empty')
     files = {}
     with tarfile.open(fileobj=io.BytesIO(archive)) as source:
         for member in source:
@@ -23,6 +25,10 @@ def stage(archive, output, lock):
                 continue
             if name.is_absolute() or '..' in name.parts or not (member.isfile() or member.isdir()):
                 raise ValueError('unsafe CDP source member')
+            # Ship the importable package, not upstream's network test tools
+            # or their synthetic authentication/cookie fixtures.
+            if len(name.parts) > 2 or (len(name.parts) == 2 and name.parts[1] in ('tests', '_wsdump.py')):
+                continue
             if member.isdir():
                 continue
             target = output / ('websocket-client.LICENSE' if member.name == 'LICENSE' else str(name))
