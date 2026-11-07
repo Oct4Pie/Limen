@@ -668,7 +668,11 @@ GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/opt/limen/proton" apply \
     "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch"
 GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/opt/limen/proton" apply \
     "$project_dir/patches/proton/0018-refresh-media-registration.patch"
+# The prefix refresh reruns whenever the media payload or the refresh itself
+# changes; a refresh fix must reach prefixes already marked by an older one.
 cat "$media_runtime/artifacts.sha256" "$media_plugins/artifacts.sha256" "$media_wine/artifacts.sha256" \
+    "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch" \
+    "$project_dir/patches/proton/0018-refresh-media-registration.patch" \
     | shasum -a 256 | awk '{print $1}' > "$stage/opt/limen/proton/limen-media.version"
 grep -Fq 'prepend_to_env_str(g_session.env, ld_path_var, g_proton.path("files/lib/limen-media"), ":")' \
     "$stage/opt/limen/proton/proton"
