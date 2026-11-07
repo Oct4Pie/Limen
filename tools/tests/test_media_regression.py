@@ -189,6 +189,11 @@ class PrefixMediaMigrationTests(unittest.TestCase):
             (runtime / 'limen-media.version').write_text(version + '\n')
             marker = prefix / 'limen-media.version'
             marker.write_text('b' * 64 + '\n')
+            # A registry written before this media build hides its decoders.
+            registry = prefix / 'gstreamer-1.0'
+            registry.mkdir()
+            (registry / 'registry.aarch64.bin').write_bytes(b'avdec_valve_h264')
+            (registry / 'unrelated.txt').write_text('kept')
             # Registration, server wait, registration, then a reset client.
             invoke = Mock(side_effect=[None, None, subprocess.CalledProcessError(1, ['unstarted-test'])])
             logged = []
@@ -207,6 +212,8 @@ class PrefixMediaMigrationTests(unittest.TestCase):
             with patch.object(subprocess, 'run', invoke):
                 refresh(session)
             self.assertEqual(marker.read_text().strip(), version)
+            self.assertFalse((registry / 'registry.aarch64.bin').exists())
+            self.assertEqual((registry / 'unrelated.txt').read_text(), 'kept')
             self.assertEqual(invoke.call_count, 8)
             commands = [call.args[0] for call in invoke.call_args_list]
             # Every helper is followed by waiting for wineserver to exit.

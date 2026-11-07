@@ -8,6 +8,11 @@ that connects while the server is exiting is reset. A failed refresh is
 logged and retried on the next launch; it never stops the game. Prefix locks
 serialize refresh with normal Proton updates; no prefix reset is performed.
 
+The prefix's GStreamer registry is cleared in the same refresh. GStreamer
+rescans a plugin only when the plugin file itself changes, so a registry
+written while Steam's restricted FFmpeg 58 was first on the library path
+kept advertising only its 12 decoders after the update.
+
 
 diff --git a/proton b/proton
 index 0f14fe0..e8c36cf 100755
@@ -26,7 +31,7 @@ index 0f14fe0..e8c36cf 100755
  
          if "nod3d11" in self.compat_config:
              self.dlloverrides["d3d11"] = ""
-@@ -2048,6 +2052,39 @@ class Session:
+@@ -2048,6 +2052,47 @@ class Session:
  
              self.env["FEX_APP_CONFIG_LOCATION"] = os.path.join(g_proton.dist_dir, "share/fex-emu/")
  
@@ -42,6 +47,14 @@ index 0f14fe0..e8c36cf 100755
 +                    if source.read().strip() == version:
 +                        return
 +            try:
++                # GStreamer keeps a plugin's cached features while the plugin
++                # file is unchanged, even when its FFmpeg dependency changed.
++                # Drop the prefix registry so the next scan sees this build.
++                registry = g_compatdata.path("gstreamer-1.0")
++                if os.path.isdir(registry):
++                    for name in os.listdir(registry):
++                        if name.startswith("registry.") and name.endswith(".bin"):
++                            os.remove(os.path.join(registry, name))
 +                for directory in ("system32", "syswow64"):
 +                    for dll in ("wmvdecod.dll", "msauddecmft.dll"):
 +                        subprocess.run([g_proton.wine_bin,
