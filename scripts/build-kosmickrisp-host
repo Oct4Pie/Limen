@@ -158,8 +158,8 @@ codegen_patch="$project_dir/patches/kosmickrisp/0168-declared-codegen-identity.p
 # codegen-class: patches/kosmickrisp/0169-portable-air-cache-identity.patch codegen
 portable_air_patch="$project_dir/patches/kosmickrisp/0169-portable-air-cache-identity.patch"
 # Runtime selection of an emulation mask that is already part of every key.
-# codegen-class: patches/kosmickrisp/0170-msc-remember-observed-emulation.patch diagnostic
-observed_memory_patch="$project_dir/patches/kosmickrisp/0170-msc-remember-observed-emulation.patch"
+# codegen-class: patches/kosmickrisp/0171-msc-remember-observed-emulation.patch diagnostic
+observed_memory_patch="$project_dir/patches/kosmickrisp/0171-msc-remember-observed-emulation.patch"
 msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
 msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
 msc_patch_sha256=c7994264fff9f1d3439c5be511b51267ad0c578aa8c69e3282f4cb33a048c3f5
