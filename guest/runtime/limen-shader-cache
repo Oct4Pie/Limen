@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -1707,6 +1708,11 @@ def precompile_leased(appid, env):
     # A caller's inherited profile cannot silently govern a generic Steam set.
     child_env.pop('LIMEN_FOSSILIZE_DEVICE_PROFILE', None)
     clear_device_capture(child_env)
+    # A launch barrier, not a compile queue: replays of a played title should
+    # mostly hit the cache. If one keeps compiling, stop it at the budget and
+    # start the game; finished pipelines stay cached.
+    budget = replay_budget(env)
+    deadline = time.monotonic() + budget
     for index, job in enumerate(jobs, 1):
         run_env = dict(child_env)
         selected = replayer
@@ -1720,11 +1726,49 @@ def precompile_leased(appid, env):
         print(f'LIMEN_SHADER_PRECOMPILE:replay-set={index}/{len(jobs)}:databases={len(job["databases"])}:'
               f'association={job["association"]}:exact-profile-requested={int(job["profile"] is not None)}',
               file=sys.stderr, flush=True)
-        subprocess.run([sys.executable, '-I', str(policy), 'replay', appid,
-                        str(selected), *map(str, job['databases'])], env=run_env, check=True)
+        command = [sys.executable, '-I', str(policy), 'replay', appid,
+                   str(selected), *map(str, job['databases'])]
+        if not run_within(command, run_env, deadline):
+            print(f'LIMEN_SHADER_PRECOMPILE:budget-reached:seconds={budget}:'
+                  f'replay-set={index}/{len(jobs)}:launching-with-partial-cache',
+                  file=sys.stderr, flush=True)
+            return
     print('LIMEN_SHADER_PRECOMPILE:replay-returned-success:coverage=available-only:'
           'feature-profile-equivalence=unverified:metal-pso-coverage=unverified',
           file=sys.stderr, flush=True)
+
+
+def replay_budget(env):
+    value = env.get('LIMEN_SHADER_PRECOMPILE_BUDGET_SECONDS', '60')
+    if not re.fullmatch(r'[1-9][0-9]{0,3}', value):
+        raise ValueError('LIMEN_SHADER_PRECOMPILE_BUDGET_SECONDS must be 1-9999')
+    return int(value)
+
+
+def run_within(command, env, deadline):
+    """Run one replay set; False when the launch budget ran out first.
+
+    A replay failure still stops the launch. At the budget the replay's whole
+    process group is stopped (TERM, then KILL) and the launch continues.
+    """
+    child = subprocess.Popen(command, env=env, start_new_session=True)
+    try:
+        code = child.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+            try:
+                os.killpg(child.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                child.wait(timeout=grace)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        return False
+    if code:
+        raise subprocess.CalledProcessError(code, command)
+    return True
 
 
 if __name__ == '__main__':

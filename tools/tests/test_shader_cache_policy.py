@@ -22,12 +22,18 @@ import subprocess
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / 'guest/runtime/limen-shader-cache'
 CACHE = runpy.run_path(str(HELPER))
+
+
+def finished_replay(*_args, **_kwargs):
+    """A replay process that has already exited successfully."""
+    return mock.Mock(pid=0, wait=mock.Mock(return_value=0))
 
 
 class ShaderCacheTests(unittest.TestCase):
@@ -539,7 +545,8 @@ class ShaderCacheTests(unittest.TestCase):
                 return copy(*args, **kwargs)
             with mock.patch.object(shutil, 'copyfileobj', side_effect=copied):
                 CACHE['import_recording']('42', 'kosmickrisp', source, env)
-            with mock.patch.object(subprocess, 'run', side_effect=lambda *a, **k: verify_lease()):
+            with mock.patch.object(subprocess, 'Popen',
+                                   side_effect=lambda *a, **k: finished_replay(verify_lease())):
                 CACHE['precompile']('42', env)
             self.assertEqual(len(checked), 2)
             with (directory / '.lease').open('a') as lease:
@@ -589,7 +596,8 @@ class ShaderCacheTests(unittest.TestCase):
                 source = Path(home) / f'capture-{index}'
                 self.recording(source)
                 destinations.append(CACHE['import_recording']('42', 'kosmickrisp', source, env))
-            with mock.patch.object(subprocess, 'run') as replay:
+            with mock.patch.object(subprocess, 'run'), \
+                    mock.patch.object(subprocess, 'Popen', side_effect=finished_replay) as replay:
                 CACHE['precompile']('42', env)
             self.assertEqual(replay.call_count, 2)
             self.assertEqual({tuple(call.args[0][5:]) for call in replay.call_args_list},
@@ -649,6 +657,43 @@ class ShaderCacheTests(unittest.TestCase):
                 result.unlink()
                 CACHE['precompile']('42', env)
                 self.assertFalse(result.exists())
+
+    def test_precompile_stops_a_slow_replay_at_the_budget_and_launches(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            client = root / 'Steam'
+            replayer = client / 'steamrtarm64/fossilize_replay'
+            replayer.parent.mkdir(parents=True)
+            replayer.write_text('#!/bin/sh\nexit 0\n'); replayer.chmod(0o755)
+            install = root / 'external/steamapps/common/Game'
+            install.mkdir(parents=True)
+            cache = install.parent.parent / 'shadercache/42/fozpipelinesv6'
+            cache.mkdir(parents=True)
+            (cache / 'steamapprun_test.foz').write_bytes(b'x' * 72)
+            tool = root / 'tool'; tool.mkdir()
+            started = root / 'started'
+            # The replay forks a worker that would outlive a plain kill.
+            (tool / 'limen-steam-policy').write_text(
+                'import os,time\nfrom pathlib import Path\n'
+                'Path(os.environ["STARTED"]).write_text(str(os.getpid()))\n'
+                'os.fork()\ntime.sleep(60)\n')
+            env = self.env(home) | dict(
+                STEAM_COMPAT_CLIENT_INSTALL_PATH=str(client),
+                STEAM_COMPAT_INSTALL_PATH=str(install), LIMEN_STEAM_TOOL_ROOT=str(tool),
+                LIMEN_SHADER_PRECOMPILE='recorded', STARTED=str(started),
+                LIMEN_SHADER_PRECOMPILE_BUDGET_SECONDS='1')
+            stderr = io.StringIO()
+            began = time.monotonic()
+            with contextlib.redirect_stderr(stderr):
+                self.assertIsNone(CACHE['precompile']('42', env))
+            self.assertLess(time.monotonic() - began, 15)
+            self.assertIn('budget-reached:seconds=1', stderr.getvalue())
+            pid = int(started.read_text())
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(pid, 0)
+            env['LIMEN_SHADER_PRECOMPILE_BUDGET_SECONDS'] = '0'
+            with self.assertRaises(ValueError):
+                CACHE['precompile']('42', env)
 
     def test_precompile_reports_missing_downloads_without_claiming_coverage(self):
         with tempfile.TemporaryDirectory() as home:
