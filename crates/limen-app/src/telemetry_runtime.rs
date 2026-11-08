@@ -1129,6 +1129,15 @@ impl SessionTelemetry {
         }
     }
 
+    /// Local only: lets an old route failure retire after a runtime update.
+    /// The upload summary carries approved fields, never this key.
+    pub fn set_runtime_build(&mut self, build: &str) {
+        self.versions.insert(
+            crate::game_settings::RUNTIME_BUILD_KEY.into(),
+            build.chars().take(16).collect(),
+        );
+    }
+
     pub fn mark_host_stopping(&mut self) {
         self.host_stopping = true;
     }

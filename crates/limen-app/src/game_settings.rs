@@ -174,7 +174,15 @@ pub fn conflicting_shared_stack(
         })
 }
 
+/// Session version key holding the runtime build a session ran on.
+pub const RUNTIME_BUILD_KEY: &str = "runtime-build";
+
 /// A failed route is a reason to ask, never evidence that another route works.
+///
+/// Only the newest finished session on the route counts, and only when it ran
+/// on the runtime build of the newest recorded session: a later clean exit or
+/// a runtime update retires an old failure (a 24 Oct RE4 timeout kept asking
+/// on 7 Nov although later builds had changed the D3D12 path).
 #[must_use]
 pub fn failed_on_route(
     sessions: &[crate::telemetry::SessionRecord],
@@ -182,6 +190,10 @@ pub fn failed_on_route(
     stack: &str,
     api: limen_core::GraphicsApiFamily,
 ) -> bool {
+    use crate::telemetry::Outcome;
+    fn build(s: &crate::telemetry::SessionRecord) -> Option<&String> {
+        s.versions.get(RUNTIME_BUILD_KEY)
+    }
     let appid = crate::vm_service::steam_app_id(title).ok();
     let family = if stack.starts_with("dxvk") || stack.starts_with("vkd3d-proton") {
         "dxvk"
@@ -202,6 +214,24 @@ pub fn failed_on_route(
     } else {
         ""
     };
+    let current_build = sessions
+        .iter()
+        .max_by_key(|s| s.started_unix_seconds)
+        .and_then(build);
+    let failed = |s: &crate::telemetry::SessionRecord| {
+        s.outcomes.iter().any(|e| {
+            matches!(
+                e.class,
+                Outcome::LaunchFailure
+                    | Outcome::GameCrash
+                    | Outcome::Hang
+                    | Outcome::RendererFailure
+            )
+        })
+    };
+    let decisive = |s: &crate::telemetry::SessionRecord| {
+        failed(s) || s.outcomes.iter().any(|e| e.class == Outcome::CleanExit)
+    };
     sessions
         .iter()
         .filter(|s| {
@@ -211,7 +241,7 @@ pub fn failed_on_route(
                     .get("title_id")
                     .is_some_and(|id| id == title)
         })
-        .find(|s| {
+        .filter(|s| {
             s.route
                 .actual
                 .get("stack")
@@ -233,18 +263,43 @@ pub fn failed_on_route(
                     }
                 })
         })
-        .is_some_and(|s| {
-            s.finalized
-                && s.outcomes.iter().any(|e| {
-                    matches!(
-                        e.class,
-                        crate::telemetry::Outcome::LaunchFailure
-                            | crate::telemetry::Outcome::GameCrash
-                            | crate::telemetry::Outcome::Hang
-                            | crate::telemetry::Outcome::RendererFailure
-                    )
-                })
-        })
+        .filter(|s| s.finalized && decisive(s))
+        .max_by_key(|s| s.started_unix_seconds)
+        .is_some_and(|s| failed(s) && build(s) == current_build)
+}
+
+/// A replacement for a failed route that keeps every shared D3D10/11 DLL
+/// family coherent with the title's other routes. A D3D12 game's secondary
+/// D3D11 device must stay on the D3D12 lane, so no D3D11-only switch is offered.
+#[must_use]
+pub fn coherent_alternative<'a>(
+    choices: &'a [(String, String)],
+    requested: &str,
+    api: limen_core::GraphicsApiFamily,
+    process_apis: &[Vec<String>],
+    current: [&str; 3],
+) -> Option<&'a str> {
+    use limen_core::GraphicsApiFamily as Api;
+    let fits = |id: &str| {
+        let [mut p10, mut p11, mut p12] = current;
+        match api {
+            Api::D3d10 => p10 = id,
+            Api::D3d11 => p11 = id,
+            Api::D3d12 => p12 = id,
+            _ => {}
+        }
+        conflicting_shared_stack(process_apis, Api::D3d10, p10, p10, p11, p12).is_none()
+            && conflicting_shared_stack(process_apis, Api::D3d11, p11, p10, p11, p12).is_none()
+    };
+    let usable = |(id, label): &&(String, String)| {
+        !id.is_empty() && id != requested && label != "Saved Choice Unavailable" && fits(id)
+    };
+    choices
+        .iter()
+        .filter(usable)
+        .find(|(id, _)| id.starts_with("dxvk"))
+        .or_else(|| choices.iter().find(usable))
+        .map(|(id, _)| id.as_str())
 }
 
 /// # Errors
@@ -558,6 +613,115 @@ mod tests {
             GraphicsApiFamily::D3d12
         ));
     }
+    #[test]
+    fn an_old_route_failure_retires_after_a_runtime_update_or_clean_run() {
+        use crate::telemetry::{
+            Outcome, OutcomeEvent, Performance, RouteSummary, SessionIdentity, SessionRecord,
+        };
+        use limen_core::GraphicsApiFamily;
+        use std::collections::BTreeMap;
+        let session = |appid, start, build: &str, class| SessionRecord {
+            schema_version: 1,
+            finalized: true,
+            session_id: format!("{start:032}"),
+            started_unix_seconds: start,
+            duration_ms: 1,
+            identity: SessionIdentity {
+                steam_app_id: Some(appid),
+                executable_name: Some("game.exe".into()),
+                executable_sha256: None,
+                process_role: "game".into(),
+            },
+            route: RouteSummary {
+                actual: BTreeMap::from([(
+                    "process:game.exe".into(),
+                    "dxvk|kosmickrisp|d3d11-selection".into(),
+                )]),
+                ..Default::default()
+            },
+            versions: BTreeMap::from([(RUNTIME_BUILD_KEY.into(), build.into())]),
+            outcomes: vec![OutcomeEvent {
+                class,
+                elapsed_ms: 1,
+                evidence: String::new(),
+            }],
+            windows_exception: None,
+            performance: Performance::default(),
+            wsi: None,
+            unavailable: Vec::new(),
+        };
+        let failed = |sessions: &[SessionRecord]| {
+            failed_on_route(
+                sessions,
+                "steam-480",
+                "dxvk-kosmickrisp",
+                GraphicsApiFamily::D3d11,
+            )
+        };
+        let failure = session(480, 1, "old", Outcome::RendererFailure);
+        assert!(failed(std::slice::from_ref(&failure)));
+        // Another game ran on a newer runtime: the old failure no longer asks.
+        assert!(!failed(&[
+            failure.clone(),
+            session(10, 2, "new", Outcome::CleanExit)
+        ]));
+        // A failure on the current runtime still asks.
+        let current = session(480, 3, "new", Outcome::RendererFailure);
+        assert!(failed(&[failure.clone(), current.clone()]));
+        // A later clean exit on the same route retires it; an interrupted
+        // session is not evidence either way.
+        assert!(!failed(&[
+            current.clone(),
+            session(480, 4, "new", Outcome::CleanExit)
+        ]));
+        assert!(failed(&[
+            current,
+            session(480, 4, "new", Outcome::Interrupted)
+        ]));
+    }
+
+    #[test]
+    fn a_failed_route_is_replaced_only_within_the_shared_dll_family() {
+        use limen_core::GraphicsApiFamily;
+        let choices: Vec<(String, String)> = [
+            "dxvk-kosmickrisp",
+            "dxvk-moltenvk",
+            "dxmt",
+            "wined3d-zink-kosmickrisp",
+        ]
+        .map(|id| (id.to_string(), id.to_string()))
+        .into();
+        let current = [
+            "dxvk-kosmickrisp",
+            "dxvk-kosmickrisp",
+            "vkd3d-proton-kosmickrisp",
+        ];
+        // RE4's D3D12 process also opens D3D11: no D3D11-only switch exists.
+        let mixed = vec![vec!["d3d11".to_string(), "d3d12".to_string()]];
+        assert_eq!(
+            coherent_alternative(
+                &choices,
+                "dxvk-kosmickrisp",
+                GraphicsApiFamily::D3d11,
+                &mixed,
+                current
+            ),
+            None
+        );
+        // A D3D11-only process may move to the other lane.
+        let alone = vec![vec!["d3d11".to_string()]];
+        assert_eq!(
+            coherent_alternative(
+                &choices,
+                "dxvk-kosmickrisp",
+                GraphicsApiFamily::D3d11,
+                &alone,
+                current
+            ),
+            Some("dxvk-moltenvk")
+        );
+    }
+
     #[test]
     fn guest_records_are_bounded_regular_files_reached_without_links() {
         let root = tempfile::tempdir().unwrap();

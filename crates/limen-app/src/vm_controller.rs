@@ -930,6 +930,9 @@ impl VmController {
             route,
         ) {
             Ok(mut telemetry) => {
+                if let Ok(build) = runtime.guest_seed_sha256() {
+                    telemetry.set_runtime_build(&build);
+                }
                 telemetry.set_upload_wakeup(
                     self.telemetry_upload
                         .as_ref()

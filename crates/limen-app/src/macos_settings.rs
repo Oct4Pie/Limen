@@ -5106,33 +5106,68 @@ impl AppDelegate {
                 &prompt.request.title_id,
                 self.ivars().controller.borrow().capabilities(),
             )?;
-            let alternative =
-                rows.iter()
-                    .find(|(key, _, _)| *key == api)
-                    .and_then(|(_, choices, _)| {
-                        choices.iter().find(|(id, label)| {
-                            !id.is_empty()
-                                && label != "Saved Choice Unavailable"
-                                && if prompt.request.alternative.is_empty() {
-                                    id != &requested
-                                } else {
-                                    Some(id) == proposed.as_ref()
-                                }
-                        })
-                    });
-            let Some((alternative, _)) = alternative else {
-                self.ivars().route_prompt_open.set(true);
-                return self.handle_unavailable_route(&prompt);
-            };
-            let name = match self.library_snapshot()? {
+            let library = match self.library_snapshot()? {
                 LibrarySnapshot::Reported(report) => report
                     .titles
                     .into_iter()
-                    .find(|t| t.title_id == prompt.request.title_id)
-                    .map(|t| t.display_name),
+                    .find(|t| t.title_id == prompt.request.title_id),
                 LibrarySnapshot::NotReported => None,
-            }
-            .unwrap_or_else(|| "This app".into());
+            };
+            let choices = rows
+                .iter()
+                .find(|(key, _, _)| *key == api)
+                .map_or(&[][..], |(_, choices, _)| choices.as_slice());
+            let alternative = if prompt.request.alternative.is_empty() {
+                // A failed-route question: offer only a choice that keeps the
+                // title's shared D3D DLL family on one lane.
+                let observations = limen_app::game_settings::observations(&disk)?;
+                let observed = observations
+                    .iter()
+                    .find(|t| t.title_id == prompt.request.title_id);
+                let stack = |name: &str| {
+                    library
+                        .as_ref()
+                        .and_then(|t| {
+                            t.api_routes
+                                .iter()
+                                .find(|r| r.api.eq_ignore_ascii_case(name))
+                        })
+                        .and_then(|r| r.stack.as_deref())
+                        .unwrap_or_default()
+                };
+                let current = [stack("d3d10"), stack("d3d11"), stack("d3d12")];
+                let alternative = limen_app::game_settings::coherent_alternative(
+                    choices,
+                    &requested,
+                    api,
+                    observed.map_or(&[][..], |t| &t.process_apis),
+                    current,
+                );
+                if alternative.is_none()
+                    && choices
+                        .iter()
+                        .any(|(id, label)| id == &requested && label != "Saved Choice Unavailable")
+                {
+                    // Nothing coherent to switch to: keep the route, unasked.
+                    prompt.answer(false)?;
+                    return Ok(());
+                }
+                alternative
+            } else {
+                choices
+                    .iter()
+                    .find(|(id, label)| {
+                        !id.is_empty()
+                            && label != "Saved Choice Unavailable"
+                            && Some(id) == proposed.as_ref()
+                    })
+                    .map(|(id, _)| id.as_str())
+            };
+            let Some(alternative) = alternative else {
+                self.ivars().route_prompt_open.set(true);
+                return self.handle_unavailable_route(&prompt);
+            };
+            let name = library.map_or_else(|| "This app".into(), |t| t.display_name);
             self.ivars().route_prompt_open.set(true);
             let (switch, remember) = self.ask_route_change(&name, &requested, alternative, api);
             let saved = if remember && !switch {
@@ -5158,7 +5193,7 @@ impl AppDelegate {
                 .catalogue()
                 .stacks
                 .iter()
-                .find(|s| &s.id == alternative)
+                .find(|s| s.id == alternative)
                 .map(|s| s.graphics_profile.clone())
                 .context("Graphics choice unavailable")?;
             prompt.answer_profile(switch, &profile)?;
@@ -6236,17 +6271,21 @@ impl AppDelegate {
                 choices
                     .iter()
                     .find(|(id, label)| id == required && label != "Saved Choice Unavailable")
+                    .map(|(id, _)| id.as_str())
             } else {
-                choices
-                    .iter()
-                    .find(|(id, _)| id.starts_with("dxvk") && id != current)
-                    .or_else(|| {
-                        choices.iter().find(|(id, label)| {
-                            !id.is_empty() && id != current && label != "Saved Choice Unavailable"
-                        })
-                    })
+                limen_app::game_settings::coherent_alternative(
+                    &choices,
+                    current,
+                    api,
+                    observed.map_or(&[][..], |t| &t.process_apis),
+                    [stack("d3d10"), stack("d3d11"), stack("d3d12")],
+                )
             };
-            let Some((alternative, _)) = alternative else {
+            // A failure with no coherent replacement is not worth a question.
+            if alternative.is_none() && coherent.is_none() && !unavailable {
+                continue;
+            }
+            let Some(alternative) = alternative else {
                 if self.unavailable_route_alert(&title.display_name).runModal() == 1000 {
                     self.open_title_settings_from_history(&title.title_id);
                 }
@@ -6277,7 +6316,13 @@ impl AppDelegate {
                     .catalogue()
                     .stacks
                     .iter()
-                    .find(|s| &s.id == if switch { alternative } else { current })
+                    .find(|s| {
+                        s.id == if switch {
+                            alternative
+                        } else {
+                            current.as_str()
+                        }
+                    })
                     .map(|s| s.graphics_profile.clone())
                     .context("Graphics setting unavailable")?;
                 limen_app::game_settings::queue_once(
