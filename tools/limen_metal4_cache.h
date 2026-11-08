@@ -108,6 +108,17 @@ static inline LimenMetal4Tasks *limen_metal4_tasks(id<MTL4Compiler> compiler)
          tasks = [[LimenMetal4Tasks new] autorelease];
          const char *mode = getenv("LIMEN_KK_METAL_ASYNC");
          tasks->asynchronous = mode && !strcmp(mode, "1");
+         /* macOS 27.0.1: an async task on a compiler with a pipeline data set
+          * serializer crashes Metal's request encoder (MTLHashKey::getHashTools
+          * in MTLCompilerFunctionRequest::serializedRequest). The synchronous
+          * calls are unaffected. This wrapper waits for every task, so the
+          * synchronous call loses no concurrency. */
+         BOOL serialized = [(id)compiler respondsToSelector:@selector(pipelineDataSetSerializer)] &&
+            compiler.pipelineDataSetSerializer != nil;
+         if (tasks->asynchronous && serialized) {
+            tasks->asynchronous = NO;
+            fprintf(stderr, "LIMEN_METAL_TASKS:async-refused=1 reason=pipeline-data-set-serializer\n");
+         }
          const char *value = getenv("LIMEN_KK_METAL_INFLIGHT");
          char *end = NULL;
          unsigned long requested = value ? strtoul(value, &end, 10) : 0;

@@ -20,7 +20,24 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# Only this exact block is removed; any edit to it changes the identity.
+METAL_ASYNC_SERIALIZER_GUARD = b'''         /* macOS 27.0.1: an async task on a compiler with a pipeline data set
+          * serializer crashes Metal's request encoder (MTLHashKey::getHashTools
+          * in MTLCompilerFunctionRequest::serializedRequest). The synchronous
+          * calls are unaffected. This wrapper waits for every task, so the
+          * synchronous call loses no concurrency. */
+         BOOL serialized = [(id)compiler respondsToSelector:@selector(pipelineDataSetSerializer)] &&
+            compiler.pipelineDataSetSerializer != nil;
+         if (tasks->asynchronous && serialized) {
+            tasks->asynchronous = NO;
+            fprintf(stderr, "LIMEN_METAL_TASKS:async-refused=1 reason=pipeline-data-set-serializer\\n");
+         }
+'''
+
+
 def codegen_bytes(name, data):
+    if name == 'tools/limen_metal4_cache.h' and data.count(METAL_ASYNC_SERIALIZER_GUARD) == 1:
+        data = data.replace(METAL_ASYNC_SERIALIZER_GUARD, b'')
     if name == 'patches/kosmickrisp/0149-msc-pipeline-futures.patch':
         # These are CONTEXT in kk_shader_compile_event(), not added/deleted
         # pipeline code. No general context, metadata or hunk-number waiver.

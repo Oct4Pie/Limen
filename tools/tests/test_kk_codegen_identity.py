@@ -39,6 +39,20 @@ class CodegenIdentity(unittest.TestCase):
         self.assertEqual(codegen_bytes(name,now),codegen_bytes(name,now.replace(b'char line[320]',b'char line[321]')))
         self.assertNotEqual(codegen_bytes(name,now),codegen_bytes(name,now.replace(b'vk_graphics_state.h',b'other_state.h')))
 
+    def test_metal_async_serializer_guard_keeps_cache_identity(self):
+        import subprocess
+        from pathlib import Path
+        from kk_codegen_identity import codegen_bytes, METAL_ASYNC_SERIALIZER_GUARD
+        root = Path(__file__).resolve().parents[2]
+        name = 'tools/limen_metal4_cache.h'
+        before = subprocess.check_output(["git", "show", "cf2b6783457:" + name], cwd=root)
+        now = (root / name).read_bytes()
+        self.assertEqual(now.count(METAL_ASYNC_SERIALIZER_GUARD), 1)
+        self.assertEqual(codegen_bytes(name, before), codegen_bytes(name, now))
+        edited = now.replace(b'tasks->asynchronous = NO;', b'tasks->asynchronous = YES;')
+        self.assertNotEqual(codegen_bytes(name, before), codegen_bytes(name, edited))
+        self.assertNotEqual(codegen_bytes(name, before), codegen_bytes(name, now.replace(b'limen_metal4_source_key', b'limen_metal4_other_key')))
+
 
 if __name__ == "__main__":
     unittest.main()

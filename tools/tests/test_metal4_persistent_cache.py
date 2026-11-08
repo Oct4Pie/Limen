@@ -121,6 +121,41 @@ class Metal4CacheTests(unittest.TestCase):
                 if phase=='cold': self.assertIn('LIMEN_METAL_CACHE:store:saved=1',result.stderr)
                 else: self.assertNotIn('pipeline-compile-required=1',result.stderr)
 
+    def test_async_compiles_stay_synchronous_with_an_archive_serializer(self):
+        """macOS 27.0.1 crashes async Metal 4 tasks on a serializing compiler."""
+        with tempfile.TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            binary = temp / 'async-serializer'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
+                            str(ROOT / 'tools/tests/metal4_async_serializer.m'), '-framework',
+                            'Metal', '-framework', 'Foundation', '-o', str(binary)], check=True)
+            for name, cache, expect in (('serialized', str(temp / 'cache'), '0'), ('uncached', '0', '1')):
+                # A never-compiled kernel makes Metal send a real compile request.
+                source = temp / f'{name}.metal'
+                source.write_text('#include <metal_stdlib>\nusing namespace metal;\n'
+                                  'kernel void limen_async_gate(device float *b [[buffer(0)]], uint i [[thread_position_in_grid]])'
+                                  f' {{ b[i] = sin(b[i]) * {int.from_bytes(os.urandom(4), "little")}.0; }}\n')
+                air = temp / f'{name}.air'
+                library = temp / f'{name}.metallib'
+                subprocess.run(['xcrun', 'metal', '-std=metal4.0', '-c', str(source), '-o', str(air)], check=True)
+                subprocess.run(['xcrun', 'metallib', str(air), '-o', str(library)], check=True)
+                result = subprocess.run([str(binary), str(library), cache, expect],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                self.assertIn(f'METAL4_ASYNC_SERIALIZER_PASS:serializer={int(expect == "0")}:async={expect}:pipelines=24',
+                              result.stdout)
+                if expect == '0':
+                    self.assertIn('LIMEN_METAL_TASKS:async-refused=1 reason=pipeline-data-set-serializer', result.stderr)
+
+    def test_compiler_task_admission_and_ownership(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'compiler-tasks'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
+                            str(ROOT / 'tools/tests/metal_compiler_tasks.m'), '-framework',
+                            'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=60)
+            self.assertIn('METAL_TASKS:sync/async success/error, admission, ownership', result.stdout)
+
     def test_fresh_process_reuses_compute_and_render_binaries(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / 'metal-cache'
