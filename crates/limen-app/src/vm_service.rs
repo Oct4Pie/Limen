@@ -419,6 +419,10 @@ pub fn build_bundle_launch_plan(
                 lane.metal_inflight.map(|v| v.to_string()),
             ),
             (
+                "LIMEN_KK_METAL_CAPTURE",
+                lane.metal_capture.map(|v| u8::from(v).to_string()),
+            ),
+            (
                 "LIMEN_KK_FLEXIBLE_PIPELINES",
                 lane.flexible_pipelines.map(|v| u8::from(v).to_string()),
             ),
@@ -2535,6 +2539,7 @@ mod tests {
             ("LIMEN_KK_MSC_OBSERVED", "1"),
             ("LIMEN_KK_METAL_ASYNC", "0"),
             ("LIMEN_KK_METAL_INFLIGHT", "0"),
+            ("LIMEN_KK_METAL_CAPTURE", "1"),
             ("LIMEN_KK_FLEXIBLE_PIPELINES", "0"),
             ("LIMEN_KK_MSC_WARM_WORKERS", "1"),
             ("LIMEN_KK_MSC_PRUNE", "1"),

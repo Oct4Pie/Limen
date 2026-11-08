@@ -152,6 +152,7 @@ mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
 # codegen-class: tools/kk_pipeline_future.h codegen
 # codegen-class: tools/limen_frame_timeline.h diagnostic
 # codegen-class: tools/limen_metal4_cache.h codegen
+# codegen-class: tools/limen_metal4_capture.h diagnostic
 # codegen-class: tools/limen_metal4_flexible.h codegen
 # codegen-class: tools/msc_compile_worker.c codegen
 codegen_patch="$project_dir/patches/kosmickrisp/0168-declared-codegen-identity.patch"
@@ -397,7 +398,9 @@ patch70_sha256=2c711ca58bb0f2d7df33bf5cda7ce6459c0a34a927f66b265fe7967424588ff9
 render_restart_patch="$project_dir/patches/kosmickrisp/0136-defer-render-restart-after-barrier.patch"
 render_restart_patch_sha256=bdb918cb96b1622daa7f2aa0493020ec16e2cef4e5d4eb51c4ed5d6f8a678f89
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
-metal_cache_header_sha256=3f6ec4737193c8f7e612510e1fff3ba3eeda0e65244eaaac91b1ff694497054a
+metal_cache_header_sha256=2789fd01e24d1cc173f361ab312a9133430fd021c66e81edcd017915c93dc535
+metal_capture_header="$project_dir/tools/limen_metal4_capture.h"
+metal_capture_header_sha256=1dd661e0702e48292a766d27f90030157d373035bed833532389f5e8a87b7ea2
 metal_flexible_header="$project_dir/tools/limen_metal4_flexible.h"
 metal_flexible_header_sha256=0ecb7137867bab72bf0311a4552669de6c66560d7e92c553e932c104433b37c6
 patch72="$project_dir/patches/kosmickrisp/0072-opt-in-metal-source-request-logs.patch"
@@ -520,6 +523,7 @@ src/compiler/nir/nir_intrinsics.py
 src/compiler/nir/nir_lower_blend.c
 src/kosmickrisp/bridge/limen_metal4_cache.h
 src/kosmickrisp/bridge/limen_metal4_flexible.h
+src/kosmickrisp/bridge/limen_metal4_capture.h
 src/kosmickrisp/bridge/mtl_command_queue.h
 src/kosmickrisp/bridge/mtl_command_queue.m
 src/kosmickrisp/bridge/mtl_compiler.h
@@ -746,6 +750,8 @@ test "$(shasum -a 256 "$metal_cache_header" | awk '{print $1}')" = "$metal_cache
 git -C "$build_source_dir" apply --check "$patch43"
 git -C "$build_source_dir" apply "$patch43"
 cp "$metal_cache_header" "$build_source_dir/src/kosmickrisp/bridge/limen_metal4_cache.h"
+test "$(shasum -a 256 "$metal_capture_header" | awk '{print $1}')" = "$metal_capture_header_sha256" || exit 1
+cp "$metal_capture_header" "$build_source_dir/src/kosmickrisp/bridge/limen_metal4_capture.h"
 test "$(shasum -a 256 "$metal_flexible_header" | awk '{print $1}')" = "$metal_flexible_header_sha256" || exit 1
 cp "$metal_flexible_header" "$build_source_dir/src/kosmickrisp/bridge/limen_metal4_flexible.h"
 test "$(shasum -a 256 "$patch44" | awk '{print $1}')" = "$patch44_sha256" || exit 1
@@ -1278,6 +1284,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
     printf 'kosmickrisp_gpl_feedback_patch_sha256=%s\n' "$patch42_sha256"
     printf 'kosmickrisp_metal_cache_patch_sha256=%s\n' "$patch43_sha256"
     printf 'kosmickrisp_metal_cache_header_sha256=%s\n' "$metal_cache_header_sha256"
+    printf 'kosmickrisp_metal_capture_header_sha256=%s\n' "$metal_capture_header_sha256"
     printf 'kosmickrisp_metal_flexible_header_sha256=%s\n' "$metal_flexible_header_sha256"
     printf 'kosmickrisp_fragment_helper_varying_patch_sha256=%s\n' "$patch44_sha256"
     printf 'kosmickrisp_gpl_body_abi_patch_sha256=%s\n' "$patch45_sha256"

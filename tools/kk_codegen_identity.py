@@ -35,9 +35,26 @@ METAL_ASYNC_SERIALIZER_GUARD = b'''         /* macOS 27.0.1: an async task on a 
 '''
 
 
+# The hooks write files and swap a source library for the byte-identical library
+# Metal serializes for it; pipelines compile from the same AIR. Each exact hook
+# (with its expected count) is removed only when every hook matches; any other edit
+# to them changes the identity.
+METAL_CAPTURE_HOOKS = (
+    (b'#include "limen_metal4_capture.h"\n\n', 1),
+    (b'   limen_metal4_capture_open(self);\n', 1),
+    (b'      if (serialized && bytes) limen_metal4_capture_script(self);\n', 1),
+    (b'   library = limen_metal4_capture_source(cache, library);\n', 1),
+    (b'   limen_metal4_capture_pipeline(cache, desc);\n', 2),
+    (b'   limen_metal4_capture_binary(cache, desc);\n', 1),
+)
+
+
 def codegen_bytes(name, data):
     if name == 'tools/limen_metal4_cache.h' and data.count(METAL_ASYNC_SERIALIZER_GUARD) == 1:
         data = data.replace(METAL_ASYNC_SERIALIZER_GUARD, b'')
+    if name == 'tools/limen_metal4_cache.h' and all(data.count(h) == n for h, n in METAL_CAPTURE_HOOKS):
+        for hook, _ in METAL_CAPTURE_HOOKS:
+            data = data.replace(hook, b'')
     if name == 'patches/kosmickrisp/0149-msc-pipeline-futures.patch':
         # These are CONTEXT in kk_shader_compile_event(), not added/deleted
         # pipeline code. No general context, metadata or hunk-number waiver.

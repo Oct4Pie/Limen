@@ -326,6 +326,8 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
 - (BOOL)recordUsePath:(NSString *)path date:(NSDate *)date;
 @end
 
+#include "limen_metal4_capture.h"
+
 @implementation LimenMetal4Cache
 - (id)initWithDevice:(id<MTLDevice>)dev descriptor:(MTL4CompilerDescriptor *)desc
 {
@@ -444,6 +446,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    config.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
    serializer = [dev newPipelineDataSetSerializerWithDescriptor:config];
    desc.pipelineDataSetSerializer = serializer;
+   limen_metal4_capture_open(self);
    fprintf(stderr, "LIMEN_METAL_CACHE:loaded=%zu:bytes=%llu:budget=%llu:path=%s\n",
       (size_t)archives.count, (unsigned long long)loadedBytes, (unsigned long long)diskBudget, directory.UTF8String);
    return self;
@@ -680,6 +683,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
       BOOL serialized = indexed && [serializer serializeAsArchiveAndFlushToURL:[NSURL fileURLWithPath:stage] error:&error];
       serializeMilliseconds = (limen_metal4_clock()-serializationStarted)*1000;
       bytes = [[fm attributesOfItemAtPath:stage error:NULL][NSFileSize] unsignedLongLongValue];
+      if (serialized && bytes) limen_metal4_capture_script(self);
       if (serialized && bytes) {
          savedPath = final;
          retryStages = YES;
@@ -906,6 +910,7 @@ limen_metal4_library(id<MTL4Compiler> compiler, NSString *source, MTLLanguageVer
    double metalStarted = limen_metal4_clock();
    limen_metal4_log_qos("source");
    id<MTLLibrary> library = [compiler newLibraryWithDescriptor:desc error:error];
+   library = limen_metal4_capture_source(cache, library);
    if (cache) __atomic_fetch_add(&cache->sourceMetalNs,
       (uint64_t)((limen_metal4_clock()-metalStarted)*1e9), __ATOMIC_RELAXED);
    if (library)
@@ -979,6 +984,7 @@ limen_metal4_compute(id<MTL4Compiler> compiler, MTL4ComputePipelineDescriptor *d
    if (cache && cache->requestLogging)
       fprintf(stderr, "LIMEN_METAL_CACHE:kind=compute:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache->archives.count > 0);
    if (op.start) op.lookup = limen_metal4_clock();
+   limen_metal4_capture_pipeline(cache, desc);
    id<MTLComputePipelineState> pipeline = limen_metal4_compute_task(compiler, desc, error);
    if (pipeline) limen_metal4_record_pipeline(cache, key);
    limen_metal4_end(cache, pipeline != nil, "compute", "miss", op);
@@ -1047,6 +1053,7 @@ limen_metal4_render_linked(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *de
    if (cache && cache->requestLogging)
       fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache->archives.count > 0);
    if (op.start) op.lookup = limen_metal4_clock();
+   limen_metal4_capture_pipeline(cache, desc);
    BOOL flexible = NO;
    id<MTLRenderPipelineState> pipeline = limen_flexible_render(compiler, desc, link, key, error, &flexible);
    if (!flexible) pipeline = limen_metal4_render_task(compiler, desc, link, error);
@@ -1125,6 +1132,7 @@ limen_metal4_binary_keyed(id<MTL4Compiler> compiler, MTL4BinaryFunctionDescripto
       fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:archive-hit=0:binary-compile-required=1:previously-seen=%d\n",
               cache->archives.count > 0);
    if (op.start) op.lookup = limen_metal4_clock();
+   limen_metal4_capture_binary(cache, desc);
    id<MTL4BinaryFunction> function = [compiler newBinaryFunctionWithDescriptor:desc compilerTaskOptions:nil error:error];
    if (cache && key) {
       [cache->gate lock];

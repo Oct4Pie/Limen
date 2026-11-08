@@ -54,5 +54,29 @@ class CodegenIdentity(unittest.TestCase):
         self.assertNotEqual(codegen_bytes(name, before), codegen_bytes(name, now.replace(b'limen_metal4_source_key', b'limen_metal4_other_key')))
 
 
+    def test_metal_capture_hooks_keep_cache_identity(self):
+        import re
+        import subprocess
+        from pathlib import Path
+        from kk_codegen_identity import codegen_bytes, METAL_CAPTURE_HOOKS, builder_identity
+        root = Path(__file__).resolve().parents[2]
+        name = 'tools/limen_metal4_cache.h'
+        before = subprocess.check_output(["git", "show", "cf2b6783457:" + name], cwd=root)
+        now = (root / name).read_bytes()
+        for hook, count in METAL_CAPTURE_HOOKS:
+            self.assertEqual(now.count(hook), count, hook)
+        self.assertEqual(codegen_bytes(name, before), codegen_bytes(name, now))
+        # A hook moved, duplicated or dropped keeps every hook in the identity.
+        self.assertNotEqual(codegen_bytes(name, before), codegen_bytes(name, now.replace(
+            b'   limen_metal4_capture_binary(cache, desc);\n', b'', 1)))
+        self.assertNotEqual(codegen_bytes(name, before), codegen_bytes(name, now + METAL_CAPTURE_HOOKS[1][0]))
+        records = {r['path']: r for r in builder_identity()['records']}
+        self.assertEqual(records['tools/limen_metal4_capture.h']['classification'], 'diagnostic')
+        builder = (root / 'scripts/build-kosmickrisp-host').read_text()
+        pinned = re.search(r'^metal_capture_header_sha256=(\w+)$', builder, re.M)[1]
+        self.assertEqual(pinned, records['tools/limen_metal4_capture.h']['sha256'])
+        self.assertIn('bridge/limen_metal4_capture.h"', builder)
+
+
 if __name__ == "__main__":
     unittest.main()

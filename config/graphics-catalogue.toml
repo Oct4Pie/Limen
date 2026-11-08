@@ -106,6 +106,7 @@ draw_skip_occlusion = false # Warframe-only explicit opt-in; visibility results 
 maximize_compilation = true
 metal_async = false # Known live MTLHashKey crash; futures still compile on workers.
 metal_inflight = 0 # No explicit limit; async mode uses the device's advertised count.
+metal_capture = true # Save metal-tt inputs (pipelines script + libraries) beside the archive cache; <0.5% replay cost.
 flexible_pipelines = false # Experimental shared colour-state bases; Part 6 qualification.
 pipeline_futures = true
 pipeline_threads = 0 # Automatic CPU budget; 1..16 for diagnostics.

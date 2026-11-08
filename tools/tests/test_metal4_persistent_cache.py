@@ -147,6 +147,67 @@ class Metal4CacheTests(unittest.TestCase):
                 if expect == '0':
                     self.assertIn('LIMEN_METAL_TASKS:async-refused=1 reason=pipeline-data-set-serializer', result.stderr)
 
+    def test_captured_script_and_libraries_build_offline_gpu_binaries(self):
+        """LIMEN_KK_METAL_CAPTURE=1 output must let metal-tt rebuild every pipeline."""
+        import json, sys
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import metal_gpu_package
+        with tempfile.TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            binary = temp / 'capture'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
+                            str(ROOT / 'tools/tests/metal4_capture.m'), '-framework',
+                            'Metal', '-framework', 'Foundation', '-o', str(binary)], check=True)
+            nonce = int.from_bytes(os.urandom(4), 'little')
+            source = temp / 'source.metal'
+            source.write_text('#include <metal_stdlib>\nusing namespace metal;\n'
+                f'kernel void limen_capture_kernel(device float *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {{ b[i] = cos(b[i]) * {nonce}.0; }}\n'
+                'vertex float4 limen_capture_vertex(uint v [[vertex_id]]) { return float4(float(v & 1), float(v >> 1), 0, 1); }\n'
+                f'fragment float4 limen_capture_fragment() {{ return float4({nonce % 7}.0 / 7.0, 0, 0, 1); }}\n')
+            data = temp / 'data.metal'
+            data.write_text('#include <metal_stdlib>\nusing namespace metal;\n'
+                f'kernel void limen_capture_data(device float *b [[buffer(0)]], uint i [[thread_position_in_grid]]) {{ b[i] = exp(b[i]) + {nonce}.0; }}\n')
+            subprocess.run(['xcrun', 'metal', '-std=metal4.0', '-c', str(data), '-o', str(temp / 'data.air')], check=True)
+            subprocess.run(['xcrun', 'metallib', str(temp / 'data.air'), '-o', str(temp / 'data.metallib')], check=True)
+            cache = temp / 'cache'
+            result = subprocess.run([str(binary), 'capture', str(source), str(temp / 'data.metallib'), str(cache)],
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+            self.assertIn('METAL4_CAPTURE_PASS:mode=capture', result.stdout)
+            self.assertIn('LIMEN_METAL_CAPTURE:script=1', result.stderr)
+            self.assertIn('LIMEN_METAL_CACHE:store:saved=1', result.stderr)
+            architecture = re.search(r'architecture=(\S+?):', result.stdout)[1]
+            [capture] = list(cache.glob('device-*/capture'))
+            [script] = list((capture / 'scripts').glob('*.mtl4-json'))
+            libraries = json.loads(script.read_text())['libraries']
+            # Every library is named by content; none needs its MSL source.
+            self.assertEqual(len(libraries), 2, libraries)
+            for library in libraries:
+                self.assertIn('from_data', library['path'])
+                self.assertTrue((capture / 'libs' / (library['label'].lower() + '.metallib')).is_file())
+            self.assertEqual(json.loads((capture / 'device.json').read_text())['architecture'], architecture)
+            archive = temp / 'package.metalarc'
+            summary = metal_gpu_package.build(capture, archive, [architecture])
+            self.assertEqual(summary['exit'], 0, summary['stderr'])
+            self.assertEqual(summary['missing_libraries'], 0)
+            self.assertEqual(sum(k['kept'] for k in summary['pipelines'].values()), 7, summary)
+            lookup = subprocess.run([str(binary), 'lookup', str(source), str(temp / 'data.metallib'), str(archive)],
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(lookup.returncode, 0, lookup.stdout + lookup.stderr[-2000:])
+            self.assertIn('METAL4_CAPTURE_PASS:mode=lookup:hits=7:control-hits=0', lookup.stdout)
+
+    def test_capture_is_off_unless_enabled(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'metal-cache'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
+                            str(ROOT / 'tools/tests/metal4_persistent_cache.m'), '-framework',
+                            'Metal', '-framework', 'Foundation', '-o', str(binary)], check=True)
+            env = {k: v for k, v in os.environ.items() if k != 'LIMEN_KK_METAL_CAPTURE'}
+            result = subprocess.run([str(binary), str(Path(temporary) / 'cache'), 'cold'],
+                                    env=env, capture_output=True, text=True, check=True)
+            self.assertNotIn('LIMEN_METAL_CAPTURE', result.stderr)
+            self.assertEqual(list(Path(temporary).glob('cache/device-*/capture')), [])
+
     def test_compiler_task_admission_and_ownership(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / 'compiler-tasks'

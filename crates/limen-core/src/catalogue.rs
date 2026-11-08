@@ -432,6 +432,10 @@ pub struct HostVulkanLaneDefinition {
     pub metal_async: Option<bool>,
     #[serde(default)]
     pub metal_inflight: Option<u8>,
+    /// Save Metal's pipelines script and libraries beside the archive cache
+    /// so GPU binaries can be rebuilt without the game (metal-tt input).
+    #[serde(default)]
+    pub metal_capture: Option<bool>,
     #[serde(default)]
     pub flexible_pipelines: Option<bool>,
     #[serde(default)]
