@@ -436,6 +436,12 @@ pub struct HostVulkanLaneDefinition {
     /// so GPU binaries can be rebuilt without the game (metal-tt input).
     #[serde(default)]
     pub metal_capture: Option<bool>,
+    /// Internal draw-count scheduling policy. App keys are exact Vulkan
+    /// application names; overrides allow matched per-game A/B checks.
+    #[serde(default)]
+    pub indirect_count_vertex: Option<bool>,
+    #[serde(default)]
+    pub indirect_count_vertex_apps: BTreeMap<String, bool>,
     #[serde(default)]
     pub flexible_pipelines: Option<bool>,
     #[serde(default)]
@@ -468,6 +474,11 @@ impl HostVulkanLaneDefinition {
             && self.metal_inflight.is_none_or(|v| v <= 64)
             && self.draw_skip_wait_ms.is_none_or(|v| v <= 100)
             && self.draw_skip_min_frames.is_none_or(|v| v == 0 || v == 2)
+            && self.indirect_count_vertex_apps.len() <= 64
+            && self
+                .indirect_count_vertex_apps
+                .keys()
+                .all(|name| !name.is_empty() && name.len() <= 256 && !name.contains('\0'))
     }
 }
 

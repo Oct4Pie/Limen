@@ -423,6 +423,27 @@ pub fn build_bundle_launch_plan(
                 lane.metal_capture.map(|v| u8::from(v).to_string()),
             ),
             (
+                "LIMEN_KK_INDIRECT_COUNT_VERTEX",
+                lane.indirect_count_vertex.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_INDIRECT_COUNT_VERTEX_APPS",
+                Some(
+                    lane.indirect_count_vertex_apps
+                        .iter()
+                        .map(|(name, enabled)| {
+                            let hash = name
+                                .bytes()
+                                .fold(14_695_981_039_346_656_037_u64, |hash, b| {
+                                    (hash ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
+                                });
+                            format!("{hash:016x}={}", u8::from(*enabled))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+            ),
+            (
                 "LIMEN_KK_FLEXIBLE_PIPELINES",
                 lane.flexible_pipelines.map(|v| u8::from(v).to_string()),
             ),
@@ -2615,6 +2636,52 @@ mod tests {
         assert_eq!(
             plan.environment
                 .get(&OsString::from("LIMEN_NPT_EXPORT_BGRA")),
+            Some(&OsString::from("1"))
+        );
+    }
+
+    #[test]
+    fn draw_count_app_override_reaches_only_the_renderer_child() {
+        let directory = tempdir().unwrap();
+        let executable = directory.path().join("Limen.app/Contents/MacOS/Limen");
+        let resources = complete_bundle_resources(&executable);
+        let path = executable
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("Resources/config/graphics-catalogue.toml");
+        let source = std::fs::read_to_string(&path).unwrap().replace(
+            "indirect_count_vertex_apps = {}",
+            "indirect_count_vertex_apps = { \"limen-draw-count-probe\" = false }",
+        );
+        std::fs::write(&path, &source).unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(&source).unwrap();
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == "dxvk-kosmickrisp")
+            .unwrap();
+        let mut preferences = preferences_with_legacy_desktop();
+        preferences
+            .graphics
+            .api_stacks
+            .insert(limen_core::GraphicsApiFamily::D3d11, stack.id.clone());
+        let plan = build_bundle_launch_plan(
+            &resources,
+            &preferences,
+            stack,
+            &valid_request(directory.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_KK_INDIRECT_COUNT_VERTEX_APPS")),
+            Some(&OsString::from("0e10199883a4aff2=0"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_KK_INDIRECT_COUNT_VERTEX")),
             Some(&OsString::from("1"))
         );
     }
