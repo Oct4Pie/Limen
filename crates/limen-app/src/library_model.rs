@@ -781,7 +781,19 @@ impl LibraryModel {
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|id| *id > 0 && *id != 480);
         let sharing = crate::prepared_shaders::preferences(&self.root)?.sharing;
-        settings.push(GraphicsOptionSetting{id:"share-shaders".into(),label:"Share Shaders".into(),description:"Sends the shaders this game prepares on your Mac, so other players can get them. Nothing personal is included.".into(),values:vec!["Off".into(),"On".into()],selected_index:usize::from(app.and_then(|a|sharing.get(&a)).copied().unwrap_or(false)),supported:app.is_some(),restart_required:false});
+        settings.push(GraphicsOptionSetting {
+            id: "share-shaders".into(),
+            label: "Share Shaders".into(),
+            description: "Sends the shaders this game prepares on your Mac, so other players can get them. Nothing personal is included.".into(),
+            values: vec!["Use Limen Settings".into(), "Off".into(), "On".into()],
+            selected_index: match app.and_then(|a| sharing.get(&a)) {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            },
+            supported: app.is_some(),
+            restart_required: false,
+        });
         settings.sort_by_key(|option| match option.id.as_str() {
             "faster-shader-preparation" => 0,
             "cold-scene-effects" => 1,
@@ -803,14 +815,18 @@ impl LibraryModel {
         index: usize,
     ) -> Result<()> {
         if option_id == "share-shaders" {
-            anyhow::ensure!(index <= 1, "invalid shader sharing choice");
+            anyhow::ensure!(index <= 2, "invalid shader sharing choice");
             let app = title_id
                 .strip_prefix("steam-")
                 .and_then(|s| s.parse::<u32>().ok())
                 .filter(|id| *id > 0 && *id != 480)
                 .context("shader sharing needs a Steam game")?;
             let mut pref = crate::prepared_shaders::preferences(&self.root)?;
-            pref.sharing.insert(app, index == 1);
+            if index == 0 {
+                pref.sharing.remove(&app);
+            } else {
+                pref.sharing.insert(app, index == 2);
+            }
             return crate::prepared_shaders::save(&self.root, &pref);
         }
         if crate::cold_compilation::OPTION_IDS.contains(&option_id) {

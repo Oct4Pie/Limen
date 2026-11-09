@@ -201,7 +201,8 @@ running, the window says so.
   rest. A coloured dot marks anything you changed for this game.
 - **Performance** has **Faster shader preparation** (on by default) and
   [Cold-scene effects](#cold-scene-effects). Steam games also have
-  **Share Shaders**, off by default; see [Prepared shaders](#prepared-shaders).
+  **Share Shaders**, which follows Limen Settings unless you change it; see
+  [Prepared shaders](#prepared-shaders).
 - **Advanced** has rarely needed choices: reporting a different graphics card,
   Direct3D 12 compatibility claims, **Extra shader preparation** (leave it
   off; it can add pauses) and finer control of cold-scene effects. It opens by
@@ -262,13 +263,15 @@ Revelations Demo, Shadow of the Tomb Raider Trial, Detroit Demo, Black Myth's
 benchmark and Dota 2 on the default graphics paths. Availability depends on
 your installed game build; a menu capture doesn't cover unseen gameplay.
 
-In the game's **App Settings**, **Share Shaders** sends the shaders this game
-prepares on your Mac so other players can get them. Nothing personal is
-included. It's a separate per-game choice, off by default. Shared recordings
+**Share Shaders** sends the shaders your games prepare on your Mac so other
+players can get them. Nothing personal is included. It's on by default in
+Limen Settings, and a game's **App Settings** can set it to **Off** or **On**
+for that game; **Default** follows Limen Settings. Shared recordings
 include the game's program name and the graphics features it requested. They
 are checked before upload and kept privately for the curator to rebuild and
 verify; they are never served directly to other players. Unused uploads are
-deleted after 30 days. Turn it off to stop pending shader uploads for that game.
+deleted after 30 days. Turning it off stops pending shader uploads for those
+games.
 
 ### Cold-scene effects
 

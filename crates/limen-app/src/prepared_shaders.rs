@@ -20,15 +20,33 @@ use std::{
 pub struct Preferences {
     pub privacy_version: u32,
     pub download: bool,
+    /// Limen Settings choice for games without their own Library choice.
+    #[serde(default = "share_by_default")]
+    pub share_default: bool,
+    /// Per-game Library choices; a game absent here uses `share_default`.
     pub sharing: BTreeMap<u32, bool>,
+}
+const fn share_by_default() -> bool {
+    true
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             privacy_version: crate::telemetry::PRIVACY_VERSION,
             download: true,
+            share_default: share_by_default(),
             sharing: BTreeMap::new(),
         }
+    }
+}
+impl Preferences {
+    /// Whether this game's prepared shaders may be uploaded.
+    #[must_use]
+    pub fn shares(&self, app: u32) -> bool {
+        self.sharing
+            .get(&app)
+            .copied()
+            .unwrap_or(self.share_default)
     }
 }
 /// # Errors
@@ -44,10 +62,9 @@ pub fn preferences(root: &Path) -> Result<Preferences> {
         "invalid shader preferences"
     );
     let mut p: Preferences = serde_json::from_slice(&fs::read(path)?)?;
-    if p.privacy_version != crate::telemetry::PRIVACY_VERSION {
-        p.sharing.clear();
-        p.privacy_version = crate::telemetry::PRIVACY_VERSION;
-    }
+    // Choices are kept across notice versions: an explicit Off must never
+    // turn back on because the notice changed.
+    p.privacy_version = crate::telemetry::PRIVACY_VERSION;
     Ok(p)
 }
 /// # Errors
@@ -670,8 +687,7 @@ fn upload_shares(root: &Path, stopped: &AtomicBool) -> Result<()> {
         );
         let allowed = || {
             !stopped.load(Ordering::Acquire)
-                && preferences(root)
-                    .is_ok_and(|p| p.sharing.get(&metadata.steam_app_id) == Some(&true))
+                && preferences(root).is_ok_and(|p| p.shares(metadata.steam_app_id))
         };
         if !allowed() {
             continue;
@@ -817,7 +833,7 @@ mod tests {
         bytes
     }
     #[test]
-    fn sharing_is_per_game_revocable_and_never_inherits_summary_consent() {
+    fn sharing_follows_settings_unless_the_game_overrides_it() {
         let root = tempfile::tempdir().unwrap();
         let directory = shared(root.path()).join("uploads");
         fs::create_dir_all(&directory).unwrap();
@@ -826,20 +842,24 @@ mod tests {
         let path = directory.join(format!("{:x}.upload", Sha256::digest(&bytes)));
         fs::write(&path, bytes).unwrap();
         let stopped = AtomicBool::new(false);
-        upload_shares(root.path(), &stopped).unwrap();
-        assert!(path.exists());
         let mut p = Preferences::default();
-        p.sharing.insert(730, true);
+        assert!(p.share_default && p.shares(570));
+        p.share_default = false;
         save(root.path(), &p).unwrap();
         upload_shares(root.path(), &stopped).unwrap();
         assert!(path.exists());
+        p.share_default = true;
+        p.sharing.insert(570, false);
+        save(root.path(), &p).unwrap();
+        upload_shares(root.path(), &stopped).unwrap();
+        assert!(path.exists());
+        p.share_default = false;
         p.sharing.insert(570, true);
         p.privacy_version -= 1;
         save(root.path(), &p).unwrap();
-        upload_shares(root.path(), &stopped).unwrap();
-        assert!(path.exists());
-        p.privacy_version = crate::telemetry::PRIVACY_VERSION;
-        save(root.path(), &p).unwrap();
+        let loaded = preferences(root.path()).unwrap();
+        assert!(loaded.shares(570) && !loaded.shares(730));
+        assert_eq!(loaded.privacy_version, crate::telemetry::PRIVACY_VERSION);
         stopped.store(true, Ordering::Release);
         upload_shares(root.path(), &stopped).unwrap();
         assert!(path.exists());
@@ -862,16 +882,24 @@ mod tests {
         crate::telemetry_store::atomic_json(&root.join("machines/default/guest-settings/graphics-title-routes.json"),&serde_json::json!({"profiles":defaults,"titles":title.map_or_else(||serde_json::json!({}),|t|serde_json::json!({"570":t}))})).unwrap();
     }
     #[test]
-    fn default_downloads_never_enable_sharing_and_new_notices_revoke_shares() {
+    fn sharing_is_on_by_default_and_a_new_notice_keeps_explicit_off() {
         let root = tempfile::tempdir().unwrap();
         let mut p = preferences(root.path()).unwrap();
-        assert!(p.download && p.sharing.is_empty());
+        assert!(p.download && p.share_default && p.sharing.is_empty());
         p.download = false;
-        p.sharing.insert(570, true);
+        p.sharing.insert(570, false);
         p.privacy_version = crate::telemetry::PRIVACY_VERSION - 1;
         save(root.path(), &p).unwrap();
         let p = preferences(root.path()).unwrap();
-        assert!(!p.download && p.sharing.is_empty());
+        assert!(!p.download && !p.shares(570) && p.shares(730));
+        let path = root.path().join("shader-preferences.json");
+        fs::write(
+            &path,
+            br#"{"privacy_version":6,"download":true,"sharing":{"730":true}}"#,
+        )
+        .unwrap();
+        let old = preferences(root.path()).unwrap();
+        assert!(old.share_default && old.shares(730) && old.shares(570));
         assert!(shutdown_complete(root.path()));
     }
     #[test]

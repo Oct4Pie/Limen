@@ -144,19 +144,21 @@ def steam_signed_in(path,since):
     return result
 
 def export_shares(current,observed):
-    """Only sessions observed with an explicit per-game choice, same build.
+    """Only sessions of games that share (Library choice, else Limen Settings), same build.
 
     No cache indexes, paths, logs, prefixes or Metal archives are exported.
     The host scans every byte before upload; the curator scans them again.
     """
     preferences=read(INPUT/'preferences.json')
     sharing=preferences.get('sharing',{})
+    default=preferences.get('share_default') is True
+    def shares(app):return sharing.get(str(app),default) is True
     pending=Path.home()/'build'/'limen/shader-captures/v1'
     for launch in list(pending.glob('capture-*'))[:128]:
         try:
             context=read(launch/'launch.json')
             app=context['app_id']
-            if (sharing.get(str(app)) is True and app in current['games']
+            if (shares(app) and app in current['games']
                     and (launch/'launch.json').stat().st_mtime>=BOOT_EPOCH):
                 observed.setdefault(context['session'],(app,current['games'][app]))
         except (OSError,ValueError,KeyError):continue
@@ -164,7 +166,7 @@ def export_shares(current,observed):
     exports=ROOT/'uploads';exports.mkdir(parents=True,exist_ok=True)
     if len(list(exports.glob('*.upload')))>=32:return
     for session,(app,build) in list(observed.items()):
-        if sharing.get(app) is not True or current['games'].get(app)!=build:continue
+        if not shares(app) or current['games'].get(app)!=build:continue
         recordings=Path.home()/'build'/f'limen/shaders/v1/steam-{app}/kosmickrisp/recordings'
         for folder in list(recordings.glob(session+'-device-*'))[:8]:
             marker=ROOT/'exported'/(folder.name+'.json')

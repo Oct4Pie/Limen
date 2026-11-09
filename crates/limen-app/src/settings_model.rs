@@ -839,6 +839,15 @@ impl SettingsModel {
         let root = path.parent().context("missing preferences root")?;
         let pref = crate::prepared_shaders::preferences(root)?;
         options.push(GraphicsOptionSetting{id:"download-prepared-shaders".into(),label:"Download Prepared Shaders".into(),description:"Gets shaders other players already prepared, so games stutter less the first time you play.".into(),values:vec!["On".into(),"Off".into()],selected_index:usize::from(!pref.download),supported:true,restart_required:false});
+        options.push(GraphicsOptionSetting {
+            id: "share-prepared-shaders".into(),
+            label: "Share Shaders".into(),
+            description: "Sends the shaders your games prepare on this Mac, so other players can get them. Nothing personal is included. Each game can change this in the Library.".into(),
+            values: vec!["On".into(), "Off".into()],
+            selected_index: usize::from(!pref.share_default),
+            supported: true,
+            restart_required: false,
+        });
         Ok(options)
     }
 
@@ -1539,6 +1548,14 @@ impl SettingsModel {
             let root = path.parent().context("missing preferences root")?;
             let mut pref = crate::prepared_shaders::preferences(root)?;
             pref.download = index == 0;
+            return crate::prepared_shaders::save(root, &pref);
+        }
+        if option_id == "share-prepared-shaders" {
+            anyhow::ensure!(index <= 1, "invalid shader sharing choice");
+            let path = self.store.app_preferences_path();
+            let root = path.parent().context("missing preferences root")?;
+            let mut pref = crate::prepared_shaders::preferences(root)?;
+            pref.share_default = index == 0;
             return crate::prepared_shaders::save(root, &pref);
         }
         let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
@@ -3900,6 +3917,7 @@ mod tests {
                 "graphics-debug",
                 "reported-gpu",
                 "download-prepared-shaders",
+                "share-prepared-shaders",
             ]
         );
         assert!(options.iter().all(|option| option.supported));
