@@ -95,7 +95,7 @@ typedef struct kk_cmd_buffer *VkCommandBuffer;
 static struct kk_cmd_buffer *active;
 static void kk_cmd_buffer_dirty_all_gfx(struct kk_cmd_buffer *c) { ++c->dirty; }
 static void kk_encoder_update_debug(struct kk_cmd_buffer *c, mtl_command_encoder *e) { (void)c; (void)e; }
-static void kk_encoder_wait_for_sparse_binds(struct kk_cmd_buffer *c, mtl_command_encoder *e) { (void)c; (void)e; }
+static void __attribute__((unused)) kk_encoder_wait_for_sparse_binds(struct kk_cmd_buffer *c, mtl_command_encoder *e) { (void)c; (void)e; }
 static void mtl_set_vertex_amplification_count(mtl_render_encoder *e, uint32_t *ids, uint32_t n) { (void)e; (void)ids; (void)n; }
 static void mtl_render_set_argument_table(mtl_render_encoder *e, void *table, unsigned stages) { (void)e; (void)table; (void)stages; }
 static void mtl_compute_set_argument_table(mtl_compute_encoder *e, void *table) { (void)e; (void)table; }

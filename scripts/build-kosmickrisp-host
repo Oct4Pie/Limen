@@ -173,6 +173,19 @@ index_unroll_test=${LIMEN_KOSMICKRISP_TEST_SKIP_INDEX_UNROLL:-0}
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
 tess_batch_patch_sha256=d195a42eb3b6913ba4949d2f929241496f71b75771fff3f247dc2132d80de9c3
+# codegen-class: patches/kosmickrisp/0175-completed-heap-samples.patch diagnostic
+heap_samples_patch="$project_dir/patches/kosmickrisp/0175-completed-heap-samples.patch"
+heap_samples_patch_sha256=62b93133fc5f0fbfd81d235a831214875625838e4b1a116ec888c2be453bf792
+# codegen-class: patches/kosmickrisp/0176-triggered-gpu-capture.patch diagnostic
+gpu_trigger_patch="$project_dir/patches/kosmickrisp/0176-triggered-gpu-capture.patch"
+gpu_trigger_patch_sha256=9d3d078766b26037b009a79ad4c674ece27fe4e1d535c0fa28a5eae23082fa4f
+# codegen-class: tools/limen_gpu_trigger.h diagnostic
+gpu_trigger_header="$project_dir/tools/limen_gpu_trigger.h"
+gpu_trigger_header_sha256=316ba724c8492e2d10baec6967e2fc8dca6290028914a3c8f77a62a239beb6a1
+gpu_trigger_test=${LIMEN_KOSMICKRISP_TEST_GPU_TRIGGER:-0}
+# codegen-class: patches/kosmickrisp/0177-capture-test-single-tess-draw.patch diagnostic
+tess_capture_patch="$project_dir/patches/kosmickrisp/0177-capture-test-single-tess-draw.patch"
+tess_capture_patch_sha256=5e61bf05ff641e45279b942e66525e3a3de21dca27f5ad0bd4e8514b20b96664
 msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
 msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
 msc_patch_sha256=c7994264fff9f1d3439c5be511b51267ad0c578aa8c69e3282f4cb33a048c3f5
@@ -1159,6 +1172,21 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$tess_batch_patch" | awk '{print $1}')" = "$tess_batch_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$tess_batch_patch"
     git -C "$build_source_dir" apply "$tess_batch_patch"
+    test "$(shasum -a 256 "$heap_samples_patch" | awk '{print $1}')" = "$heap_samples_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$heap_samples_patch"
+    git -C "$build_source_dir" apply "$heap_samples_patch"
+    if test "$gpu_trigger_test" = 1; then
+        test "$(shasum -a 256 "$gpu_trigger_patch" | awk '{print $1}')" = "$gpu_trigger_patch_sha256" || exit 1
+        test "$(shasum -a 256 "$gpu_trigger_header" | awk '{print $1}')" = "$gpu_trigger_header_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$gpu_trigger_patch"
+        git -C "$build_source_dir" apply "$gpu_trigger_patch"
+        test "$(shasum -a 256 "$tess_capture_patch" | awk '{print $1}')" = "$tess_capture_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$tess_capture_patch"
+        git -C "$build_source_dir" apply "$tess_capture_patch"
+        cp "$gpu_trigger_header" "$build_source_dir/src/kosmickrisp/bridge/limen_gpu_trigger.h"
+        expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/limen_gpu_trigger.h src/kosmickrisp/bridge/mtl_device.m src/kosmickrisp/bridge/mtl_command_buffer.m | LC_ALL=C sort -u)
+        OBJCFLAGS="${OBJCFLAGS:-} -DLIMEN_KK_TEST_GPU_TRIGGER=1"
+    fi
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_encoder_stats.h src/kosmickrisp/vulkan/kk_cmd_dispatch.c)
 fi
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/mtl_command_queue.m src/kosmickrisp/bridge/limen_frame_timeline.h src/vulkan/runtime/vk_queue.c | LC_ALL=C sort -u)
@@ -1483,6 +1511,11 @@ if test -n "$msc_sdk"; then
     printf 'observed_memory_patch_sha256=%s\n' "$(shasum -a 256 "$observed_memory_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
 fi
 test -z "$msc_sdk" || printf 'encoder_stats_patch_sha256=%s\n' "$encoder_stats_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'heap_samples_patch_sha256=%s\ngpu_trigger_test=%s\n' "$heap_samples_patch_sha256" "$gpu_trigger_test" >> "$output_dir/build.lock"
+if test "$gpu_trigger_test" = 1; then
+    printf 'gpu_trigger_patch_sha256=%s\ngpu_trigger_header_sha256=%s\n' "$gpu_trigger_patch_sha256" "$gpu_trigger_header_sha256" >> "$output_dir/build.lock"
+    printf 'tess_capture_patch_sha256=%s\n' "$tess_capture_patch_sha256" >> "$output_dir/build.lock"
+fi
 test -z "$msc_sdk" || printf 'tess_batch_patch_sha256=%s\n' "$tess_batch_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"
