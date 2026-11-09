@@ -3,6 +3,22 @@ from kk_codegen_identity import identity, builder_identity
 
 
 class CodegenIdentity(unittest.TestCase):
+    def test_source_disk_reuse_keeps_game_codegen_identity(self):
+        import subprocess
+        from pathlib import Path
+        from kk_codegen_identity import codegen_bytes, METAL_SOURCE_DISK_REPLACEMENTS
+        root = Path(__file__).resolve().parents[2]
+        name = 'tools/limen_metal4_cache.h'
+        before = subprocess.check_output(['git', 'show', 'dc5cf24879a:' + name], cwd=root)
+        now = (root / name).read_bytes()
+        self.assertEqual(codegen_bytes(name, before), codegen_bytes(name, now))
+        for new, _ in METAL_SOURCE_DISK_REPLACEMENTS:
+            self.assertEqual(now.count(new), 1)
+        self.assertNotEqual(codegen_bytes(name, before), codegen_bytes(name, now.replace(
+            b'limen_metal4_source_disk_report(self);', b'limen_metal4_source_disk_report(other);')))
+        self.assertEqual(builder_identity()['codegen_identity'],
+                         'dfb525a51ea0b3148810185fd499e867d28d42b41d2ac2bf856ff758bebaf7fe')
+
     def test_diagnostics_stay_stable_but_codegen_context_and_metadata_are_bound(self):
         original = {"code.patch": b"Subject: x\n--- a/code.c\n+++ b/code.c\n@@ -1 +1 @@\n context log a\n-old();\n+new();\n", "log.patch": b"+log(1);"}
         changed = {**original, "log.patch": b"+log(2);"}

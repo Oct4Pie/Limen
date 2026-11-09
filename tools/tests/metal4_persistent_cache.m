@@ -5,6 +5,9 @@
 int main(int argc, char **argv)
 {
    assert(argc == 3 || argc == 4);
+#ifdef LIMEN_TEST_DRIVER_NAMESPACE
+   puts("METAL4_TEST_DIFFERENT_DRIVER_BYTES");
+#endif
    setenv("LIMEN_KK_METAL_CACHE_DIR", argv[1], 1);
    @autoreleasepool {
       id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -26,7 +29,12 @@ int main(int argc, char **argv)
       id<MTLLibrary> repeated = limen_metal4_library(compiler, libraryDesc.source,
          libraryDesc.options.languageVersion, libraryDesc.options.mathMode,
          libraryDesc.options.mathFloatingPointFunctions, &error);
-      assert(repeated == library && cache->sourceCalls == 1 && cache->sourceHits == 1);
+      assert(repeated == library && cache->sourceHits == 1);
+      LimenMetal4SourceDisk *disk = limen_metal4_source_disk(cache);
+      assert(cache->sourceCalls + disk->hits == 1);
+      printf("METAL4_SOURCE_DISK_PASS:calls=%llu:hits=%llu:misses=%llu:rejected=%llu\n",
+         (unsigned long long)cache->sourceCalls, (unsigned long long)disk->hits,
+         (unsigned long long)disk->misses, (unsigned long long)disk->rejected);
       [repeated release];
       if (getenv("LIMEN_TEST_LIBRARY_BENCH")) {
          const unsigned iterations = 1000;

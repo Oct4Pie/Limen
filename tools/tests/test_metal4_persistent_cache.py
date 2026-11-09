@@ -12,6 +12,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'native Apple Metal 4 control')
 class Metal4CacheTests(unittest.TestCase):
+    def test_source_disk_budget_spans_old_driver_generations(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'source-budget'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
+                            str(ROOT / 'tools/tests/metal4_source_disk_budget.m'), '-framework',
+                            'Metal', '-framework', 'Foundation', '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary), str(Path(temporary) / 'cache')],
+                                    capture_output=True, text=True, check=True, timeout=15)
+            self.assertIn('all-generations=1:recent-kept=1:byte-budget=1:oversize-removed=1', result.stdout)
+
     def test_exact_source_libraries_reuse_and_coalesce_without_global_compile_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / 'source-libraries'
@@ -231,7 +241,35 @@ class Metal4CacheTests(unittest.TestCase):
                     self.assertIn(f'kind={kind}:archive-hit={int(phase == "warm")}', result.stderr)
                 if phase == 'warm':
                     self.assertNotIn('pipeline-compile-required=1', result.stderr)
+                    self.assertIn('METAL4_SOURCE_DISK_PASS:calls=0:hits=1:misses=0:rejected=0', result.stdout)
+                else:
+                    self.assertIn('METAL4_SOURCE_DISK_PASS:calls=1:hits=0:misses=1:rejected=0', result.stdout)
             miss = subprocess.run([str(binary), str(Path(temporary) / 'cache'), 'warm', 'miss'],
                 env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, check=True)
             self.assertIn('pipeline-compile-required=1:previously-seen=1', miss.stderr)
             self.assertIn('METAL4_REPEAT_MISS_PASS:new-function:verified-values=16', miss.stdout)
+
+            # Truncated, checksum-invalid and valid bytes under the wrong key
+            # must recompile while still using the original PSO archive.
+            records = list(Path(temporary).glob('cache/device-*/source-libraries-v1/*/*.aircache'))
+            self.assertEqual(len(records), 2)
+            original = {p: p.read_bytes() for p in records}
+            for damage in ('truncated', 'checksum', 'swapped'):
+                for i, path in enumerate(records):
+                    data = original[path]
+                    path.write_bytes(b'bad' if damage == 'truncated' else
+                                     (bytes([data[0] ^ 1]) + data[1:]) if damage == 'checksum' else
+                                     original[records[1-i]])
+                retry = subprocess.run([str(binary), str(Path(temporary) / 'cache'), 'warm'],
+                    env=dict(os.environ, LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, check=True)
+                self.assertIn('calls=1:hits=0:misses=1:rejected=1', retry.stdout)
+                self.assertIn('values=16:pixels=16', retry.stdout)
+
+            changed_binary = Path(temporary) / 'different-driver'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-DLIMEN_TEST_DRIVER_NAMESPACE=1',
+                            '-I', str(ROOT / 'tools'), str(ROOT / 'tools/tests/metal4_persistent_cache.m'),
+                            '-framework', 'Metal', '-framework', 'Foundation', '-o', str(changed_binary)], check=True)
+            changed_driver = subprocess.run([str(changed_binary), str(Path(temporary) / 'cache'), 'warm'],
+                env=dict(os.environ, LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, check=True)
+            self.assertIn('calls=1:hits=0:misses=1:rejected=0', changed_driver.stdout)
+            self.assertIn('values=16:pixels=16', changed_driver.stdout)

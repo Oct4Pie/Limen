@@ -328,6 +328,9 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
 
 #include "limen_metal4_capture.h"
 
+static inline void limen_metal4_source_log(LimenMetal4Cache *cache, NSString *key,
+   NSString *source, const char *phase, double started, int success);
+#include "limen_metal4_source_disk.h"
 @implementation LimenMetal4Cache
 - (id)initWithDevice:(id<MTLDevice>)dev descriptor:(MTL4CompilerDescriptor *)desc
 {
@@ -734,12 +737,14 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
     * storage across upgrades; Metal validates archive/device compatibility.
     */
    double pruningStarted = limen_metal4_clock();
+   limen_metal4_source_disk_prune(self);
    NSArray *names = limen_metal4_archive_names(directory);
    uint64_t total = 0;
+   uint64_t archiveBudget = diskBudget - (limen_metal4_capture_tree_bytes([directory stringByAppendingPathComponent:@"source-libraries-v1"]) ? limen_metal4_source_disk_budget(self) : 0);
    for (NSString *name in names) {
       NSString *path = [directory stringByAppendingPathComponent:name];
       uint64_t size = limen_metal4_archive_bytes(path);
-      if (size > diskBudget - total) {
+      if (size > archiveBudget - total) {
          [fm removeItemAtPath:path error:NULL];
          [fm removeItemAtPath:[path stringByAppendingString:@".body-keys.json"] error:NULL];
          [fm removeItemAtPath:[path stringByAppendingString:@".pipeline-keys.json"] error:NULL];
@@ -768,6 +773,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
       (limen_metal4_clock() - started) * 1000,
       error ? ":error=" : "", error ? error.localizedDescription.UTF8String : "");
    uint64_t requests = __atomic_load_n(&sourceRequests, __ATOMIC_RELAXED);
+   limen_metal4_source_disk_report(self);
    if (requests)
       fprintf(stderr, "LIMEN_METAL_SOURCE_CACHE:requests=%llu:memory-hits=%llu:metal-calls=%llu:coalesced=%llu:request-ms=%.3f:memory-ms=%.3f:metal-ms=%.3f\n",
          (unsigned long long)requests,
@@ -905,14 +911,11 @@ limen_metal4_library(id<MTL4Compiler> compiler, NSString *source, MTLLanguageVer
    MTL4LibraryDescriptor *desc = [[[MTL4LibraryDescriptor alloc] init] autorelease];
    desc.source = source; desc.options = options;
    if (op.start) op.lookup = limen_metal4_clock();
-   if (cache) __atomic_fetch_add(&cache->sourceCalls, 1, __ATOMIC_RELAXED);
-   limen_metal4_source_log(cache, key, source, "begin", requestStarted, -1);
    double metalStarted = limen_metal4_clock();
    limen_metal4_log_qos("source");
-   id<MTLLibrary> library = [compiler newLibraryWithDescriptor:desc error:error];
+   BOOL diskHit = NO;
+   id<MTLLibrary> library = limen_metal4_source_disk_library(cache, key, compiler, desc, error, &diskHit);
    library = limen_metal4_capture_source(cache, library);
-   if (cache) __atomic_fetch_add(&cache->sourceMetalNs,
-      (uint64_t)((limen_metal4_clock()-metalStarted)*1e9), __ATOMIC_RELAXED);
    if (library)
       objc_setAssociatedObject(library, &limen_metal4_library_source_key, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
    if (keyed) {
@@ -921,8 +924,8 @@ limen_metal4_library(id<MTL4Compiler> compiler, NSString *source, MTLLanguageVer
       [cache->pendingLibraries removeObject:key];
       [cache->gate broadcast]; [cache->gate unlock];
    }
-   limen_metal4_source_log(cache, key, source, "end", metalStarted, library != nil);
-   limen_metal4_end(cache, NO, "source", "request", op);
+   limen_metal4_source_log(cache, key, source, diskHit ? "disk" : "end", metalStarted, library != nil);
+   limen_metal4_end(cache, NO, "source", diskHit ? "disk" : "request", op);
    limen_metal4_source_finished(cache, requestStarted, NO);
    return library;
 }

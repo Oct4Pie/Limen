@@ -2,9 +2,9 @@
 """Declared KK code generation identity, independent of Mach-O link UUIDs.
 
 Codegen patches are hashed whole, including context and hunk destinations.
-Only 0149's two reviewed diagnostic-context lines are normalized, to follow
-0147's logging changes without changing pipeline identity. Both raw and
-normalized SHA values are recorded. Unknown inputs always affect codegen.
+Only reviewed exact cache hooks and 0149's two diagnostic-context lines are
+normalized below. Both raw and normalized SHA values are recorded. Unknown
+inputs always affect codegen.
 """
 import argparse
 import hashlib
@@ -48,8 +48,33 @@ METAL_CAPTURE_HOOKS = (
     (b'   limen_metal4_capture_binary(cache, desc);\n', 1),
 )
 
+# Exact substitutions restore the previous bridge; changed hooks remain bound.
+# Library source/options, game code and ABI are unchanged. Local disk files use
+# the full driver binary hash, independently of this shared shader identity.
+METAL_SOURCE_DISK_REPLACEMENTS = (
+    (b'#include "limen_metal4_source_disk.h"\n', b''),
+    (b'static inline void limen_metal4_source_log(LimenMetal4Cache *cache, NSString *key,\n   NSString *source, const char *phase, double started, int success);\n', b''),
+    (b'   limen_metal4_source_disk_prune(self);\n', b''),
+    (b'   limen_metal4_source_disk_report(self);\n', b''),
+    (b'   uint64_t archiveBudget = diskBudget - (limen_metal4_capture_tree_bytes([directory stringByAppendingPathComponent:@"source-libraries-v1"]) ? limen_metal4_source_disk_budget(self) : 0);\n', b''),
+    (b'      if (size > archiveBudget - total) {', b'      if (size > diskBudget - total) {'),
+    (b'   double metalStarted = limen_metal4_clock();',
+     b'   if (cache) __atomic_fetch_add(&cache->sourceCalls, 1, __ATOMIC_RELAXED);\n   limen_metal4_source_log(cache, key, source, "begin", requestStarted, -1);\n   double metalStarted = limen_metal4_clock();'),
+    (b'   BOOL diskHit = NO;\n   id<MTLLibrary> library = limen_metal4_source_disk_library(cache, key, compiler, desc, error, &diskHit);',
+     b'   id<MTLLibrary> library = [compiler newLibraryWithDescriptor:desc error:error];'),
+    (b'   library = limen_metal4_capture_source(cache, library);\n',
+     b'   library = limen_metal4_capture_source(cache, library);\n   if (cache) __atomic_fetch_add(&cache->sourceMetalNs,\n      (uint64_t)((limen_metal4_clock()-metalStarted)*1e9), __ATOMIC_RELAXED);\n'),
+    (b'   limen_metal4_source_log(cache, key, source, diskHit ? "disk" : "end", metalStarted, library != nil);',
+     b'   limen_metal4_source_log(cache, key, source, "end", metalStarted, library != nil);'),
+    (b'   limen_metal4_end(cache, NO, "source", diskHit ? "disk" : "request", op);',
+     b'   limen_metal4_end(cache, NO, "source", "request", op);'),
+)
+
 
 def codegen_bytes(name, data):
+    if name == 'tools/limen_metal4_cache.h' and all(data.count(a) == 1 for a, _ in METAL_SOURCE_DISK_REPLACEMENTS):
+        for new, old in METAL_SOURCE_DISK_REPLACEMENTS:
+            data = data.replace(new, old)
     if name == 'tools/limen_metal4_cache.h' and data.count(METAL_ASYNC_SERIALIZER_GUARD) == 1:
         data = data.replace(METAL_ASYNC_SERIALIZER_GUARD, b'')
     if name == 'tools/limen_metal4_cache.h' and all(data.count(h) == n for h, n in METAL_CAPTURE_HOOKS):
