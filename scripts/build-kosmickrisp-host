@@ -186,6 +186,11 @@ gpu_trigger_test=${LIMEN_KOSMICKRISP_TEST_GPU_TRIGGER:-0}
 # codegen-class: patches/kosmickrisp/0177-capture-test-single-tess-draw.patch diagnostic
 tess_capture_patch="$project_dir/patches/kosmickrisp/0177-capture-test-single-tess-draw.patch"
 tess_capture_patch_sha256=5e61bf05ff641e45279b942e66525e3a3de21dca27f5ad0bd4e8514b20b96664
+# Only internal dispatch arguments/scheduling change; cached game AIR/MSL and
+# its ABI are unchanged. The precompiled libkk is rebuilt into this driver.
+# codegen-class: patches/kosmickrisp/0180-tess-indirect-thread-grids.patch diagnostic
+tess_indirect_patch="$project_dir/patches/kosmickrisp/0180-tess-indirect-thread-grids.patch"
+tess_indirect_patch_sha256=81f74aeaefb023077c7e569a40b368774acf5c29ead0854d3d4f981b5090ef5a
 msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
 msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
 msc_patch_sha256=c7994264fff9f1d3439c5be511b51267ad0c578aa8c69e3282f4cb33a048c3f5
@@ -1175,6 +1180,10 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$heap_samples_patch" | awk '{print $1}')" = "$heap_samples_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$heap_samples_patch"
     git -C "$build_source_dir" apply "$heap_samples_patch"
+    test "$(shasum -a 256 "$tess_indirect_patch" | awk '{print $1}')" = "$tess_indirect_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$tess_indirect_patch"
+    git -C "$build_source_dir" apply "$tess_indirect_patch"
+    expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/libkk/kk_tessellation.cl | LC_ALL=C sort -u)
     if test "$gpu_trigger_test" = 1; then
         test "$(shasum -a 256 "$gpu_trigger_patch" | awk '{print $1}')" = "$gpu_trigger_patch_sha256" || exit 1
         test "$(shasum -a 256 "$gpu_trigger_header" | awk '{print $1}')" = "$gpu_trigger_header_sha256" || exit 1
@@ -1517,6 +1526,7 @@ if test "$gpu_trigger_test" = 1; then
     printf 'tess_capture_patch_sha256=%s\n' "$tess_capture_patch_sha256" >> "$output_dir/build.lock"
 fi
 test -z "$msc_sdk" || printf 'tess_batch_patch_sha256=%s\n' "$tess_batch_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'tess_indirect_patch_sha256=%s\n' "$tess_indirect_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 \
