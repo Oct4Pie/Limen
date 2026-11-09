@@ -1,9 +1,9 @@
 From: Limen local review <local@limen>
 Subject: kk: use exact thread grids for indirect tessellation
 
-Use the existing Metal 4 indirect-local dispatch path, preserving exact
-partial VS groups and one TCS group per patch. No game-shader lowering
-changes.
+The VS/TCS grids are thread counts, not threadgroup counts. Use the
+existing Metal 4 indirect-local dispatch path, preserving exact partial
+VS groups and one TCS group per patch. No game-shader lowering changes.
 
 diff --git a/src/kosmickrisp/libkk/kk_tessellation.cl b/src/kosmickrisp/libkk/kk_tessellation.cl
 index bb2d06e..52d4c0d 100644

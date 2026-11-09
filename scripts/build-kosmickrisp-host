@@ -185,12 +185,18 @@ gpu_trigger_header_sha256=316ba724c8492e2d10baec6967e2fc8dca6290028914a3c8f77a62
 gpu_trigger_test=${LIMEN_KOSMICKRISP_TEST_GPU_TRIGGER:-0}
 # codegen-class: patches/kosmickrisp/0177-capture-test-single-tess-draw.patch diagnostic
 tess_capture_patch="$project_dir/patches/kosmickrisp/0177-capture-test-single-tess-draw.patch"
+# codegen-class: patches/kosmickrisp/0178-capture-test-no-counter-heaps.patch diagnostic
+counter_capture_patch="$project_dir/patches/kosmickrisp/0178-capture-test-no-counter-heaps.patch"
+# codegen-class: patches/kosmickrisp/0179-capture-test-no-metal-archives.patch diagnostic
+archive_capture_patch="$project_dir/patches/kosmickrisp/0179-capture-test-no-metal-archives.patch"
+archive_capture_patch_sha256=c580951bdc9509bf88b1d98628edda2b2f90c6f6fb9704e004d54caf671db6cd
+counter_capture_patch_sha256=5b81d83ec0ca9fcbbfee8145f4af77a0744af5794fc99fa244942eb5c97e5140
 tess_capture_patch_sha256=5e61bf05ff641e45279b942e66525e3a3de21dca27f5ad0bd4e8514b20b96664
 # Only internal dispatch arguments/scheduling change; cached game AIR/MSL and
 # its ABI are unchanged. The precompiled libkk is rebuilt into this driver.
 # codegen-class: patches/kosmickrisp/0180-tess-indirect-thread-grids.patch diagnostic
 tess_indirect_patch="$project_dir/patches/kosmickrisp/0180-tess-indirect-thread-grids.patch"
-tess_indirect_patch_sha256=81f74aeaefb023077c7e569a40b368774acf5c29ead0854d3d4f981b5090ef5a
+tess_indirect_patch_sha256=cca063a6f852734fdece2d2d6c3ab07407a4ddc16f2639299a5aac6c94e36b67
 msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
 msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
 msc_patch_sha256=c7994264fff9f1d3439c5be511b51267ad0c578aa8c69e3282f4cb33a048c3f5
@@ -1192,6 +1198,12 @@ if test -n "$msc_sdk"; then
         test "$(shasum -a 256 "$tess_capture_patch" | awk '{print $1}')" = "$tess_capture_patch_sha256" || exit 1
         git -C "$build_source_dir" apply --check "$tess_capture_patch"
         git -C "$build_source_dir" apply "$tess_capture_patch"
+        test "$(shasum -a 256 "$counter_capture_patch" | awk '{print $1}')" = "$counter_capture_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$counter_capture_patch"
+        git -C "$build_source_dir" apply "$counter_capture_patch"
+        test "$(shasum -a 256 "$archive_capture_patch" | awk '{print $1}')" = "$archive_capture_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$archive_capture_patch"
+        git -C "$build_source_dir" apply "$archive_capture_patch"
         cp "$gpu_trigger_header" "$build_source_dir/src/kosmickrisp/bridge/limen_gpu_trigger.h"
         expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/limen_gpu_trigger.h src/kosmickrisp/bridge/mtl_device.m src/kosmickrisp/bridge/mtl_command_buffer.m | LC_ALL=C sort -u)
         OBJCFLAGS="${OBJCFLAGS:-} -DLIMEN_KK_TEST_GPU_TRIGGER=1"
@@ -1523,6 +1535,7 @@ test -z "$msc_sdk" || printf 'encoder_stats_patch_sha256=%s\n' "$encoder_stats_p
 test -z "$msc_sdk" || printf 'heap_samples_patch_sha256=%s\ngpu_trigger_test=%s\n' "$heap_samples_patch_sha256" "$gpu_trigger_test" >> "$output_dir/build.lock"
 if test "$gpu_trigger_test" = 1; then
     printf 'gpu_trigger_patch_sha256=%s\ngpu_trigger_header_sha256=%s\n' "$gpu_trigger_patch_sha256" "$gpu_trigger_header_sha256" >> "$output_dir/build.lock"
+    printf 'counter_capture_patch_sha256=%s\narchive_capture_patch_sha256=%s\n' "$counter_capture_patch_sha256" "$archive_capture_patch_sha256" >> "$output_dir/build.lock"
     printf 'tess_capture_patch_sha256=%s\n' "$tess_capture_patch_sha256" >> "$output_dir/build.lock"
 fi
 test -z "$msc_sdk" || printf 'tess_batch_patch_sha256=%s\n' "$tess_batch_patch_sha256" >> "$output_dir/build.lock"
