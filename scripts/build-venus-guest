@@ -234,6 +234,10 @@ experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
 present_wait_patch="$project_dir/patches/mesa/0032-venus-opt-in-present-wait.patch"
 test "$(shasum -a 256 "$present_wait_patch" | awk '{print $1}')" = f38e47e32e321edf80e015b26198287706d911f29e1c2792b8793999d1f09b74 || exit 1
 patches="$patches $present_wait_patch"
+zero_area_patch="$project_dir/patches/mesa/0033-wsi-reject-zero-area-swapchains.patch"
+test "$(shasum -a 256 "$zero_area_patch" | awk '{print $1}')" = c70e5be0d40623e0760867b8ea8cfe62fa42f2b54b520ab3c3ac12008ae55d0e || exit 1
+patches="$patches $zero_area_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/vulkan/wsi/wsi_common.c | LC_ALL=C sort -u)
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
     case "$experimental_root" in

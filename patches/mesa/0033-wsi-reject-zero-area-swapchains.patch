@@ -1,0 +1,29 @@
+From: Limen contributors
+Subject: [PATCH] wsi: reject zero-area swapchains before allocating images
+
+A minimized Wine client can request a 0 x 0 swapchain. Do not forward that
+extent into driver image allocation: Metal asserts on a zero-sized texture,
+aborting the isolated renderer. Treat it as an out-of-date surface so the
+client can recreate after restore. Check the effective extent, including a
+forced currentExtent. No valid, nonzero swapchain changes.
+
+
+# codegen-class: runtime-only
+
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -1456,6 +1456,13 @@ wsi_CreateSwapchainKHR(VkDevice _device,
+          info.imageExtent = caps2.surfaceCapabilities.currentExtent;
+    }
+ 
++   /* A minimized client may race surface-size changes. Never allocate a
++    * zero-sized image (in particular, Metal rejects zero-sized textures).
++    * Leave the old chain owned by the caller, ready for restore/recreate.
++    */
++   if (!info.imageExtent.width || !info.imageExtent.height)
++      return VK_ERROR_OUT_OF_DATE_KHR;
++
+    /* Ignore DEFERRED_MEMORY_ALLOCATION_BIT. Would require deep plumbing to be able to take advantage of it.
+     * bool deferred_allocation = pCreateInfo->flags & VK_SWAPCHAIN_CREATE_DEFERRED_MEMORY_ALLOCATION_BIT_EXT;
+     */

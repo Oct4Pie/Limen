@@ -22,6 +22,9 @@ pub struct GraphicsCatalogue {
     pub venus_descriptor_batch_apps: BTreeMap<String, bool>,
     #[serde(default)]
     pub venus_loader_trace: bool,
+    /// Pipeline policy; title entries replace this for private A/B checks.
+    #[serde(default)]
+    pub presentation_defaults: PresentationPolicy,
     /// Private, restart-only qualification choices keyed by canonical Steam `AppID`.
     #[serde(default)]
     pub presentation_apps: BTreeMap<String, PresentationPolicy>,

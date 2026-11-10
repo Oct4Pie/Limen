@@ -164,8 +164,13 @@ def selection(path, app_id):
                 or set(policy) - {'present_wait', 'd3d12_overlap'}
                 or any(type(value) is not bool for value in policy.values())):
             raise ValueError('invalid title presentation policy')
-    if 'presentation_apps' in snapshot:
-        policy = policies.get(app_id, {})
+    presentation_defaults = snapshot.get('presentation_defaults', {})
+    if (not isinstance(presentation_defaults, dict)
+            or set(presentation_defaults) - {'present_wait', 'd3d12_overlap'}
+            or any(type(value) is not bool for value in presentation_defaults.values())):
+        raise ValueError('invalid default presentation policy')
+    if 'presentation_apps' in snapshot or 'presentation_defaults' in snapshot:
+        policy = policies.get(app_id, presentation_defaults)
         exports['LIMEN_VENUS_PRESENT_WAIT'] = 'true' if policy.get('present_wait', False) else 'false'
         exports['LIMEN_VKD3D_OVERLAP'] = '1' if policy.get('d3d12_overlap', False) else '0'
         if policy.get('present_wait', False) or policy.get('d3d12_overlap', False):

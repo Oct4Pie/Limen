@@ -34,6 +34,23 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_pipeline_overlap_defaults_and_explicit_title_off(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'routes.json'
+            snapshot = snapshot_v3(dict.fromkeys(MODULE['KEYS'], ''))
+            snapshot['presentation_defaults'] = {'d3d12_overlap': True, 'present_wait': False}
+            snapshot['presentation_apps'] = {'2231770': {'d3d12_overlap': False}}
+            path.write_text(json.dumps(snapshot))
+            self.assertEqual(MODULE['selection'](path, '7')['LIMEN_VKD3D_OVERLAP'], '1')
+            self.assertEqual(MODULE['selection'](path, '7')['VKD3D_SWAPCHAIN_LATENCY_FRAMES'], '2')
+            self.assertEqual(MODULE['selection'](path, '7')['LIMEN_VENUS_PRESENT_WAIT'], 'false')
+            self.assertEqual(MODULE['selection'](path, '2231770')['LIMEN_VKD3D_OVERLAP'], '0')
+            for invalid in [True, [], {'d3d12_overlap': 1}, {'unknown': True}]:
+                snapshot['presentation_defaults'] = invalid
+                path.write_text(json.dumps(snapshot))
+                with self.assertRaises(ValueError):
+                    MODULE['selection'](path, '7')
+
     def test_presentation_policy_is_per_title_typed_and_clears_other_titles(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'routes.json'

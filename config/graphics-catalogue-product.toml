@@ -3,6 +3,7 @@ default_stack = "dxvk-moltenvk"
 venus_descriptor_batch = false
 venus_descriptor_batch_apps = {}
 venus_loader_trace = false
+presentation_defaults = { present_wait = false, d3d12_overlap = false } # Lifecycle acceptance pending.
 presentation_apps = {} # Steam AppID -> { present_wait = bool, d3d12_overlap = bool }; private qualification, default off.
 
 [compilation_defaults]
