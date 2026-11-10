@@ -673,7 +673,9 @@ cp -a "$media_plugins/source" "$media_plugins/build.lock" \
 ln -s limen-proton-media-plugins "$stage/usr/share/doc/limen-system-media-asf"
 (cd "$media_wine" && shasum -a 256 -c artifacts.sha256 >/dev/null)
 for arch in aarch64-windows i386-windows aarch64-unix; do
-    cp -a "$media_wine/$arch/." "$stage/opt/limen/proton/files/lib/wine/$arch/"
+    # A fresh Proton redist marks its DLLs read-only. Replace these generated
+    # staging files rather than relying on write access to the old inode.
+    cp -af "$media_wine/$arch/." "$stage/opt/limen/proton/files/lib/wine/$arch/"
 done
 install -d "$stage/usr/share/doc/limen-proton-media-wine"
 cp -a "$media_wine/source" "$media_wine/build.lock" \
