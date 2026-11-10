@@ -334,6 +334,32 @@ pub fn build_bundle_launch_plan(
         artifacts.virgl_render_server.clone_from(server);
     }
     let mut environment = graphics_environment(&resolved.option_values, &artifacts);
+    if catalogue.venus_loader_trace {
+        environment.insert("DYLD_PRINT_LIBRARIES".into(), "1".into());
+    }
+    environment.insert(
+        "LIMEN_VKR_DESCRIPTOR_BATCH".into(),
+        u8::from(catalogue.venus_descriptor_batch.unwrap_or(false))
+            .to_string()
+            .into(),
+    );
+    environment.insert(
+        "LIMEN_VKR_DESCRIPTOR_BATCH_APPS".into(),
+        catalogue
+            .venus_descriptor_batch_apps
+            .iter()
+            .map(|(name, enabled)| {
+                let hash = name
+                    .bytes()
+                    .fold(14_695_981_039_346_656_037_u64, |hash, b| {
+                        (hash ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
+                    });
+                format!("{hash:016x}={}", u8::from(*enabled))
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+            .into(),
+    );
     if let Some(control) = request
         .shared_folders
         .iter()
@@ -2651,10 +2677,16 @@ mod tests {
             .parent()
             .unwrap()
             .join("Resources/config/graphics-catalogue.toml");
-        let source = std::fs::read_to_string(&path).unwrap().replace(
-            "indirect_count_vertex_apps = {}",
-            "indirect_count_vertex_apps = { \"limen-draw-count-probe\" = false }",
-        );
+        let source = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                "indirect_count_vertex_apps = {}",
+                "indirect_count_vertex_apps = { \"limen-draw-count-probe\" = false }",
+            )
+            .replace(
+                "venus_descriptor_batch_apps = {}",
+                "venus_descriptor_batch_apps = { \"limen-draw-count-probe\" = false }",
+            );
         std::fs::write(&path, &source).unwrap();
         let catalogue = GraphicsCatalogue::from_toml(&source).unwrap();
         let stack = catalogue
@@ -2683,6 +2715,16 @@ mod tests {
             plan.environment
                 .get(&OsString::from("LIMEN_KK_INDIRECT_COUNT_VERTEX")),
             Some(&OsString::from("1"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_VKR_DESCRIPTOR_BATCH")),
+            Some(&OsString::from("0"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_VKR_DESCRIPTOR_BATCH_APPS")),
+            Some(&OsString::from("0e10199883a4aff2=0"))
         );
     }
 

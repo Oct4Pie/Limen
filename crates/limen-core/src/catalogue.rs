@@ -15,6 +15,13 @@ pub struct GraphicsCatalogue {
     pub default_stack: String,
     #[serde(default)]
     pub compilation_defaults: CompilationDefaults,
+    /// Venus host decoder scheduling, shared by all host Vulkan drivers.
+    #[serde(default)]
+    pub venus_descriptor_batch: Option<bool>,
+    #[serde(default)]
+    pub venus_descriptor_batch_apps: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub venus_loader_trace: bool,
     #[serde(default)]
     pub default_api_stacks: BTreeMap<GraphicsApiFamily, String>,
     #[serde(default)]
@@ -198,7 +205,20 @@ impl GraphicsCatalogue {
         Ok(())
     }
 
+    fn validate_renderer_policy(&self) -> Result<(), CatalogueError> {
+        if self.venus_descriptor_batch_apps.len() > 64
+            || self
+                .venus_descriptor_batch_apps
+                .keys()
+                .any(|name| name.is_empty() || name.len() > 256 || name.contains('\0'))
+        {
+            return Err(CatalogueError::InvalidRendererPolicy);
+        }
+        Ok(())
+    }
+
     fn validate_api_defaults(&self) -> Result<(), CatalogueError> {
+        self.validate_renderer_policy()?;
         for (api, id) in &self.default_api_stacks {
             if !self.stacks.iter().any(|stack| {
                 &stack.id == id && stack.launchable && stack.requirements.api_families.contains(api)
@@ -549,6 +569,8 @@ pub struct GraphicsStackAvailability {
 
 #[derive(Debug, Error)]
 pub enum CatalogueError {
+    #[error("invalid renderer scheduling policy")]
+    InvalidRendererPolicy,
     #[error("invalid graphics catalogue TOML: {0}")]
     Toml(#[from] toml::de::Error),
     #[error("graphics catalogue schema {0} is unsupported; expected 2")]
@@ -588,6 +610,29 @@ mod tests {
     use std::collections::BTreeMap;
 
     const CATALOGUE: &str = include_str!("../../../config/graphics-catalogue.toml");
+
+    #[test]
+    fn venus_descriptor_policy_bounds_application_names() {
+        for name in ["", "\\u0000", &"a".repeat(257)] {
+            let source = CATALOGUE.replace(
+                "venus_descriptor_batch_apps = {}",
+                &format!("venus_descriptor_batch_apps = {{ \"{name}\" = false }}"),
+            );
+            assert!(GraphicsCatalogue::from_toml(&source).is_err());
+        }
+        let names = (0..65)
+            .map(|i| format!("\"app{i}\" = false"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let source = CATALOGUE.replace(
+            "venus_descriptor_batch_apps = {}",
+            &format!("venus_descriptor_batch_apps = {{ {names} }}"),
+        );
+        assert!(matches!(
+            GraphicsCatalogue::from_toml(&source),
+            Err(CatalogueError::InvalidRendererPolicy)
+        ));
+    }
 
     #[test]
     fn metal_task_budget_rejects_values_above_the_driver_limit() {

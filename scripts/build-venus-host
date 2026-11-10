@@ -11,6 +11,11 @@ test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 50bf2905a9ec210c
 build_dir="$source_dir/build-limen"
 tool_dir="$project_dir/build/tools/meson"
 revision=a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
+# codegen-class: patches/virglrenderer/0053-batch-descriptor-decode.patch diagnostic
+descriptor_decode_patch="$project_dir/patches/virglrenderer/0053-batch-descriptor-decode.patch"
+descriptor_decode_patch_sha256=0c19869e447cf579395636fe102c6f51701b1af351ed11787bb50d08193d1aad
+descriptor_decode_header="$project_dir/tools/limen_vkr_decode.h"
+descriptor_decode_header_sha256=a5578828882382c08a85966b49048010a0c0bc867106347d9616311fb915dd7f
 scanout_patch="$project_dir/patches/virglrenderer/0001-native-metal-scanout-without-egl.patch"
 scanout_patch_sha256=505bb55cd9e5db8dc2a96575a27233e73a073cebc7bfd22534647475457981ed
 worker_death_patch="$project_dir/patches/virglrenderer/0003-export-render-server-health.patch"
@@ -227,6 +232,11 @@ if test ! -d "$source_dir/.git"; then
     git -C "$source_dir" checkout "$revision"
 fi
 test "$(shasum -a 256 "$compilation_policy_patch" | awk '{print $1}')" = "$compilation_policy_patch_sha256" || exit 1
+test "$(shasum -a 256 "$descriptor_decode_patch" | awk '{print $1}')" = "$descriptor_decode_patch_sha256" || exit 1
+test "$(shasum -a 256 "$descriptor_decode_header" | awk '{print $1}')" = "$descriptor_decode_header_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$descriptor_decode_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$descriptor_decode_patch"
+fi
 # The hardening backports were applied last, so peel them first.
 for record in $hardening_reversed; do
     patch_path="$project_dir/patches/virglrenderer/${record%%|*}"
@@ -492,6 +502,10 @@ for record in $hardening_patches; do
     git -C "$source_dir" apply --check "$patch_path"
     git -C "$source_dir" apply "$patch_path"
 done
+git -C "$source_dir" apply --check "$descriptor_decode_patch"
+git -C "$source_dir" apply "$descriptor_decode_patch"
+cp "$descriptor_decode_header" "$source_dir/src/venus/limen_vkr_decode.h"
+git -C "$source_dir" diff --check
 export LDFLAGS="-L$epoxy_dir/lib -L$angle_dir/lib -Wl,-rpath,$epoxy_dir/lib -Wl,-rpath,$angle_dir/lib"
 
 scanout_patch_actual=$(shasum -a 256 "$scanout_patch" | awk '{print $1}')
@@ -501,6 +515,7 @@ fatal_ring_patch_actual=$(shasum -a 256 "$fatal_ring_patch" | awk '{print $1}')
 stream_proxy_eof_patch_actual=$(shasum -a 256 "$stream_proxy_eof_patch" | awk '{print $1}')
 dependency_inputs=$(
     {
+        shasum -a 256 "$descriptor_decode_patch" "$descriptor_decode_header"
         shasum -a 256 "$timeline_patch" "$timeline_header"
         shasum -a 256 "$compute_trace_patch"
         shasum -a 256 "$compilation_policy_patch" "$compilation_policy_header" "$host_compilation_policy_header"
@@ -551,6 +566,7 @@ python3 "$project_dir/scripts/check-virgl-proxy-liveness"
 printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
 {
     printf 'virglrenderer_revision=%s\nmoltenvk_sha256=%s\n' "$revision" "$moltenvk_sha256"
+    shasum -a 256 "$descriptor_decode_patch" "$descriptor_decode_header"
     shasum -a 256 "$timeline_patch" "$timeline_header"
     shasum -a 256 "$compute_trace_patch"
     shasum -a 256 "$compilation_policy_patch" "$compilation_policy_header" "$host_compilation_policy_header"
