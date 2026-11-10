@@ -15,6 +15,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import stat
+import tempfile
 
 MODULES = (("appwiz.cpl", "addons"), ("mscoree", "metahost"), ("mshtml", "nsembed"))
 ABIS = ("arm64ec", "aarch64", "i386", "x86_64")
@@ -23,6 +25,20 @@ ABIS = ("arm64ec", "aarch64", "i386", "x86_64")
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def replace_payload(source, target):
+    """Replace redist's read-only DLL without leaving a partial staged file."""
+    mode = stat.S_IMODE(target.stat().st_mode)
+    fd, name = tempfile.mkstemp(prefix='.' + target.name + '.', dir=target.parent)
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        shutil.copyfile(source, temporary)
+        temporary.chmod(mode)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def normalize_lock(output):
@@ -79,7 +95,7 @@ def rebuild(build, output, image, jobs, epoch):
             replacements = [p for p in output.rglob(filename)
                             if not p.is_symlink() and p.is_file() and sha(p) == original]
             for path in replacements:
-                shutil.copyfile(source, path)
+                replace_payload(source, path)
             records.append({"path": relative.as_posix(), "sha256": sha(target)})
     record = {"datadir": "/opt/limen/proton/files/share", "files": records,
               "recipe_sha256": sha(Path(__file__)), "source_date_epoch": epoch}

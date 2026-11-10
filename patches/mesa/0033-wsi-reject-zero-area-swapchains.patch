@@ -1,11 +1,13 @@
 From: Limen contributors
-Subject: [PATCH] wsi: reject zero-area swapchains before allocating images
+Subject: [PATCH] wsi/venus: reject zero-area allocations before reaching the host
 
 A minimized Wine client can request a 0 x 0 swapchain. Do not forward that
 extent into driver image allocation: Metal asserts on a zero-sized texture,
 aborting the isolated renderer. Treat it as an out-of-date surface so the
 client can recreate after restore. Check the effective extent, including a
-forced currentExtent. No valid, nonzero swapchain changes.
+forced currentExtent. VKD3D also creates backing images before WSI: reject
+zero extents in Venus image creation too, rather than sending an invalid
+request to Metal. No valid, nonzero image or swapchain changes.
 
 
 # codegen-class: runtime-only
@@ -27,3 +29,20 @@ diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
     /* Ignore DEFERRED_MEMORY_ALLOCATION_BIT. Would require deep plumbing to be able to take advantage of it.
      * bool deferred_allocation = pCreateInfo->flags & VK_SWAPCHAIN_CREATE_DEFERRED_MEMORY_ALLOCATION_BIT_EXT;
      */
+diff --git a/src/virtio/vulkan/vn_image.c b/src/virtio/vulkan/vn_image.c
+--- a/src/virtio/vulkan/vn_image.c
++++ b/src/virtio/vulkan/vn_image.c
+@@ -533,6 +533,13 @@ vn_CreateImage(VkDevice device,
+                VkImage *pImage)
+ {
+    struct vn_device *dev = vn_device_from_handle(device);
++   /* Invalid client extents must not abort the remote Metal worker. */
++   if (!pCreateInfo->extent.width || !pCreateInfo->extent.height ||
++       !pCreateInfo->extent.depth) {
++      *pImage = VK_NULL_HANDLE;
++      return vn_error(dev->instance, VK_ERROR_FORMAT_NOT_SUPPORTED);
++   }
++
+    const VkAllocationCallbacks *alloc =
+       pAllocator ? pAllocator : &dev->base.vk.alloc;
+    const VkExternalMemoryHandleTypeFlagBits renderer_handle_type =

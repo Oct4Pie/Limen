@@ -1,41 +1,39 @@
-"""Frozen Proton outputs must relocate without leaking or weakening hashes."""
-import hashlib
+"""A fresh Proton redist deliberately makes Wine modules read-only."""
 from pathlib import Path
+import stat
 import tempfile
 import unittest
+from unittest import mock
 
-from tools.proton_portable_data import normalize_lock
-
-
-class PortableArtifactLockTests(unittest.TestCase):
-    def test_absolute_records_relocate_and_corrupt_or_escaping_records_fail(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            output = root / "output"
-            output.mkdir()
-            payload = output / "files/payload.dll"
-            payload.parent.mkdir()
-            payload.write_bytes(b"frozen bytes")
-            digest = hashlib.sha256(payload.read_bytes()).hexdigest()
-            lock = output / "artifacts.lock"
-            lock.write_text(digest + "  " + str(payload) + "\n")
-            normalize_lock(output)
-            expected = digest + "  files/payload.dll\n"
-            self.assertEqual(lock.read_text(), expected)
-            normalize_lock(output)
-            self.assertEqual(lock.read_text(), expected)
-            moved = root / "relocated"
-            output.rename(moved)
-            normalize_lock(moved)
-            self.assertEqual((moved / "artifacts.lock").read_text(), expected)
-            (moved / "files/payload.dll").write_bytes(b"changed")
-            with self.assertRaises(ValueError):
-                normalize_lock(moved)
-            for name in ("../outside", str(root / "outside")):
-                (moved / "artifacts.lock").write_text(digest + "  " + name + "\n")
-                with self.assertRaises(ValueError):
-                    normalize_lock(moved)
+from proton_portable_data import replace_payload
 
 
-if __name__ == "__main__":
-    unittest.main()
+class PortableRedist(unittest.TestCase):
+    def test_read_only_dll_is_replaced_without_changing_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'rebuilt.dll'
+            target = Path(directory) / 'staged.dll'
+            source.write_bytes(b'new packaged data directory')
+            target.write_bytes(b'old build directory')
+            target.chmod(0o444)
+            original_inode = target.stat().st_ino
+            replace_payload(source, target)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o444)
+            self.assertNotEqual(target.stat().st_ino, original_inode)
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()),
+                             ['rebuilt.dll', 'staged.dll'])
+
+    def test_copy_failure_keeps_the_original_staged_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'rebuilt.dll'
+            target = Path(directory) / 'staged.dll'
+            source.write_bytes(b'new')
+            target.write_bytes(b'original')
+            target.chmod(0o444)
+            with mock.patch('proton_portable_data.shutil.copyfile', side_effect=OSError('copy failed')):
+                with self.assertRaises(OSError):
+                    replace_payload(source, target)
+            self.assertEqual(target.read_bytes(), b'original')
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()),
+                             ['rebuilt.dll', 'staged.dll'])

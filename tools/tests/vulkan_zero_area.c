@@ -69,6 +69,22 @@ int main(void)
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
         .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE};
+    VkImageCreateInfo image_info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D, .format = format.format,
+        .extent = {64, 64, 1}, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+    for (unsigned i = 0; i < 12; ++i) {
+        image_info.extent = (VkExtent3D){64, 64, 1};
+        if (i % 3 == 0) image_info.extent.width = 0;
+        if (i % 3 == 1) image_info.extent.height = 0;
+        if (i % 3 == 2) image_info.extent.depth = 0;
+        VkImage image = VK_NULL_HANDLE;
+        VkResult result = vkCreateImage(device, &image_info, NULL, &image);
+        printf("zero-image %ux%ux%u: %d\n", image_info.extent.width,
+            image_info.extent.height, image_info.extent.depth, result);
+        if (result != VK_ERROR_FORMAT_NOT_SUPPORTED || image != VK_NULL_HANDLE) return 4;
+    }
     VkSwapchainKHR old;
     CHECK(vkCreateSwapchainKHR(device, &info, NULL, &old));
     info.oldSwapchain = old;
