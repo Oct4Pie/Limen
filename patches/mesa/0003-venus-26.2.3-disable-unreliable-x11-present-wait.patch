@@ -1,15 +1,20 @@
 From: Limen contributors
 Subject: [PATCH] venus: do not advertise unreliable X11 present wait on 26.2.3
 
-Limen presents Venus images through a virtual Xorg scanout. Under an
-uncapped FIFO stream, X Present COMPLETE_NOTIFY does not provide the
+Limen now presents Wine X11 clients through Xwayland under labwc. The
+original failure was on the retired virtual Xorg scanout: under an
+uncapped FIFO stream, X Present COMPLETE_NOTIFY did not provide the
 finite-progress guarantee required by common WSI present wait. DXVK can then
 block its frame-latency thread indefinitely once the queue fills.
 
 Mesa 26.2.3 replaced the old feedback-fence implementation with renderer-backed
 sync objects, so the previous stale-feedback workaround must not be ported.
-This patch retains only the still-relevant fail-closed extension policy: keep
-present IDs but do not expose either optional present-wait contract.
+This patch retains a conservative extension policy pending qualification on the
+current Xwayland/labwc path: keep present IDs but do not expose either optional
+present-wait contract by default. Local 0032 permits a per-process diagnostic
+opt-in; do not remove this default on the strength of a menu test.
+
+None proves finite progress on Limen.
 
 ---
 

@@ -231,6 +231,9 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_frame_timeline.c src/virtio/vulkan/vn_frame_timeline.h \
     src/virtio/vulkan/limen_frame_timeline.h src/virtio/vulkan/vn_device.h | LC_ALL=C sort -u)
 experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
+present_wait_patch="$project_dir/patches/mesa/0032-venus-opt-in-present-wait.patch"
+test "$(shasum -a 256 "$present_wait_patch" | awk '{print $1}')" = f38e47e32e321edf80e015b26198287706d911f29e1c2792b8793999d1f09b74 || exit 1
+patches="$patches $present_wait_patch"
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
     case "$experimental_root" in
@@ -328,7 +331,7 @@ expected_inputs=$(mktemp /tmp/limen-venus-inputs.XXXXXX)
         'platforms=x11,wayland' \
         'gallium-drivers=' \
         'opengl=false' \
-        'present_wait=disabled-fail-closed' \
+        'present_wait=process-opt-in-default-off' \
         "wsi_throttle_fence=$wsi_fence_strategy"
     shasum -a 256 "$0" "$builder_dockerfile" "$compilation_policy_header" "$timeline_header" $patches
 } >"$expected_inputs"
@@ -468,7 +471,7 @@ PY
     printf 'builder_image_id=%s\n' "$builder_id"
     printf 'architecture=aarch64-linux-gnu\n'
     printf 'platforms=x11,wayland\n'
-    printf 'present_wait=disabled-fail-closed\n'
+    printf 'present_wait=process-opt-in-default-off\n'
     printf 'wsi_throttle_fence=%s\n' "$wsi_fence_strategy"
     printf 'driver=%s\n' "$description"
 } >"$output_dir/build.lock"

@@ -34,6 +34,27 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_presentation_policy_is_per_title_typed_and_clears_other_titles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'routes.json'
+            profiles = dict.fromkeys(MODULE['KEYS'], '')
+            snapshot = snapshot_v3(profiles)
+            snapshot['presentation_apps'] = {'2231770': {'present_wait': True, 'd3d12_overlap': False}}
+            path.write_text(json.dumps(snapshot))
+            selected = MODULE['selection'](path, '2231770')
+            self.assertEqual(selected['LIMEN_VENUS_PRESENT_WAIT'], 'true')
+            self.assertEqual(selected['LIMEN_VKD3D_OVERLAP'], '0')
+            self.assertEqual(selected['VKD3D_SWAPCHAIN_LATENCY_FRAMES'], '2')
+            other = MODULE['selection'](path, '7')
+            self.assertEqual(other['LIMEN_VENUS_PRESENT_WAIT'], 'false')
+            self.assertEqual(other['LIMEN_VKD3D_OVERLAP'], '0')
+            for invalid in [{'2231770': {'present_wait': 'true'}}, {'01': {}}, {'4294967296': {}},
+                            {'7': {'unknown': False}}, []]:
+                snapshot['presentation_apps'] = invalid
+                path.write_text(json.dumps(snapshot))
+                with self.assertRaises(ValueError):
+                    MODULE['selection'](path, '2231770')
+
     def test_detroit_submit_serialization_is_per_title_on_both_lanes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'routes.json'

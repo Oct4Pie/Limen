@@ -155,6 +155,21 @@ def selection(path, app_id):
         exports['LIMEN_VULKAN_LANE'] = lane
         exports['LIMEN_GRAPHICS_POLICY_GENERATION'] = str(generation)
     exports |= compatibility_exports(options)
+    policies = snapshot.get('presentation_apps', {})
+    if not isinstance(policies, dict) or len(policies) > 64:
+        raise ValueError('invalid presentation policy map')
+    for policy_id, policy in policies.items():
+        if (not isinstance(policy_id, str) or not re.fullmatch(r'[1-9][0-9]{0,9}', policy_id)
+                or int(policy_id) > 0xffffffff or not isinstance(policy, dict)
+                or set(policy) - {'present_wait', 'd3d12_overlap'}
+                or any(type(value) is not bool for value in policy.values())):
+            raise ValueError('invalid title presentation policy')
+    if 'presentation_apps' in snapshot:
+        policy = policies.get(app_id, {})
+        exports['LIMEN_VENUS_PRESENT_WAIT'] = 'true' if policy.get('present_wait', False) else 'false'
+        exports['LIMEN_VKD3D_OVERLAP'] = '1' if policy.get('d3d12_overlap', False) else '0'
+        if policy.get('present_wait', False) or policy.get('d3d12_overlap', False):
+            exports['VKD3D_SWAPCHAIN_LATENCY_FRAMES'] = '2'
     # Detroit overlaps native submissions to one VkQueue under Proton/FEX. Keep
     # its scratch/sequence transaction together; don't affect other titles.
     if app_id == '1224230':

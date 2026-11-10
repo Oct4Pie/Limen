@@ -4,6 +4,7 @@ Continuous arrivals never time out: the old branch leaves all bytes buffered.
 The patched branch must publish each 15-second batch, retaining the idle flush.
 """
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +14,28 @@ REVISION = '212991fc2c266bc0d59f4c4ce8f80f7126508d71'
 
 
 class Vkd3dCacheFlushTests(unittest.TestCase):
+    def test_candidate_staging_applies_and_verifies_patches_inside_limen(self):
+        original = subprocess.check_output([
+            'git', '-C', str(ROOT / 'build/upstream/proton/vkd3d-proton'),
+            'show', REVISION + ':libs/vkd3d/cache.c'], text=True)
+        builder = (ROOT / 'scripts/build-vkd3d-proton-candidate').read_text()
+        stage = builder[builder.index('rsync -a --exclude=.git'):builder.index('mkdir -p "$build_dir"')]
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
+            base = Path(temporary)
+            source = base / 'source/libs/vkd3d/cache.c'
+            source.parent.mkdir(parents=True)
+            source.write_text(original)
+            destination = base / 'staged'
+            destination.mkdir()
+            environment = dict(os.environ, source_dir=str(base / 'source'), stage_source=str(destination),
+                               checkpoint_patch=str(ROOT / 'patches/proton/0013-vkd3d-time-bound-cache-flush.patch'),
+                               overlap_patch='')
+            subprocess.run(['sh', '-ec', stage], env=environment, check=True)
+            self.assertNotEqual((destination / 'libs/vkd3d/cache.c').read_text(), original)
+            scope = subprocess.check_output(['git', '-C', str(destination), 'rev-parse',
+                                             '--show-toplevel'], text=True).strip()
+            self.assertEqual(Path(scope).resolve(), destination.resolve())
+
     def test_continuous_work_and_idle_flush_before_after(self):
         original = subprocess.check_output([
             'git', '-C', str(ROOT / 'build/upstream/proton/vkd3d-proton'),

@@ -16,8 +16,34 @@ revision=3b10bd7a7ec6a7347e616cf8bea59333afec2255
 checkpoint_patch="$project_dir/patches/proton/0013-vkd3d-time-bound-cache-flush.patch"
 checkpoint_patch_sha256=$(shasum -a 256 "$checkpoint_patch" | awk '{print $1}')
 version=3.0.1
+qualification_contract=vkd3d-proton-3.0.1-3b10bd7a
 sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
 jobs=${LIMEN_BUILD_JOBS:-2}
+overlap_patch=
+overlap_patch_sha256=none
+if test "${1:-}" = --present-diagnostic; then
+    test "$#" = 2 || { echo 'usage: build-vkd3d-proton-candidate --present-diagnostic ABSOLUTE_RESULTS_DIR' >&2; exit 2; }
+    diagnostic_root=$(python3 - "$project_dir/build/results" "$2" <<'PY'
+from pathlib import Path
+import sys
+base, output = map(Path, sys.argv[1:])
+assert output.is_absolute() and output.resolve().is_relative_to(base.resolve()) and output.resolve() != base.resolve()
+print(output.resolve())
+PY
+)
+    source_dir="$project_dir/build/upstream/proton/vkd3d-proton"
+    revision=212991fc2c266bc0d59f4c4ce8f80f7126508d71
+    version=3.0-limen-present-diagnostic
+    qualification_contract=limen-present-diagnostic-212991fc-default-off
+    build_dir="$diagnostic_root/build"
+    output_dir="$diagnostic_root/driver"
+    overlap_patch="$project_dir/patches/proton/0023-vkd3d-bounded-frame-overlap.patch"
+    overlap_patch_sha256=4c20ad5e1e28233fdacd3e233fd80697c7de8ae631a53b39bc3bc397a8d53e2f
+    test "$(shasum -a 256 "$overlap_patch" | awk '{print $1}')" = "$overlap_patch_sha256" || exit 1
+elif test "$#" != 0; then
+    echo 'usage: build-vkd3d-proton-candidate [--present-diagnostic ABSOLUTE_RESULTS_DIR]' >&2
+    exit 2
+fi
 
 case "$jobs" in
     ''|*[!0-9]*|0)
@@ -45,7 +71,7 @@ mkdir -p \
     "$project_dir/build/build" \
     "$project_dir/build/runtime"
 
-if test ! -d "$source_dir/.git"; then
+if test ! -e "$source_dir/.git"; then
     mkdir -p "$source_dir"
     git -C "$source_dir" init -q
     git -C "$source_dir" remote add origin https://github.com/HansKristian-Work/vkd3d-proton.git
@@ -83,6 +109,7 @@ build_inputs=$(
             "profile_sha256=$profile_sha256" \
             "builder_sha256=$builder_sha256" \
             "checkpoint_patch_sha256=$checkpoint_patch_sha256" \
+            "overlap_patch_sha256=$overlap_patch_sha256" \
             'meson=--buildtype plain --strip -Denable_tests=false'
         git -C "$source_dir" submodule status --recursive
     } | shasum -a 256 | awk '{print $1}'
@@ -99,8 +126,17 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 rsync -a --exclude=.git "$source_dir/" "$stage_source/"
+# Give patch application an explicit source root independent of the enclosing
+# Limen worktree; verify the applied stack before handing it to the compiler.
+git -C "$stage_source" init -q
 git -C "$stage_source" apply --check "$checkpoint_patch"
 git -C "$stage_source" apply "$checkpoint_patch"
+git -C "$stage_source" apply --reverse --check "$checkpoint_patch"
+if test -n "$overlap_patch"; then
+    git -C "$stage_source" apply --check "$overlap_patch"
+    git -C "$stage_source" apply "$overlap_patch"
+    git -C "$stage_source" apply --reverse --check "$overlap_patch"
+fi
 mkdir -p "$build_dir"
 
 build_log="$build_dir/build.log"
@@ -143,6 +179,12 @@ for dll in d3d12.dll d3d12core.dll; do
         exit 1
     }
 done
+if test -n "$overlap_patch"; then
+    strings "$dll_dir/d3d12core.dll" | grep -q 'LIMEN_PRESENT_COMPLETE' || {
+        echo 'diagnostic DLL is missing present instrumentation; refusing to publish' >&2
+        exit 1
+    }
+fi
 install -m 0644 "$source_dir/LICENSE" "$stage_output/LICENSE"
 install -m 0644 "$source_dir/VP_D3D12_VKD3D_PROTON_profile.json" \
     "$stage_output/VP_D3D12_VKD3D_PROTON_profile.json"
@@ -150,9 +192,10 @@ install -m 0644 "$source_dir/VP_D3D12_VKD3D_PROTON_profile.json" \
     printf 'vkd3d_version=%s\n' "$version"
     printf 'vkd3d_revision=%s\n' "$revision"
     printf 'checkpoint_patch_sha256=%s\n' "$checkpoint_patch_sha256"
+    printf 'overlap_patch_sha256=%s\n' "$overlap_patch_sha256"
     printf 'abi=arm64ec-chpe\n'
     printf 'status=experimental-upstream-d3d12-candidate\n'
-    printf 'qualification_contract=vkd3d-proton-3.0.1-3b10bd7a\n'
+    printf 'qualification_contract=%s\n' "$qualification_contract"
     printf 'sdk=%s\n' "$sdk"
     printf 'source_date_epoch=%s\n' "$source_date_epoch"
     printf 'build_inputs_sha256=%s\n' "$build_inputs"

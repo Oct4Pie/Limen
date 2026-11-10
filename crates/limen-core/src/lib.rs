@@ -43,7 +43,7 @@ pub use catalogue::{
     ArtifactManifestDefinition, CatalogueError, CompilationDefaults, GraphicsCatalogue,
     GraphicsCatalogueReport, GraphicsOption, GraphicsStack, GraphicsStackAvailability,
     GraphicsStackRequirements, GraphicsStackStatus, HostVulkanLaneDefinition,
-    PipelineGuestCreation, ShaderCompiler,
+    PipelineGuestCreation, PresentationPolicy, ShaderCompiler,
 };
 pub use disk_space::{
     DISK_SPACE_PREFIX, DISK_SPACE_RESERVE_BYTES, DISK_SPACE_RETRY_BYTES, DISK_SPACE_WARNING_BYTES,

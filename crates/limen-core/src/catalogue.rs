@@ -22,6 +22,9 @@ pub struct GraphicsCatalogue {
     pub venus_descriptor_batch_apps: BTreeMap<String, bool>,
     #[serde(default)]
     pub venus_loader_trace: bool,
+    /// Private, restart-only qualification choices keyed by canonical Steam `AppID`.
+    #[serde(default)]
+    pub presentation_apps: BTreeMap<String, PresentationPolicy>,
     #[serde(default)]
     pub default_api_stacks: BTreeMap<GraphicsApiFamily, String>,
     #[serde(default)]
@@ -36,6 +39,13 @@ pub struct GraphicsCatalogue {
     #[serde(default)]
     pub qualification_contracts: BTreeMap<String, BackendRequirements>,
     pub stacks: Vec<GraphicsStack>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PresentationPolicy {
+    pub present_wait: bool,
+    pub d3d12_overlap: bool,
 }
 
 /// Product policy; per-app overrides inherit these values when reset.
@@ -206,6 +216,14 @@ impl GraphicsCatalogue {
     }
 
     fn validate_renderer_policy(&self) -> Result<(), CatalogueError> {
+        if self.presentation_apps.len() > 64
+            || self.presentation_apps.keys().any(|id| {
+                id.parse::<u32>()
+                    .map_or(true, |number| number == 0 || number.to_string() != *id)
+            })
+        {
+            return Err(CatalogueError::InvalidRendererPolicy);
+        }
         if self.venus_descriptor_batch_apps.len() > 64
             || self
                 .venus_descriptor_batch_apps
@@ -610,6 +628,24 @@ mod tests {
     use std::collections::BTreeMap;
 
     const CATALOGUE: &str = include_str!("../../../config/graphics-catalogue.toml");
+
+    #[test]
+    fn presentation_policy_accepts_only_bounded_canonical_steam_ids() {
+        for id in ["0", "01", "-1", "4294967296", "game.exe"] {
+            let source = CATALOGUE.replace(
+                "presentation_apps = {}",
+                &format!("presentation_apps = {{ \"{id}\" = {{ present_wait = true }} }}"),
+            );
+            assert!(GraphicsCatalogue::from_toml(&source).is_err());
+        }
+        let source = CATALOGUE.replace(
+            "presentation_apps = {}",
+            "presentation_apps = { \"2231770\" = { d3d12_overlap = true } }",
+        );
+        let catalogue = GraphicsCatalogue::from_toml(&source).unwrap();
+        assert!(catalogue.presentation_apps["2231770"].d3d12_overlap);
+        assert!(!catalogue.presentation_apps["2231770"].present_wait);
+    }
 
     #[test]
     fn venus_descriptor_policy_bounds_application_names() {
