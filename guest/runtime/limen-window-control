@@ -406,7 +406,7 @@ class SteamLauncher:
                 }
         self.children = active
 
-    def launch(self, request):
+    def launch(self, request, bridge=None):
         app_id, request_id = request.get('app_id'), request.get('request_id')
         if type(app_id) is not int or not 0 < app_id <= 0xffffffff:
             raise ValueError('Steam AppID must be a nonzero 32-bit integer')
@@ -418,6 +418,20 @@ class SteamLauncher:
         if self.result and self.result['request_id'] == request_id:
             if self.result['app_id'] != app_id:
                 raise ValueError('Steam launch request identity was reused')
+            return
+        # A second URI launch creates Steam's error dialog behind a fullscreen
+        # game. Use the compositor's exact Steam class, including minimized
+        # windows, to restore the running game instead. No title guessing.
+        windows = getattr(bridge, 'windows', {})
+        matching = [w for w in windows.values()
+                    if w.get('app_id') == f'steam_app_{app_id}']
+        if matching:
+            target = next((w for w in matching if w.get('active')), matching[0])
+            bridge.request({'action': 'activate', 'id': target['id']})
+            self.result = {
+                'request_id': request_id, 'app_id': app_id, 'error': False,
+                'message': 'Switched to the running app.',
+            }
             return
         if len(self.children) >= 8:
             raise ValueError('Steam is still opening an app. Check Steam in Limen.')
@@ -682,7 +696,7 @@ class WindowService:
                 w.get('fullscreen', False) and not w.get('minimized', False)
                 for w in windows.values())
             if launching:
-                self.steam.launch(request)
+                self.steam.launch(request, self.bridge)
             self.steam.poll()
             report['steam_launch_supported'] = True
             report['steam_launch_result'] = self.steam.result

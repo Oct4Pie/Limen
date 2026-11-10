@@ -233,6 +233,30 @@ class AppChooserTests(unittest.TestCase):
             catalogue.poll.assert_called_once()
 
 
+class RunningSteamGameTests(unittest.TestCase):
+    def test_repeat_launch_restores_minimized_game_without_another_uri(self):
+        bridge = unittest.mock.Mock()
+        bridge.windows = {17: dict(id='epoch:17', app_id='steam_app_2231770',
+                                  active=False, minimized=True)}
+        launcher = CONTROL.SteamLauncher()
+        with patch.object(CONTROL.os, 'getuid', return_value=1000), \
+             patch.object(CONTROL.subprocess, 'Popen') as spawn:
+            launcher.launch(dict(app_id=2231770, request_id=1), bridge)
+        bridge.request.assert_called_once_with(dict(action='activate', id='epoch:17'))
+        spawn.assert_not_called()
+        self.assertFalse(launcher.result['error'])
+        self.assertEqual(launcher.result['app_id'], 2231770)
+
+    def test_running_window_cannot_bypass_launch_validation(self):
+        bridge = unittest.mock.Mock()
+        bridge.windows = {17: dict(id='epoch:17', app_id='steam_app_2231770')}
+        with patch.object(CONTROL.os, 'getuid', return_value=1000):
+            for app_id, request_id in [(True, 1), (2231770, 0), (2231770, True)]:
+                with self.assertRaises(ValueError):
+                    CONTROL.SteamLauncher().launch(dict(app_id=app_id, request_id=request_id), bridge)
+        bridge.request.assert_not_called()
+
+
 class WindowControlTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
