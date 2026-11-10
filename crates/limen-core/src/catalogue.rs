@@ -685,6 +685,8 @@ mod tests {
     fn parses_the_shared_user_facing_catalogue() {
         let catalogue = GraphicsCatalogue::from_toml(CATALOGUE).unwrap();
         assert_eq!(catalogue.default_stack, "dxvk-moltenvk");
+        assert!(catalogue.presentation_defaults.d3d12_overlap);
+        assert!(!catalogue.presentation_defaults.present_wait);
         assert_eq!(
             catalogue.default_api_stacks[&GraphicsApiFamily::Vulkan],
             "venus-kosmickrisp"
