@@ -24,6 +24,20 @@ from tools import graphics_provenance as gate
 
 
 class GraphicsProvenanceTests(unittest.TestCase):
+    def test_production_kk_lock_needs_runtime_fixes_but_not_capture_tests(self):
+        required = gate.recipe_patches('build-kosmickrisp-host', gate.KK_NONDEFAULT_PATCHES)
+        names = {p.name for p in required}
+        self.assertFalse(names.intersection(gate.KK_NONDEFAULT_PATCHES))
+        for prefix in ('0172', '0174', '0180', '0183'):
+            self.assertTrue(any(name.startswith(prefix) for name in names), prefix)
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / 'build.lock'
+            lock.write_text('\n'.join(gate.sha(p) for p in required))
+            gate.check_lock('kosmickrisp', lock, required)
+            lock.write_text('\n'.join(gate.sha(p) for p in required if not p.name.startswith('0183')))
+            with self.assertRaisesRegex(ValueError, '0183'):
+                gate.check_lock('kosmickrisp', lock, required)
+
     def test_runtime_manifest_tracks_the_venus_driver_patch_recipe(self):
         source = (gate.ROOT / 'scripts/build-runtime-guest').read_text()
         start = source.index('    write_component venus ')

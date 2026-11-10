@@ -26,6 +26,18 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[1]
 HEX = re.compile(r"(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])")
 
+# Retired alternatives and explicit test builds aren't in the production recipe.
+# Their hashes, when present, are still recorded by check_lock.
+KK_NONDEFAULT_PATCHES = (
+    '0014-placement-sparse-binding.patch', '0016-sparse-texel-buffers.patch',
+    '0033-rgb32-uniform-texel-buffers.patch', '0037-upstream-linear-attachments.patch',
+    '0038-linear-input-typed-read.patch', '0068-steamac-pre-render-unroll.patch',
+    '0071-upstream-mip-tail-fixes-rebased.patch',
+    '0173-skip-indirect-index-unroll-test.patch', '0176-triggered-gpu-capture.patch',
+    '0177-capture-test-single-tess-draw.patch', '0178-capture-test-no-counter-heaps.patch',
+    '0179-capture-test-no-metal-archives.patch',
+)
+
 
 def sha(path: Path) -> str:
     h = hashlib.sha256()
@@ -102,10 +114,7 @@ def host(virgl: Path, kk: Path, mvk: Path, cgl: Path | None = None) -> dict:
         # opt-in patch must be listed here, or every pinned KosmicKrisp build
         # reads as stale although no default lane applies it.
         ('kosmickrisp', kk, 'build.lock', 'build-kosmickrisp-host',
-         ('0014-placement-sparse-binding.patch', '0016-sparse-texel-buffers.patch',
-          '0033-rgb32-uniform-texel-buffers.patch', '0037-upstream-linear-attachments.patch',
-          '0038-linear-input-typed-read.patch', '0068-steamac-pre-render-unroll.patch',
-          '0071-upstream-mip-tail-fixes-rebased.patch')),
+         KK_NONDEFAULT_PATCHES),
         ('moltenvk', mvk, 'build.lock', 'build-moltenvk-host', ()),
         ('angle', runtime / 'angle', 'build.lock', 'build-angle-host', ()),
         ('epoxy', runtime / 'epoxy-angle', 'build.lock', 'build-epoxy-angle-host', ()),
