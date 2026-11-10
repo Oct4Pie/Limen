@@ -2690,10 +2690,7 @@ mod tests {
                 "venus_descriptor_batch_apps = {}",
                 "venus_descriptor_batch_apps = { \"limen-draw-count-probe\" = false }",
             )
-            .replace(
-                "venus_loader_trace = false",
-                "venus_loader_trace = true",
-            );
+            .replace("venus_loader_trace = false", "venus_loader_trace = true");
         std::fs::write(&path, &source).unwrap();
         let catalogue = GraphicsCatalogue::from_toml(&source).unwrap();
         let stack = catalogue
