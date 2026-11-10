@@ -16,8 +16,16 @@ class CodegenIdentity(unittest.TestCase):
             self.assertEqual(now.count(new), 1)
         self.assertNotEqual(codegen_bytes(name, before), codegen_bytes(name, now.replace(
             b'limen_metal4_source_disk_report(self);', b'limen_metal4_source_disk_report(other);')))
-        self.assertEqual(builder_identity()['codegen_identity'],
+        current = builder_identity()
+        inputs = {r['path']: (root/r['path']).read_bytes() for r in current['records']
+                  if r['path'] != 'patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch'}
+        classes = {r['path']: r['classification'] for r in current['records']}
+        self.assertEqual(identity(current['mesa_revision'], current['converter_sha256'],
+                                  inputs, classes)['codegen_identity'],
                          'dfb525a51ea0b3148810185fd499e867d28d42b41d2ac2bf856ff758bebaf7fe')
+        self.assertNotEqual(current['codegen_identity'],
+                            'dfb525a51ea0b3148810185fd499e867d28d42b41d2ac2bf856ff758bebaf7fe')
+        self.assertEqual(classes['patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch'], 'codegen')
 
     def test_diagnostics_stay_stable_but_codegen_context_and_metadata_are_bound(self):
         original = {"code.patch": b"Subject: x\n--- a/code.c\n+++ b/code.c\n@@ -1 +1 @@\n context log a\n-old();\n+new();\n", "log.patch": b"+log(1);"}

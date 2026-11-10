@@ -1,0 +1,50 @@
+From: Limen local review <local@limen>
+Subject: kk: keep long vertex SSBO loops off the MSC watchdog path
+
+
+--- a/src/kosmickrisp/vulkan/kk_msc.m
++++ b/src/kosmickrisp/vulkan/kk_msc.m
+@@ -1743,2 +1743,34 @@
++static bool
++msc_long_vertex_ssbo_loop(nir_shader *nir)
++{
++   if (nir->info.stage != MESA_SHADER_VERTEX)
++      return false;
++   nir_foreach_function_impl(impl, nir) {
++      nir_metadata_require(impl, nir_metadata_loop_analysis, nir_var_mem_ssbo, false);
++      nir_foreach_block(block, impl) {
++         bool writes_ssbo = false;
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++            if (intr->intrinsic == nir_intrinsic_store_ssbo ||
++                (intr->intrinsic == nir_intrinsic_store_deref &&
++                 nir_deref_mode_is(nir_src_as_deref(intr->src[0]), nir_var_mem_ssbo)))
++               writes_ssbo = true;
++         }
++         if (!writes_ssbo)
++            continue;
++         for (nir_cf_node *node = block->cf_node.parent; node; node = node->parent) {
++            if (node->type != nir_cf_node_loop)
++               continue;
++            const nir_loop_info *info = nir_cf_node_as_loop(node)->info;
++            if (info && info->exact_trip_count_known && info->max_trip_count > 8192)
++               return true;
++         }
++      }
++   }
++   return false;
++}
++
+ static bool
+ msc_lower_ssbo_bounds(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -2064,4 +2096,8 @@
+    dxil_spirv_nir_prep(nir);
+    if (!msc_lower_buffer_pointer_shapes(nir, reason)) goto done;
++   if (msc_long_vertex_ssbo_loop(nir)) {
++      *reason = "long vertex SSBO loop requires MSL";
++      goto done;
++   }
+    msc_lower_vertex_inputs(nir);
+    if (dev->vk.enabled_features.depthClipControl)
