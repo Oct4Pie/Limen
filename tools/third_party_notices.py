@@ -44,7 +44,7 @@ def notice_name(value: str) -> bool:
 def public_patch(data: bytes) -> bytes:
     """Publish the submission note without session-directed wording.
 
-    Only this reviewed preamble sentence changes. Keep authors, licenses and
+    Only these reviewed preamble notes change. Keep authors, licenses and
     the complete diff byte-identical; inventory records bind both versions.
     """
     header, separator, diff = data.partition(b'\ndiff --git ')
