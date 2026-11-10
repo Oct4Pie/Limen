@@ -31,6 +31,10 @@ static int present_window(void)
         .SampleDesc={.Count=1}, .BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT,
         .BufferCount=2, .SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD};
     unsigned initial_keys, initial_resizes, width=0, height=0;
+    char value[32];
+    unsigned duration_ms=0, sync_interval=1;
+    int input_sent=0;
+    DWORD value_length;
     int status = 1;
     setvbuf(stdout, NULL, _IONBF, 0);
 #define PRESENT_CHECK(call) do { if (failed(#call, (call))) goto done; } while (0)
@@ -51,7 +55,24 @@ static int present_window(void)
     PRESENT_CHECK(IDXGIFactory4_CreateSwapChainForHwnd(factory, (IUnknown *)queue, window, &desc, NULL, NULL, &swap));
     PRESENT_CHECK(IDXGISwapChain1_QueryInterface(swap, &IID_IDXGISwapChain3, (void **)&swap3));
     initial_keys=window_keys; initial_resizes=window_resizes;
-    for (unsigned frame=0; frame<180; ++frame) {
+    value_length=GetEnvironmentVariableA("LIMEN_PRESENT_WINDOW_MS", value, sizeof(value));
+    if (value_length >= sizeof(value)) goto done;
+    if (value_length) {
+        unsigned requested=0;
+        if (sscanf(value, "%u", &requested) != 1 || requested > 7200000) goto done;
+        duration_ms=requested;
+    }
+    value_length=GetEnvironmentVariableA("LIMEN_PRESENT_SYNC", value, sizeof(value));
+    if (value_length >= sizeof(value)) goto done;
+    if (value_length) {
+        if (!strcmp(value, "0")) sync_interval=0;
+        else if (strcmp(value, "1")) goto done;
+    }
+    ULONGLONG start=GetTickCount64();
+    unsigned frame=0;
+    printf("LIMEN_D3D12_WINDOW_START:pid=%lu sync=%u duration_ms=%u\n",
+           (unsigned long)GetCurrentProcessId(), sync_interval, duration_ms);
+    for (; duration_ms ? GetTickCount64()-start<duration_ms : frame<180; ++frame) {
         MSG message;
         RECT rect;
         while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
@@ -59,6 +80,9 @@ static int present_window(void)
             TranslateMessage(&message); DispatchMessageW(&message);
         }
         GetClientRect(window, &rect);
+        /* A minimized window has no drawable area. The separate native WSI
+         * negative control exercises invalid zero-size create requests. */
+        if (!rect.right || !rect.bottom) { Sleep(16); continue; }
         if (width != (unsigned)rect.right || height != (unsigned)rect.bottom) {
             width=(unsigned)rect.right; height=(unsigned)rect.bottom;
             PRESENT_CHECK(IDXGISwapChain1_ResizeBuffers(swap, 0, width, height, DXGI_FORMAT_UNKNOWN, 0));
@@ -84,19 +108,26 @@ static int present_window(void)
         PRESENT_CHECK(ID3D12CommandQueue_Signal(queue, fence, frame+1));
         PRESENT_CHECK(ID3D12Fence_SetEventOnCompletion(fence, frame+1, event));
         if (WaitForSingleObject(event, 10000) != WAIT_OBJECT_0) goto done;
-        PRESENT_CHECK(IDXGISwapChain1_Present(swap, 1, 0));
+        PRESENT_CHECK(IDXGISwapChain1_Present(swap, sync_interval, 0));
         ID3D12Resource_Release(buffer); buffer=NULL;
-        if (frame == 30) {
+        /* SendInput targets the foreground window, not necessarily ours.
+         * A successful call alone cannot clear the fixture's input gate. */
+        if (frame >= 30 && !input_sent && GetForegroundWindow() == window) {
             INPUT input[2]={{0},{0}};
             input[0].type=INPUT_KEYBOARD; input[0].ki.wVk=VK_SPACE;
             input[1]=input[0]; input[1].ki.dwFlags=KEYEVENTF_KEYUP;
             if (SendInput(2, input, sizeof(INPUT)) != 2) goto done;
+            input_sent=1;
+            printf("LIMEN_D3D12_WINDOW_INPUT_SENT:frame=%u foreground=1\n", frame);
         }
         if (frame == 60) SetWindowPos(window, NULL, 0, 0, 800, 500, SWP_NOMOVE|SWP_NOZORDER);
         Sleep(16);
     }
-    if (window_keys <= initial_keys || window_resizes <= initial_resizes) goto done;
-    printf("LIMEN_D3D12_WINDOW_OK:frames=180 keys=%u resizes=%u clear-only=1\n", window_keys, window_resizes);
+    printf("LIMEN_D3D12_WINDOW_GATE:frames=%u sent=%d keys=%u resizes=%u foreground=%u\n",
+           frame, input_sent, window_keys-initial_keys, window_resizes-initial_resizes,
+           GetForegroundWindow() == window);
+    if (!input_sent || window_keys <= initial_keys || window_resizes <= initial_resizes) goto done;
+    printf("LIMEN_D3D12_WINDOW_OK:frames=%u keys=%u resizes=%u clear-only=1\n", frame, window_keys, window_resizes);
     status=0;
 done:
     release_unknown((IUnknown **)&buffer); release_unknown((IUnknown **)&swap3);
