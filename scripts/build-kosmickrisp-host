@@ -182,9 +182,10 @@ encoder_stats_patch_sha256=3806ebff1b1ad271a23f77ce1d31f9c47cad03269ef164f7b0ad1
 index_unroll_test_patch="$project_dir/patches/kosmickrisp/0173-skip-indirect-index-unroll-test.patch"
 index_unroll_test_patch_sha256=08302004575f5415297deda413a2676224d2eae11a1df70a97005b7dae2d6490
 index_unroll_test=${LIMEN_KOSMICKRISP_TEST_SKIP_INDEX_UNROLL:-0}
-# codegen-class: patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch codegen
+# Admission runs before any MSC cache lookup; unaffected keys stay byte-identical.
+# codegen-class: patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch shader-local
 msc_loop_patch="$project_dir/patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch"
-msc_loop_patch_sha256=a2860f0026463b6bccd5bb5676c4e24350bae89cb6b1e7e57386438a2668cf20
+msc_loop_patch_sha256=283c4a18ce2aae3d8d30bf4a7ca9a230a5e260a04eb0b37e4a593fbd829eaf59
 # Runtime batching only; the tessellation shaders and their keys are unchanged.
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"

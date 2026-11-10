@@ -116,6 +116,14 @@ int main(int argc, char **argv) {
             .stage=stages[0], .layout=layout};
         CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipeline));
     } else CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &pi, NULL, &pipeline));
+    if (getenv("SSBO_LOOP_PIPELINE_ONLY")) {
+        CHECK(vkDeviceWaitIdle(dev));
+        vkDestroyPipeline(dev, pipeline, NULL);
+        vkDestroyDevice(dev, NULL);
+        vkDestroyInstance(instance, NULL);
+        puts("SSBO_LOOP:pipeline_only=1:submitted=0");
+        return 0;
+    }
     VkCommandPoolCreateInfo cpi={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     VkCommandPool cp; CHECK(vkCreateCommandPool(dev, &cpi, NULL, &cp));
     VkCommandBufferAllocateInfo cai={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,

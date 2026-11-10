@@ -5,6 +5,10 @@ Codegen patches are hashed whole, including context and hunk destinations.
 Only reviewed exact cache hooks and 0149's two diagnostic-context lines are
 normalized below. Both raw and normalized SHA values are recorded. Unknown
 inputs always affect codegen.
+
+The shader-local class is for admission policies enforced before cache reads.
+Those inputs keep their raw SHA in the build record without changing every
+shader's global namespace. They must bypass old results for affected shaders.
 """
 import argparse
 import hashlib
@@ -92,7 +96,7 @@ def identity(revision, converter, inputs, classifications):
     records = []
     for name, data in sorted(inputs.items()):
         classification = classifications.get(name, "codegen")
-        if classification not in {"codegen", "diagnostic"}:
+        if classification not in {"codegen", "diagnostic", "shader-local"}:
             raise ValueError(f"invalid codegen classification: {name}")
         records.append(dict(path=name, classification=classification, sha256=sha(data),
                             codegen_sha256=sha(codegen_bytes(name, data))))
@@ -105,7 +109,7 @@ def identity(revision, converter, inputs, classifications):
 def builder_identity(root=ROOT):
     builder = (root / "scripts/build-kosmickrisp-host").read_text()
     paths = set(re.findall(r'\$project_dir/(patches/kosmickrisp/[^"\s]+\.patch|tools/[^"\s]+\.(?:h|c|m))', builder))
-    classes = dict(re.findall(r'^# codegen-class: (\S+) (codegen|diagnostic)$', builder, re.M))
+    classes = dict(re.findall(r'^# codegen-class: (\S+) (codegen|diagnostic|shader-local)$', builder, re.M))
     revision = re.search(r'^mesa_revision=(\w+)$', builder, re.M)[1]
     pin = json.loads((root / "config/metal-shader-converter.json").read_text())
     converter = pin["files"]["lib/libmetalirconverter.dylib"]["sha256"]
