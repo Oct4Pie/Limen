@@ -427,27 +427,6 @@ pub fn build_bundle_launch_plan(
                 lane.indirect_count_vertex.map(|v| u8::from(v).to_string()),
             ),
             (
-                "LIMEN_KK_TESS_OBJECT",
-                lane.tess_object.map(|v| u8::from(v).to_string()),
-            ),
-            (
-                "LIMEN_KK_TESS_OBJECT_APPS",
-                Some(
-                    lane.tess_object_apps
-                        .iter()
-                        .map(|(name, enabled)| {
-                            let hash = name
-                                .bytes()
-                                .fold(14_695_981_039_346_656_037_u64, |hash, b| {
-                                    (hash ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
-                                });
-                            format!("{hash:016x}={}", u8::from(*enabled))
-                        })
-                        .collect::<Vec<_>>()
-                        .join(","),
-                ),
-            ),
-            (
                 "LIMEN_KK_INDIRECT_COUNT_VERTEX_APPS",
                 Some(
                     lane.indirect_count_vertex_apps
@@ -2672,16 +2651,10 @@ mod tests {
             .parent()
             .unwrap()
             .join("Resources/config/graphics-catalogue.toml");
-        let source = std::fs::read_to_string(&path)
-            .unwrap()
-            .replace(
-                "indirect_count_vertex_apps = {}",
-                "indirect_count_vertex_apps = { \"limen-draw-count-probe\" = false }",
-            )
-            .replace(
-                "tess_object_apps = {}",
-                "tess_object_apps = { \"limen-draw-count-probe\" = false }",
-            );
+        let source = std::fs::read_to_string(&path).unwrap().replace(
+            "indirect_count_vertex_apps = {}",
+            "indirect_count_vertex_apps = { \"limen-draw-count-probe\" = false }",
+        );
         std::fs::write(&path, &source).unwrap();
         let catalogue = GraphicsCatalogue::from_toml(&source).unwrap();
         let stack = catalogue
@@ -2709,16 +2682,6 @@ mod tests {
         assert_eq!(
             plan.environment
                 .get(&OsString::from("LIMEN_KK_INDIRECT_COUNT_VERTEX")),
-            Some(&OsString::from("1"))
-        );
-        assert_eq!(
-            plan.environment
-                .get(&OsString::from("LIMEN_KK_TESS_OBJECT_APPS")),
-            Some(&OsString::from("0e10199883a4aff2=0"))
-        );
-        assert_eq!(
-            plan.environment
-                .get(&OsString::from("LIMEN_KK_TESS_OBJECT")),
             Some(&OsString::from("1"))
         );
     }
