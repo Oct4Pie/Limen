@@ -336,6 +336,9 @@ pub fn build_bundle_launch_plan(
     let mut environment = graphics_environment(&resolved.option_values, &artifacts);
     if catalogue.venus_loader_trace {
         environment.insert("DYLD_PRINT_LIBRARIES".into(), "1".into());
+        // Hardened executables may strip DYLD_* on exec. The Vulkan loader's
+        // own driver trace survives that boundary without extra entitlements.
+        environment.insert("VK_LOADER_DEBUG".into(), "driver".into());
     }
     environment.insert(
         "LIMEN_VKR_DESCRIPTOR_BATCH".into(),
@@ -2686,6 +2689,10 @@ mod tests {
             .replace(
                 "venus_descriptor_batch_apps = {}",
                 "venus_descriptor_batch_apps = { \"limen-draw-count-probe\" = false }",
+            )
+            .replace(
+                "venus_loader_trace = false",
+                "venus_loader_trace = true",
             );
         std::fs::write(&path, &source).unwrap();
         let catalogue = GraphicsCatalogue::from_toml(&source).unwrap();
@@ -2725,6 +2732,10 @@ mod tests {
             plan.environment
                 .get(&OsString::from("LIMEN_VKR_DESCRIPTOR_BATCH_APPS")),
             Some(&OsString::from("0e10199883a4aff2=0"))
+        );
+        assert_eq!(
+            plan.environment.get(&OsString::from("VK_LOADER_DEBUG")),
+            Some(&OsString::from("driver"))
         );
     }
 
