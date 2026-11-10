@@ -102,8 +102,10 @@ impl SettingsModel {
         self.capabilities = capabilities.cloned();
     }
 
-    /// Keep a saved but unsupported route from leaving a blank picker. Prefer
-    /// the API's shipped default, then the first supported catalogue route.
+    /// Fill missing API choices using the report's supported defaults.
+    /// A report can be incomplete or describe a different runtime. It must
+    /// never replace an explicit saved choice merely because that choice is
+    /// unavailable now. Launch and picker validation still report availability.
     /// No report means no change, and a failed save restores all preferences.
     /// # Errors
     /// Returns preference-validation or persistence failures.
@@ -116,7 +118,7 @@ impl SettingsModel {
         for (api, default) in FRESH_API_STACKS {
             let choices = self.api_stack_choices(api);
             let saved = self.preferences.graphics.stack_for_api(api);
-            if choices.is_empty() || choices.iter().any(|s| Some(s.id.as_str()) == saved) {
+            if saved.is_some() || choices.is_empty() {
                 continue;
             }
             let recommended: Vec<_> = choices
@@ -2243,32 +2245,37 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_saved_choices_reset_once_and_survive_reopen() {
+    fn capability_refresh_preserves_explicit_api_choices_across_reopen() {
+        use limen_core::GraphicsApiFamily;
         let (mut model, root) = model();
         model.select_desktop_profile(3).unwrap();
-        model.preferences.graphics.api_stacks.insert(
-            limen_core::GraphicsApiFamily::D3d12,
-            "vkd3d-proton-kosmickrisp".into(),
-        );
+        for api in API_FAMILIES {
+            let id = match api {
+                GraphicsApiFamily::D3d12 => "vkd3d-proton-kosmickrisp",
+                GraphicsApiFamily::Vulkan => "venus-kosmickrisp",
+                GraphicsApiFamily::OpenGl => "wined3d-zink-kosmickrisp",
+                _ => "dxvk-kosmickrisp",
+            };
+            model.preferences.graphics.api_stacks.insert(api, id.into());
+        }
+        model.save().unwrap();
+        let saved = model.preferences().clone();
+        let source = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
         assert!(model.repair_unsupported_api_choices().unwrap().is_none());
         let caps =
             serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
                 .unwrap();
         model.set_capabilities(Some(&caps));
-        let notice = model.repair_unsupported_api_choices().unwrap().unwrap();
-        assert!(notice.contains("Direct3D 12"));
-        for (api, _) in FRESH_API_STACKS {
-            if !model.api_stack_choices(api).is_empty() {
-                assert!(model.selected_api_stack_index(api) > 0);
-            }
-        }
         assert!(model.repair_unsupported_api_choices().unwrap().is_none());
+        assert_eq!(model.preferences(), &saved);
         assert_eq!(
-            model.preferences(),
-            SettingsModel::open(root, &default_catalogue_path().unwrap())
-                .unwrap()
-                .preferences()
+            std::fs::read_to_string(root.join("preferences.toml")).unwrap(),
+            source
         );
+        let mut reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        reopened.set_capabilities(Some(&caps));
+        assert!(reopened.repair_unsupported_api_choices().unwrap().is_none());
+        assert_eq!(reopened.preferences(), &saved);
     }
 
     #[test]
