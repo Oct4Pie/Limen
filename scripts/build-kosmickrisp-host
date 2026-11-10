@@ -202,6 +202,13 @@ tess_indirect_patch_sha256=cca063a6f852734fdece2d2d6c3ab07407a4ddc16f2639299a5aa
 # codegen-class: patches/kosmickrisp/0181-vertex-indirect-count.patch diagnostic
 count_vertex_patch="$project_dir/patches/kosmickrisp/0181-vertex-indirect-count.patch"
 count_vertex_patch_sha256=434c68c55a2b4b229f6d2141584966bea943b7ad70209a11598c990d36d8f3a4
+# Object entry stages change generated game shader compilation.
+# codegen-class: patches/kosmickrisp/0182-object-tessellation.patch codegen
+# codegen-class: tools/limen_metal4_object.h codegen
+tess_object_patch="$project_dir/patches/kosmickrisp/0182-object-tessellation.patch"
+tess_object_patch_sha256=e02bcd7029105434590251b5f0d8c445ad91046f196bc8c12a81a19004ccc9f3
+tess_object_header="$project_dir/tools/limen_metal4_object.h"
+tess_object_header_sha256=38ea17eab5f74def654aa37372b55423d4e4aefb0a244d0b5242e081f2985fef
 msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
 msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
 msc_patch_sha256=c7994264fff9f1d3439c5be511b51267ad0c578aa8c69e3282f4cb33a048c3f5
@@ -1202,6 +1209,12 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$count_vertex_patch" | awk '{print $1}')" = "$count_vertex_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$count_vertex_patch"
     git -C "$build_source_dir" apply "$count_vertex_patch"
+    test "$(shasum -a 256 "$tess_object_patch" | awk '{print $1}')" = "$tess_object_patch_sha256" || exit 1
+    test "$(shasum -a 256 "$tess_object_header" | awk '{print $1}')" = "$tess_object_header_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$tess_object_patch"
+    git -C "$build_source_dir" apply "$tess_object_patch"
+    cp "$tess_object_header" "$build_source_dir/src/kosmickrisp/bridge/limen_metal4_object.h"
+    expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/limen_metal4_object.h src/kosmickrisp/clc/kk_precompiled_shader.h | LC_ALL=C sort -u)
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/libkk/kk_tessellation.cl | LC_ALL=C sort -u)
     if test "$gpu_trigger_test" = 1; then
         test "$(shasum -a 256 "$gpu_trigger_patch" | awk '{print $1}')" = "$gpu_trigger_patch_sha256" || exit 1
@@ -1555,6 +1568,7 @@ fi
 test -z "$msc_sdk" || printf 'tess_batch_patch_sha256=%s\n' "$tess_batch_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'tess_indirect_patch_sha256=%s\n' "$tess_indirect_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'count_vertex_patch_sha256=%s\n' "$count_vertex_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'tess_object_patch_sha256=%s\ntess_object_header_sha256=%s\n' "$tess_object_patch_sha256" "$tess_object_header_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 \

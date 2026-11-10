@@ -443,6 +443,10 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub indirect_count_vertex_apps: BTreeMap<String, bool>,
     #[serde(default)]
+    pub tess_object: Option<bool>,
+    #[serde(default)]
+    pub tess_object_apps: BTreeMap<String, bool>,
+    #[serde(default)]
     pub flexible_pipelines: Option<bool>,
     #[serde(default)]
     pub pipeline_futures: Option<bool>,
@@ -477,6 +481,11 @@ impl HostVulkanLaneDefinition {
             && self.indirect_count_vertex_apps.len() <= 64
             && self
                 .indirect_count_vertex_apps
+                .keys()
+                .all(|name| !name.is_empty() && name.len() <= 256 && !name.contains('\0'))
+            && self.tess_object_apps.len() <= 64
+            && self
+                .tess_object_apps
                 .keys()
                 .all(|name| !name.is_empty() && name.len() <= 256 && !name.contains('\0'))
     }
@@ -588,6 +597,26 @@ mod tests {
     use std::collections::BTreeMap;
 
     const CATALOGUE: &str = include_str!("../../../config/graphics-catalogue.toml");
+
+    #[test]
+    fn tessellation_app_policy_limits_names_and_map_size() {
+        let mut lane = GraphicsCatalogue::from_toml(CATALOGUE)
+            .unwrap()
+            .host_vulkan_lanes
+            .remove("kosmickrisp")
+            .unwrap();
+        for n in 0..64 {
+            lane.tess_object_apps.insert(format!("game-{n}"), false);
+        }
+        assert!(lane.compiler_budgets_valid());
+        lane.tess_object_apps.insert("65th".into(), true);
+        assert!(!lane.compiler_budgets_valid());
+        for name in [String::new(), "x".repeat(257), "bad\0name".into()] {
+            lane.tess_object_apps.clear();
+            lane.tess_object_apps.insert(name, false);
+            assert!(!lane.compiler_budgets_valid());
+        }
+    }
 
     #[test]
     fn metal_task_budget_rejects_values_above_the_driver_limit() {

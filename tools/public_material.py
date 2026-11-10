@@ -25,7 +25,7 @@ def catalogue(text):
             "pipeline_futures", "pipeline_threads", "pipeline_promote", "pipeline_dedupe",
             "pipeline_guest_creation", "metal_async", "metal_inflight", "metal_capture", "flexible_pipelines", "msc_warm_workers", "msc_prune",
             "draw_skip", "draw_skip_wait_ms", "draw_skip_min_frames", "draw_skip_occlusion", "compile_qos", "msc_observed", "query_audit",
-            "indirect_count_vertex", "indirect_count_vertex_apps"
+            "indirect_count_vertex", "indirect_count_vertex_apps", "tess_object", "tess_object_apps"
         )):
             # Compiler policy is a launch input, unlike checkout discovery
             # paths. Dropping it silently restores the MSL driver default.
