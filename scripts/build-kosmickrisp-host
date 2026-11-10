@@ -5,6 +5,18 @@ project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 . "$project_dir/scripts/lib/public-build-env"
 source_dir=${LIMEN_KOSMICKRISP_SOURCE_DIR:-"$project_dir/build/upstream/mesa-kosmickrisp-main"}
 output_dir=${LIMEN_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickrisp"}
+upstream_pin_control=0
+case "${1:-}" in
+    '') ;;
+    --upstream-pin-control)
+        test "$#" = 1 && test -n "${LIMEN_KOSMICKRISP_OUTPUT_DIR:-}" &&
+            test "$output_dir" != "$project_dir/build/runtime/kosmickrisp" || exit 2
+        test -z "${LIMEN_KOSMICKRISP_MSC_SDK:-}" || {
+            echo 'The pristine upstream control has no MSC patches.' >&2; exit 2;
+        }
+        upstream_pin_control=1 ;;
+    *) echo 'usage: build-kosmickrisp-host [--upstream-pin-control]' >&2; exit 2 ;;
+esac
 loader_dir="$output_dir/loader"
 export LIMEN_VULKAN_LOADER_OUTPUT_DIR="$loader_dir"
 mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
@@ -751,6 +763,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
+if test "$upstream_pin_control" = 0; then
 git -C "$build_source_dir" apply --check "$codegen_patch"
 git -C "$build_source_dir" apply "$codegen_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_instance.c | LC_ALL=C sort -u)
@@ -1235,6 +1248,9 @@ test "$actual_changed_files" = "$expected_changed_files" || {
     printf '%s\n' 'KosmicKrisp patch changed an unexpected Mesa file' >&2
     exit 1
 }
+else
+    test -z "$(git -C "$build_source_dir" status --porcelain)" || exit 1
+fi
 
 missing=''
 for command in cmake pkg-config python3; do
@@ -1258,6 +1274,10 @@ fi
 mkdir -p "$output_dir"
 limen_native_flags "$build_source_dir" "$build_dir"
 codegen_identity=$(python3 "$project_dir/tools/kk_codegen_identity.py" --output "$output_dir/codegen-identity.json")
+if test "$upstream_pin_control" = 1; then
+    codegen_identity=upstream-pin-control
+    printf '{"profile":"upstream-pin-control","mesa_revision":"%s","local_patches":[]}\n' "$mesa_revision" > "$output_dir/codegen-identity.json"
+fi
 CFLAGS="$CFLAGS -DLIMEN_KK_CODEGEN_ID=$codegen_identity"
 # AIR and PSO namespaces share one declared compatibility boundary.
 msc_compiler_sha256=$codegen_identity
@@ -1332,6 +1352,14 @@ if test -n "$msc_sdk"; then
     codesign --verify --strict "$output_dir/bin/limen-msc-compile-worker"
     # The converter is copied after relocation and our own signing passes.
     python3 "$msc_bundler" stage-driver --sdk "$msc_sdk" --root "$output_dir"
+fi
+if test "$upstream_pin_control" = 1; then
+    {
+        printf 'mesa_revision=%s\nprofile=upstream-pin-control\nlocal_patches=none\narchitecture=arm64\n' "$mesa_revision"
+        printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
+    } > "$output_dir/build.lock"
+    (cd "$output_dir" && shasum -a 256 icd.d/*.json lib/*.dylib codegen-identity.json > artifacts.sha256)
+    exit 0
 fi
 # Retain the generated program/toolchain identities before the temporary build exits.
 cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-metallib.json"

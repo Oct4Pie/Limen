@@ -24,6 +24,10 @@ def verify_loaded_libraries(stderr, driver, converter, mode):
     DYLD_LIBRARY_PATH can substitute a different library with the same name.
     """
     driver, converter = Path(driver).resolve(), Path(converter).resolve()
+    # Compiler children inherit stderr. Two dyld writes can meet without a
+    # newline; a second dyld prefix starts its own record, not a library path.
+    # Keep both records so an extra wrong dependency still fails validation.
+    stderr = re.sub(r'(?<!\n)(?=dyld\[\d+\]:)', '\n', stderr)
     paths = sorted({Path(p).resolve() for p in re.findall(
         r'^dyld\[\d+\]:\s+(?:<[^>]+>\s+)?(/[^\n]+)$', stderr, re.M)})
     expected = {
