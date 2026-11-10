@@ -875,10 +875,12 @@ write_runtime_manifest() {
         "$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch" \
         "$project_dir/patches/proton/0012-wine-keep-swapchain-pnext-chain.patch" \
         "$project_dir/patches/proton/0013-vkd3d-time-bound-cache-flush.patch" \
-        "$project_dir/patches/proton/0023-vkd3d-bounded-frame-overlap.patch" \
         "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch" \
         "$project_dir/patches/proton/0018-refresh-media-registration.patch" \
         "$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.patch"
+    if test "$LIMEN_PROTON_PROFILE" = stable; then
+        write_component_patches proton "$project_dir/patches/proton/0023-vkd3d-bounded-frame-overlap.patch"
+    fi
     write_component_patches proton-media-wine \
         "$project_dir/patches/proton/0015-upstream-wma-input-current-type.patch" \
         "$project_dir/patches/proton/0016-upstream-wma-output-current-type.patch" \

@@ -39,6 +39,11 @@ case "$profile" in
         ;;
     *) printf '%s\n' "unknown Proton profile: $profile" >&2; exit 1 ;;
 esac
+# The newer coherent FEX candidate already has upstream's GPU-completion
+# latency path and no present-request-done event. 0023 targets the stable pin.
+if test "$profile" != stable; then
+    vkd3d_overlap_patch_sha256=none
+fi
 # Explicit overrides isolate builds and runtime staging from the shared cache.
 # Resolve before creating anything so a symlink cannot redirect a destructive
 # cache refresh outside the task-owned results tree.
@@ -310,7 +315,9 @@ runtime_lock_matches() {
     test -f "$lock" || return 1
     grep -Fqx "vkd3d_checkpoint_patch_sha256=$vkd3d_checkpoint_patch_sha256" "$lock" || return 1
     grep -Fqx "vkd3d_overlap_patch_sha256=$vkd3d_overlap_patch_sha256" "$lock" || return 1
-    grep -aFq 'LIMEN_SWAPCHAIN mode=' "${lock%/*}/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll" || return 1
+    if test "$profile" = stable; then
+        grep -aFq 'LIMEN_SWAPCHAIN mode=' "${lock%/*}/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll" || return 1
+    fi
     grep -Fqx 'source_path_policy=portable-v2-stable-mounts' "$lock" || return 1
     if test "$profile" = fex-2610-candidate; then
         grep -Fqx 'proton_tag=bleeding-edge-20261008-fex-2610-candidate' "$lock" || return 1
@@ -421,11 +428,15 @@ trap cleanup EXIT HUP INT TERM
 git -C "$source_dir/vkd3d-proton" apply --check "$vkd3d_checkpoint_patch"
 git -C "$source_dir/vkd3d-proton" apply "$vkd3d_checkpoint_patch"
 vkd3d_checkpoint_patch_applied=1
-git -C "$source_dir/vkd3d-proton" apply --check "$vkd3d_overlap_patch"
-git -C "$source_dir/vkd3d-proton" apply "$vkd3d_overlap_patch"
-git -C "$source_dir/vkd3d-proton" apply --reverse --check "$vkd3d_overlap_patch"
-vkd3d_overlap_patch_applied=1
-test "$(git -C "$source_dir/vkd3d-proton" diff --name-only | LC_ALL=C sort)" = "$(printf '%s\n' libs/vkd3d/cache.c libs/vkd3d/swapchain.c)" || {
+vkd3d_changed_files=libs/vkd3d/cache.c
+if test "$profile" = stable; then
+    git -C "$source_dir/vkd3d-proton" apply --check "$vkd3d_overlap_patch"
+    git -C "$source_dir/vkd3d-proton" apply "$vkd3d_overlap_patch"
+    git -C "$source_dir/vkd3d-proton" apply --reverse --check "$vkd3d_overlap_patch"
+    vkd3d_overlap_patch_applied=1
+    vkd3d_changed_files=$(printf '%s\n' libs/vkd3d/cache.c libs/vkd3d/swapchain.c)
+fi
+test "$(git -C "$source_dir/vkd3d-proton" diff --name-only | LC_ALL=C sort)" = "$vkd3d_changed_files" || {
     echo 'unexpected VKD3D-Proton source changes' >&2
     exit 1
 }
@@ -792,10 +803,12 @@ for artifact in "$vkd3d_d3d12" "$vkd3d_d3d12core"; do
 done
 vkd3d_d3d12_description=$(file -b "$vkd3d_d3d12")
 vkd3d_d3d12core_description=$(file -b "$vkd3d_d3d12core")
-grep -aFq 'LIMEN_SWAPCHAIN mode=' "$vkd3d_d3d12core" || {
-    echo 'VKD3D-Proton output is missing the bounded-overlap patch' >&2
-    exit 1
-}
+if test "$profile" = stable; then
+    grep -aFq 'LIMEN_SWAPCHAIN mode=' "$vkd3d_d3d12core" || {
+        echo 'VKD3D-Proton output is missing the bounded-overlap patch' >&2
+        exit 1
+    }
+fi
 wine_d3d12_dir="$output_dir/files/lib/wine/aarch64-windows"
 wine_d3d12="$wine_d3d12_dir/d3d12.dll"
 wine_d3d12core="$wine_d3d12_dir/d3d12core.dll"
