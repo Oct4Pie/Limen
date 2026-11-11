@@ -8,8 +8,12 @@ int main(int argc, char **argv)
       LimenMetal4Cache *cache = [[[LimenMetal4Cache alloc] init] autorelease];
       cache->directory = [[NSString stringWithUTF8String:argv[1]] retain];
       cache->diskBudget = 4 * 1024 * 1024;
-      NSString *root = [cache->directory stringByAppendingPathComponent:@"source-libraries-v1"];
+      NSString *root = [cache->directory stringByAppendingPathComponent:@"source-libraries-v2"];
       NSFileManager *fm = [NSFileManager defaultManager];
+      NSString *legacy = [cache->directory stringByAppendingPathComponent:@"source-libraries-v1/old-binary"];
+      assert([fm createDirectoryAtPath:legacy withIntermediateDirectories:YES attributes:nil error:NULL]);
+      assert([[NSMutableData dataWithLength:600 * 1024] writeToFile:
+         [legacy stringByAppendingPathComponent:@"unused.aircache"] atomically:YES]);
       for (unsigned i = 0; i < 3; i++) {
          NSString *generation = [root stringByAppendingPathComponent:i == 2 ? @"new-driver" : @"old-driver"];
          assert([fm createDirectoryAtPath:generation withIntermediateDirectories:YES attributes:nil error:NULL]);
@@ -19,6 +23,7 @@ int main(int argc, char **argv)
             ofItemAtPath:path error:NULL]);
       }
       limen_metal4_source_disk_prune(cache);
+      assert(![fm fileExistsAtPath:legacy]);
       unsigned count = 0;
       for (NSString *name in [fm enumeratorAtPath:root])
          if ([name hasSuffix:@".aircache"]) { count++; assert([name isEqual:@"new-driver/2.aircache"]); }
@@ -31,6 +36,6 @@ int main(int argc, char **argv)
       cache->diskBudget = 1;
       limen_metal4_source_disk_prune(cache);
       assert(![fm fileExistsAtPath:[root stringByAppendingPathComponent:@"new-driver/2.aircache"]]);
-      puts("METAL4_SOURCE_DISK_BUDGET_PASS:all-generations=1:recent-kept=1:byte-budget=1:oversize-removed=1");
+      puts("METAL4_SOURCE_DISK_BUDGET_PASS:all-generations=1:recent-kept=1:byte-budget=1:oversize-removed=1:legacy-removed=1");
    }
 }

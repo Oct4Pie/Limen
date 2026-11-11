@@ -5,11 +5,15 @@
  * No Xcode/toolchain process is used. Failure always recompiles the source.
  */
 #pragma once
-#include <dlfcn.h>
 #include <sys/stat.h>
 
 static char limen_metal4_source_disk_key;
 static const uint64_t limen_metal4_source_file_limit = 64ull * 1024 * 1024;
+
+static inline NSString *limen_metal4_source_disk_namespace(NSString *codegen, NSString *os)
+{
+   return limen_metal4_source_key([NSString stringWithFormat:@"source-libraries-v2:%@:%@", codegen, os]);
+}
 
 @interface LimenMetal4SourceDisk : NSObject {
 @public
@@ -28,24 +32,27 @@ static inline LimenMetal4SourceDisk *limen_metal4_source_disk(LimenMetal4Cache *
       LimenMetal4SourceDisk *disk = objc_getAssociatedObject(cache, &limen_metal4_source_disk_key);
       if (disk) return disk;
       disk = [[[LimenMetal4SourceDisk alloc] init] autorelease];
-      /* Whole driver bytes invalidate this local layer after any driver
-       * replacement; the existing source key already includes OS and options.
-       * GPU name/architecture are in the enclosing device directory. */
-      Dl_info info = {0};
-      NSData *driver = dladdr((const void *)limen_metal4_source_disk, &info) && info.dli_fname ?
-         [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:info.dli_fname]] : nil;
-      if (driver.length && driver.length <= UINT32_MAX) {
-         unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-         CC_SHA256(driver.bytes, (CC_LONG)driver.length, digest);
-         NSString *identity = [NSString stringWithFormat:@"%@:%@",
-            limen_metal4_capture_hex(digest), NSProcessInfo.processInfo.operatingSystemVersionString];
-         disk->directory = [[[cache->directory stringByAppendingPathComponent:@"source-libraries-v1"]
-            stringByAppendingPathComponent:limen_metal4_source_key(identity)] retain];
+      /* Source/options bind the library contents, codegen binds its consumers,
+       * and the OS build binds Apple's compiler. GPU name/architecture live in
+       * the enclosing device directory. Unidentified builds don't persist. */
+#ifdef LIMEN_KK_CODEGEN_ID
+#define LIMEN_SOURCE_STRINGIFY_(x) #x
+#define LIMEN_SOURCE_STRINGIFY(x) LIMEN_SOURCE_STRINGIFY_(x)
+      const char codegen[] = LIMEN_SOURCE_STRINGIFY(LIMEN_KK_CODEGEN_ID);
+      _Static_assert(sizeof(codegen) == 65, "codegen SHA-256 required");
+      {
+         NSString *identity = limen_metal4_source_disk_namespace(
+            [NSString stringWithUTF8String:codegen], NSProcessInfo.processInfo.operatingSystemVersionString);
+         disk->directory = [[[cache->directory stringByAppendingPathComponent:@"source-libraries-v2"]
+            stringByAppendingPathComponent:identity] retain];
          if (![[NSFileManager defaultManager] createDirectoryAtPath:disk->directory
             withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL]) {
             [disk->directory release]; disk->directory = nil;
          }
       }
+#undef LIMEN_SOURCE_STRINGIFY
+#undef LIMEN_SOURCE_STRINGIFY_
+#endif
       objc_setAssociatedObject(cache, &limen_metal4_source_disk_key, disk, OBJC_ASSOCIATION_RETAIN);
       return disk;
    }
@@ -74,9 +81,11 @@ static inline void limen_metal4_source_disk_digest(NSString *key, const void *by
 
 static inline void limen_metal4_source_disk_prune(LimenMetal4Cache *cache)
 {
-   NSString *root = [cache->directory stringByAppendingPathComponent:@"source-libraries-v1"];
+   NSString *root = [cache->directory stringByAppendingPathComponent:@"source-libraries-v2"];
    if (!root) return;
    NSFileManager *fm = [NSFileManager defaultManager];
+   /* v1 was keyed on signed driver bytes and is never read by this format. */
+   [fm removeItemAtPath:[cache->directory stringByAppendingPathComponent:@"source-libraries-v1"] error:NULL];
    NSMutableDictionary *dates = [NSMutableDictionary dictionary];
    for (NSString *name in [fm enumeratorAtPath:root]) {
       if (![name hasSuffix:@".aircache"] && ![name hasSuffix:@".tmp"]) continue;

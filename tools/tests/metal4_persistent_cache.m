@@ -1,10 +1,26 @@
 /* Separate-process PSO archive correctness; no elapsed-time assertions. */
+#ifndef LIMEN_KK_CODEGEN_ID
+#define LIMEN_KK_CODEGEN_ID dfb525a51ea0b3148810185fd499e867d28d42b41d2ac2bf856ff758bebaf7fe
+#endif
 #include "limen_metal4_cache.h"
 #include <assert.h>
+
+#ifdef LIMEN_TEST_OS_BUILD
+static NSString *test_os_build(id self, SEL selector)
+{
+   (void)self; (void)selector;
+   return @"Version 27.0.1 (Build different-test-build)";
+}
+#endif
 
 int main(int argc, char **argv)
 {
    assert(argc == 3 || argc == 4);
+#ifdef LIMEN_TEST_OS_BUILD
+   method_setImplementation(class_getInstanceMethod(object_getClass(NSProcessInfo.processInfo),
+      @selector(operatingSystemVersionString)), (IMP)test_os_build);
+   assert([NSProcessInfo.processInfo.operatingSystemVersionString containsString:@"different-test-build"]);
+#endif
 #ifdef LIMEN_TEST_DRIVER_NAMESPACE
    puts("METAL4_TEST_DIFFERENT_DRIVER_BYTES");
 #endif

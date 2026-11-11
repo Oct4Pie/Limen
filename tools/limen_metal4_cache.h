@@ -740,7 +740,7 @@ static inline void limen_metal4_source_log(LimenMetal4Cache *cache, NSString *ke
    limen_metal4_source_disk_prune(self);
    NSArray *names = limen_metal4_archive_names(directory);
    uint64_t total = 0;
-   uint64_t archiveBudget = diskBudget - (limen_metal4_capture_tree_bytes([directory stringByAppendingPathComponent:@"source-libraries-v1"]) ? limen_metal4_source_disk_budget(self) : 0);
+   uint64_t archiveBudget = diskBudget - (limen_metal4_capture_tree_bytes([directory stringByAppendingPathComponent:@"source-libraries-v2"]) ? limen_metal4_source_disk_budget(self) : 0);
    for (NSString *name in names) {
       NSString *path = [directory stringByAppendingPathComponent:name];
       uint64_t size = limen_metal4_archive_bytes(path);

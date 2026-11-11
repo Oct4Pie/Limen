@@ -53,8 +53,7 @@ METAL_CAPTURE_HOOKS = (
 )
 
 # Exact substitutions restore the previous bridge; changed hooks remain bound.
-# Library source/options, game code and ABI are unchanged. Local disk files use
-# the full driver binary hash, independently of this shared shader identity.
+# Library source/options, game code and ABI are unchanged.
 METAL_SOURCE_DISK_REPLACEMENTS = (
     (b'#include "limen_metal4_source_disk.h"\n', b''),
     (b'static inline void limen_metal4_source_log(LimenMetal4Cache *cache, NSString *key,\n   NSString *source, const char *phase, double started, int success);\n', b''),
@@ -76,6 +75,11 @@ METAL_SOURCE_DISK_REPLACEMENTS = (
 
 
 def codegen_bytes(name, data):
+    if name == 'tools/limen_metal4_cache.h':
+        old = METAL_SOURCE_DISK_REPLACEMENTS[4][0]
+        new = old.replace(b'source-libraries-v1', b'source-libraries-v2')
+        if data.count(new) == 1 and data.count(old) == 0:
+            data = data.replace(new, old)
     if name == 'tools/limen_metal4_cache.h' and all(data.count(a) == 1 for a, _ in METAL_SOURCE_DISK_REPLACEMENTS):
         for new, old in METAL_SOURCE_DISK_REPLACEMENTS:
             data = data.replace(new, old)

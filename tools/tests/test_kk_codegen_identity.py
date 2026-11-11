@@ -3,6 +3,12 @@ from kk_codegen_identity import identity, builder_identity
 
 
 class CodegenIdentity(unittest.TestCase):
+    def test_builder_passes_identity_to_c_and_objc(self):
+        from pathlib import Path
+        builder = (Path(__file__).resolve().parents[2] / 'scripts/build-kosmickrisp-host').read_text()
+        for flags in ('CFLAGS', 'OBJCFLAGS'):
+            self.assertIn(f'{flags}="${flags} -DLIMEN_KK_CODEGEN_ID=$codegen_identity"', builder)
+
     def test_source_disk_reuse_keeps_game_codegen_identity(self):
         import subprocess
         from pathlib import Path
@@ -13,6 +19,7 @@ class CodegenIdentity(unittest.TestCase):
         now = (root / name).read_bytes()
         self.assertEqual(codegen_bytes(name, before), codegen_bytes(name, now))
         for new, _ in METAL_SOURCE_DISK_REPLACEMENTS:
+            new = new.replace(b'source-libraries-v1', b'source-libraries-v2')
             self.assertEqual(now.count(new), 1)
         self.assertNotEqual(codegen_bytes(name, before), codegen_bytes(name, now.replace(
             b'limen_metal4_source_disk_report(self);', b'limen_metal4_source_disk_report(other);')))

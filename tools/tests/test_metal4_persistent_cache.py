@@ -1,5 +1,6 @@
 """Archive hit checks use real offscreen GPU results, without timing claims."""
 import os
+import hashlib
 from pathlib import Path
 import platform
 import re
@@ -251,25 +252,37 @@ class Metal4CacheTests(unittest.TestCase):
 
             # Truncated, checksum-invalid and valid bytes under the wrong key
             # must recompile while still using the original PSO archive.
-            records = list(Path(temporary).glob('cache/device-*/source-libraries-v1/*/*.aircache'))
+            records = list(Path(temporary).glob('cache/device-*/source-libraries-v2/*/*.aircache'))
             self.assertEqual(len(records), 2)
             original = {p: p.read_bytes() for p in records}
-            for damage in ('truncated', 'checksum', 'swapped'):
+            for damage in ('truncated', 'checksum', 'swapped', 'metal-invalid'):
                 for i, path in enumerate(records):
                     data = original[path]
                     path.write_bytes(b'bad' if damage == 'truncated' else
                                      (bytes([data[0] ^ 1]) + data[1:]) if damage == 'checksum' else
-                                     original[records[1-i]])
+                                     original[records[1-i]] if damage == 'swapped' else
+                                     hashlib.sha256(path.stem.encode() + b'invalid AIR').digest() + b'invalid AIR')
                 retry = subprocess.run([str(binary), str(Path(temporary) / 'cache'), 'warm'],
                     env=dict(os.environ, LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, check=True)
                 self.assertIn('calls=1:hits=0:misses=1:rejected=1', retry.stdout)
                 self.assertIn('values=16:pixels=16', retry.stdout)
 
-            changed_binary = Path(temporary) / 'different-driver'
-            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-DLIMEN_TEST_DRIVER_NAMESPACE=1',
-                            '-I', str(ROOT / 'tools'), str(ROOT / 'tools/tests/metal4_persistent_cache.m'),
-                            '-framework', 'Metal', '-framework', 'Foundation', '-o', str(changed_binary)], check=True)
-            changed_driver = subprocess.run([str(changed_binary), str(Path(temporary) / 'cache'), 'warm'],
-                env=dict(os.environ, LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, check=True)
-            self.assertIn('calls=1:hits=0:misses=1:rejected=0', changed_driver.stdout)
-            self.assertIn('values=16:pixels=16', changed_driver.stdout)
+            for name, flags, expected in (
+                ('rebuilt', ['-DLIMEN_TEST_DRIVER_NAMESPACE=1'], 'calls=0:hits=1:misses=0:rejected=0'),
+                ('codegen', ['-DLIMEN_KK_CODEGEN_ID=' + 'a' * 64], 'calls=1:hits=0:misses=1:rejected=0'),
+                ('os-build', ['-DLIMEN_TEST_OS_BUILD=1'], 'calls=1:hits=0:misses=1:rejected=0')):
+                changed_binary = Path(temporary) / name
+                subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', *flags,
+                                '-I', str(ROOT / 'tools'), str(ROOT / 'tools/tests/metal4_persistent_cache.m'),
+                                '-framework', 'Metal', '-framework', 'Foundation', '-o', str(changed_binary)], check=True)
+                subprocess.run(['codesign', '--force', '--timestamp=none', '-s', '-', str(changed_binary)], check=True,
+                               capture_output=True)
+                self.assertNotEqual(hashlib.sha256(binary.read_bytes()).digest(),
+                                    hashlib.sha256(changed_binary.read_bytes()).digest())
+                changed_driver = subprocess.run([str(changed_binary), str(Path(temporary) / 'cache'),
+                                                'cold' if name == 'os-build' else 'warm'],
+                    env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'),
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(changed_driver.returncode, 0, name + changed_driver.stderr)
+                self.assertIn(expected, changed_driver.stdout, name)
+                self.assertIn('values=16:pixels=16', changed_driver.stdout)

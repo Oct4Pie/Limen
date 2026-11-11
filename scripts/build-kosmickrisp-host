@@ -455,9 +455,9 @@ patch70_sha256=2c711ca58bb0f2d7df33bf5cda7ce6459c0a34a927f66b265fe7967424588ff9
 render_restart_patch="$project_dir/patches/kosmickrisp/0136-defer-render-restart-after-barrier.patch"
 render_restart_patch_sha256=bdb918cb96b1622daa7f2aa0493020ec16e2cef4e5d4eb51c4ed5d6f8a678f89
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
-metal_cache_header_sha256=922f7be2c9a94be8d9898f67684087a1a4a4c4434c455371941d1ab163d258f1
+metal_cache_header_sha256=5be4a8fe5daacb5ecee9214073237208ebcbffc6bc8d19f5cff121232e067b4a
 metal_source_header="$project_dir/tools/limen_metal4_source_disk.h"
-metal_source_header_sha256=abb27a3971dddc668dac93b83a995ad883a7773963703877432ec174676ecb65
+metal_source_header_sha256=2720941bcf04e00f4704682f55e394628e09bc5bab6a852fdfefdd6eeeb2308e
 metal_capture_header="$project_dir/tools/limen_metal4_capture.h"
 metal_capture_header_sha256=1dd661e0702e48292a766d27f90030157d373035bed833532389f5e8a87b7ea2
 metal_flexible_header="$project_dir/tools/limen_metal4_flexible.h"
@@ -1286,6 +1286,7 @@ if test "$upstream_pin_control" = 1; then
     printf '{"profile":"upstream-pin-control","mesa_revision":"%s","local_patches":[]}\n' "$mesa_revision" > "$output_dir/codegen-identity.json"
 fi
 CFLAGS="$CFLAGS -DLIMEN_KK_CODEGEN_ID=$codegen_identity"
+OBJCFLAGS="$OBJCFLAGS -DLIMEN_KK_CODEGEN_ID=$codegen_identity"
 # AIR and PSO namespaces share one declared compatibility boundary.
 msc_compiler_sha256=$codegen_identity
 set --
