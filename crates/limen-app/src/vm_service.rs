@@ -457,6 +457,27 @@ pub fn build_bundle_launch_plan(
                 lane.indirect_count_vertex.map(|v| u8::from(v).to_string()),
             ),
             (
+                "LIMEN_KK_DRAW_UPLOAD_REUSE",
+                lane.draw_upload_reuse.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_DRAW_UPLOAD_REUSE_APPS",
+                Some(
+                    lane.draw_upload_reuse_apps
+                        .iter()
+                        .map(|(name, enabled)| {
+                            let hash = name
+                                .bytes()
+                                .fold(14_695_981_039_346_656_037_u64, |hash, b| {
+                                    (hash ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
+                                });
+                            format!("{hash:016x}={}", u8::from(*enabled))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+            ),
+            (
                 "LIMEN_KK_INDIRECT_COUNT_VERTEX_APPS",
                 Some(
                     lane.indirect_count_vertex_apps
@@ -2688,6 +2709,10 @@ mod tests {
                 "indirect_count_vertex_apps = { \"limen-draw-count-probe\" = false }",
             )
             .replace(
+                "draw_upload_reuse_apps = {}",
+                "draw_upload_reuse_apps = { \"limen-draw-count-probe\" = false }",
+            )
+            .replace(
                 "venus_descriptor_batch_apps = {}",
                 "venus_descriptor_batch_apps = { \"limen-draw-count-probe\" = false }",
             )
@@ -2719,6 +2744,16 @@ mod tests {
         assert_eq!(
             plan.environment
                 .get(&OsString::from("LIMEN_KK_INDIRECT_COUNT_VERTEX")),
+            Some(&OsString::from("1"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_KK_DRAW_UPLOAD_REUSE_APPS")),
+            Some(&OsString::from("0e10199883a4aff2=0"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_KK_DRAW_UPLOAD_REUSE")),
             Some(&OsString::from("1"))
         );
         assert_eq!(
