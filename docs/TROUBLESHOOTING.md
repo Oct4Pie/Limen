@@ -415,6 +415,9 @@ graphics isn't offered for it. For example, MoltenVK can't run Direct3D 8, 9
 or 10. Changing **Desktop graphics** refreshes the lists, and Limen tells you
 if a saved choice was reset.
 
+An availability check by itself keeps your explicit saved choice. If that
+choice is unavailable, choose another option before starting the game.
+
 Older software-only (CPU) graphics options are no longer offered. If you
 saved one, choose another option before starting your game.
 
