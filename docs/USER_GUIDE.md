@@ -622,15 +622,16 @@ you if it does.
 
 ### Advanced
 
-**Compatibility** options apply to **every game**, not just one, and need a
-restart. To change one game only, use the same choices under **Advanced** in
+**Compatibility** options apply to **every game**, not just one. Changes
+apply to apps you start from then on; only **Frame buffering** waits for the
+next time Limen starts. To change one game only, use the same choices under **Advanced** in
 that game's [App settings](#app-settings), or its Steam
 **Launch Options**, for example `VKD3D_FEATURE_LEVEL=12_1 %command%`; launch
 options win over these settings.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
-| **Frame buffering** | **3 frames (smoother)** (default) or **2 frames (more responsive)** waiting to be shown. | 2 frames can make controls feel more responsive, with some risk of stutter. |
+| **Frame buffering** | **3 frames (smoother)** (default) or **2 frames (more responsive)** waiting to be shown. Next start. | 2 frames can make controls feel more responsive, with some risk of stutter. |
 | **Report a different GPU** | Makes games see an AMD Radeon RX 6800, NVIDIA GeForce RTX 3070 or Intel Arc A770 instead of your Mac's graphics. | For games that refuse to start on an unknown or Apple graphics card. |
 | **Direct3D 12 compatibility** | On by default. Stricter memory handling so Direct3D 12 games can see feature level 12_0, which some need before they offer Direct3D 12. | Turn off only for a Direct3D 12 game that shows missing or flickering textures. |
 | **Direct3D 12 shader model 6.6** | Tells games shader model 6.6 is available, although some of it isn't. | For Direct3D 12 games that refuse to start without it. |

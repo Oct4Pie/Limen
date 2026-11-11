@@ -4390,23 +4390,11 @@ impl AppDelegate {
                         .unwrap_or(index),
                 )
                 .expect("catalogue index fits u32");
+                let hint = graphics_option_hint(&option);
                 let row = if option.values == ["Off", "On"] {
-                    advanced.toggle(
-                        &group,
-                        row_index,
-                        &option.label,
-                        &option.description,
-                        &option.values,
-                        1,
-                    )
+                    advanced.toggle(&group, row_index, &option.label, &hint, &option.values, 1)
                 } else {
-                    advanced.choice(
-                        &group,
-                        row_index,
-                        &option.label,
-                        &option.description,
-                        &option.values,
-                    )
+                    advanced.choice(&group, row_index, &option.label, &hint, &option.values)
                 };
                 let picker = self.bind_settings_choice(&row, sel!(selectGraphicsOption:));
                 picker.setTag(isize::try_from(index).expect("catalogue index fits isize"));
@@ -4710,6 +4698,36 @@ impl AppDelegate {
             }
             Err(error) => {
                 eprintln!("could not update the running VM’s graphics routes: {error:#}");
+                Some("Saved. Restart Limen to apply it.")
+            }
+        }
+    }
+
+    /// Hand renderer options (Direct3D 12 compatibility, graphics debug logs)
+    /// to a running VM: renderers for apps started from now on read them.
+    fn publish_renderer_settings(&self) -> Option<&'static str> {
+        if !self.ivars().controller.borrow().owns_process() {
+            return None;
+        }
+        let model = self.ivars().model.borrow();
+        let model = model.as_ref()?;
+        let result = std::fs::read_to_string(self.ivars().resources.graphics_catalogue())
+            .map_err(anyhow::Error::from)
+            .and_then(|source| {
+                limen_core::GraphicsCatalogue::from_toml(&source).map_err(Into::into)
+            })
+            .and_then(|catalogue| {
+                limen_app::vm_service::publish_renderer_settings(
+                    &catalogue,
+                    model.preferences(),
+                    &self.ivars().disks.default_disk_path(),
+                )
+            });
+        match result {
+            Ok(true) => Some("Saved. Applies to apps you start from now on."),
+            Ok(false) => None,
+            Err(error) => {
+                eprintln!("could not update the running VM’s renderer settings: {error:#}");
                 Some("Saved. Restart Limen to apply it.")
             }
         }
@@ -5640,10 +5658,13 @@ impl AppDelegate {
                         let _ = store.note_settings_change(None, "display");
                     }
                 }
-                Ok(model.desktop_switch_summary(&previous))
+                let restart = model
+                    .restart_required_changes(&previous)
+                    .unwrap_or_default();
+                Ok((model.desktop_switch_summary(&previous), restart))
             });
         match result {
-            Ok(desktop_summary) => {
+            Ok((desktop_summary, restart)) => {
                 let resource_error = self
                     .ivars()
                     .model
@@ -5659,7 +5680,15 @@ impl AppDelegate {
                     return;
                 }
                 let live_message = self.apply_live_refresh();
-                let routes_message = self.publish_graphics_routes();
+                let routes_message = self
+                    .publish_graphics_routes()
+                    .or(self.publish_renderer_settings());
+                // A changed option the running VM can't pick up wins over any
+                // "applies now" message, so the player knows to restart.
+                let restart_message = (!restart.is_empty()
+                    && self.ivars().controller.borrow().owns_process())
+                .then(|| format!("Saved. Restart Limen to apply {}.", restart.join(", ")));
+                let live_message = restart_message.or(live_message);
                 let combined_message = desktop_summary.map(|summary| {
                     format!(
                         "{} {summary}",
@@ -5891,20 +5920,13 @@ impl AppDelegate {
                             views.preferences.graphics_options.iter().zip(options)
                         {
                             picker.picker.setEnabled(option.supported);
-                            picker
-                                .hint
-                                .setStringValue(&NSString::from_str(if option.supported {
-                                    &option.description
-                                } else {
-                                    "Not available with the selected graphics mode."
-                                }));
-                            picker.picker.setToolTip(Some(&NSString::from_str(
-                                if option.supported {
-                                    &option.description
-                                } else {
-                                    "Not available with the selected graphics mode."
-                                },
-                            )));
+                            let hint = if option.supported {
+                                graphics_option_hint(&option)
+                            } else {
+                                "Not available with the selected graphics mode.".to_owned()
+                            };
+                            picker.hint.setStringValue(&NSString::from_str(&hint));
+                            picker.picker.setToolTip(Some(&NSString::from_str(&hint)));
                             Self::select_picker(&picker.picker, option.selected_index);
                         }
                     }
@@ -7635,6 +7657,19 @@ fn validated_application_support_root(root: PathBuf, source: &str) -> Result<Pat
         anyhow::bail!("{source} must be an absolute path, not {}", root.display());
     }
     Ok(root)
+}
+
+/// A graphics option's row text. Options a running VM can't pick up say so,
+/// like the General rows do, so nobody expects them to apply at once.
+fn graphics_option_hint(option: &limen_app::settings_model::GraphicsOptionSetting) -> String {
+    if option.restart_required {
+        format!(
+            "{} · applies the next time Limen starts",
+            option.description
+        )
+    } else {
+        option.description.clone()
+    }
 }
 
 #[cfg(test)]

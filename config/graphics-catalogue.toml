@@ -39,14 +39,14 @@ label = "Graphics debug logs"
 description = "Collects graphics logs to help fix problems"
 kind = "boolean"
 default = false
-restart_required = true
+restart_required = false
 
 [options.d3d12-feature-level-12]
 label = "Direct3D 12 compatibility"
 description = "Helps some Direct3D 12 apps start"
 kind = "boolean"
 default = true
-restart_required = true
+restart_required = false
 
 # A game that refuses an Apple GPU can be told it has a common PC card.
 # DXVK already does this for D3D9; these cover D3D11/D3D12 through DXGI.
@@ -56,14 +56,14 @@ description = "For apps that won’t start on an Apple GPU"
 kind = "choice"
 values = ["actual", "amd-rx-6800", "nvidia-rtx-3070", "intel-arc-a770"]
 default = "actual"
-restart_required = true
+restart_required = false
 
 [options.d3d12-shader-model-66]
 label = "Direct3D 12 shader model 6.6"
 description = "Needed by some apps · a few effects may not work"
 kind = "boolean"
 default = false
-restart_required = true
+restart_required = false
 
 # VKD3D-Proton's own feature-level override claims ROVs and conservative
 # rasterization tier 1 whatever the driver reports, so a claimed level is a
@@ -75,7 +75,7 @@ description = "Claims more than the GPU supports"
 kind = "choice"
 values = ["actual", "12_0", "12_1"]
 default = "actual"
-restart_required = true
+restart_required = false
 
 # Host Vulkan lane metadata is owned here rather than repeated in Python.
 # Exact revisions, patch hashes, toolchains, and artifact hashes remain build /

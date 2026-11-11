@@ -796,6 +796,25 @@ impl SettingsModel {
             .collect()
     }
 
+    /// Labels of changed catalogue options that a running VM can't pick up,
+    /// so Settings can say a restart is needed instead of implying it applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the saved graphics selection cannot be resolved.
+    pub fn restart_required_changes(&self, previous: &AppPreferences) -> Result<Vec<String>> {
+        Ok(self
+            .graphics_option_settings()?
+            .into_iter()
+            .filter(|option| {
+                option.restart_required
+                    && previous.graphics.option_values.get(&option.id)
+                        != self.preferences.graphics.option_values.get(&option.id)
+            })
+            .map(|option| option.label)
+            .collect())
+    }
+
     /// Return every option declared by the shared catalogue, in stable
     /// catalogue order. Options not supported by the selected stack remain in
     /// the list but are marked unavailable so a stack change cannot make the
@@ -3905,6 +3924,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_options_a_running_vm_cannot_pick_up_ask_for_a_restart() {
+        let (mut model, _root) = model();
+        let previous = model.preferences().clone();
+        model
+            .select_graphics_option("d3d12-feature-level-12", 0)
+            .unwrap();
+        model.select_graphics_option("reported-gpu", 1).unwrap();
+        assert!(
+            model
+                .restart_required_changes(&previous)
+                .unwrap()
+                .is_empty()
+        );
+        let previous = model.preferences().clone();
+        model.select_graphics_option("drawable-count", 0).unwrap();
+        assert_eq!(
+            model.restart_required_changes(&previous).unwrap(),
+            ["Frame buffering"]
+        );
     }
 
     #[test]

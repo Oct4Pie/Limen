@@ -242,14 +242,18 @@ fn prepare_direct_boot(
             disks.data_root().as_os_str().to_owned(),
         );
     }
-    crate::title_routes::publish(
-        disks.data_root(),
-        request
-            .disk
-            .as_deref()
-            .context("boot request has no disk")?,
-        &GraphicsCatalogue::from_toml(&std::fs::read_to_string(resources.graphics_catalogue())?)?,
-    )?;
+    let catalogue =
+        GraphicsCatalogue::from_toml(&std::fs::read_to_string(resources.graphics_catalogue())?)?;
+    let disk_for_routes = request
+        .disk
+        .as_deref()
+        .context("boot request has no disk")?;
+    crate::title_routes::publish(disks.data_root(), disk_for_routes, &catalogue)?;
+    publish_renderer_settings(&catalogue, preferences, disk_for_routes)?;
+    launch.environment.insert(
+        OsString::from("LIMEN_RENDERER_LIVE_ENV"),
+        renderer_settings_file(disk_for_routes).into_os_string(),
+    );
     Ok(PreparedDirectBoot {
         disk,
         request,
@@ -1545,6 +1549,55 @@ pub fn served_shared_folders(
     Ok(folders)
 }
 
+/// Where a VM's live renderer settings live: next to its disk. Each renderer
+/// worker started for a new app reads it (virglrenderer patch 0054).
+#[must_use]
+pub fn renderer_settings_file(disk: &std::path::Path) -> std::path::PathBuf {
+    disk.with_file_name("renderer-settings.env")
+}
+
+/// The allow-listed renderer environment for apps started from now on.
+#[must_use]
+pub fn renderer_settings(
+    option_values: &std::collections::BTreeMap<String, GraphicsOptionValue>,
+) -> String {
+    let debug = matches!(
+        option_values.get("graphics-debug"),
+        Some(GraphicsOptionValue::Boolean(true))
+    );
+    format!(
+        "MESA_KK_EXPERIMENTAL={}\nVK_LOADER_DEBUG={}\nLIMEN_VIRGL_TRACE={}\n",
+        kosmickrisp_experimental(option_values),
+        if debug { "error,warn" } else { "" },
+        if debug { "1" } else { "" },
+    )
+}
+
+/// Write the renderer settings that new app workers read. Returns whether
+/// the file changed, so Settings can say the change applies to new apps.
+///
+/// # Errors
+///
+/// Returns an error when the options can't be resolved or the file written.
+pub fn publish_renderer_settings(
+    catalogue: &GraphicsCatalogue,
+    preferences: &AppPreferences,
+    disk: &std::path::Path,
+) -> Result<bool> {
+    let resolved = resolve_graphics_preferences(catalogue, preferences, None)?;
+    let body = renderer_settings(&resolved.option_values);
+    let path = renderer_settings_file(disk);
+    if std::fs::read_to_string(&path).is_ok_and(|current| current == body) {
+        return Ok(false);
+    }
+    let temporary = path.with_extension("env.partial");
+    std::fs::write(&temporary, &body)
+        .with_context(|| format!("could not write {}", temporary.display()))?;
+    std::fs::rename(&temporary, &path)
+        .with_context(|| format!("could not publish {}", path.display()))?;
+    Ok(true)
+}
+
 /// Where a VM's live share list lives: next to its disk.
 #[must_use]
 pub fn shared_folders_file(disk: &std::path::Path) -> std::path::PathBuf {
@@ -1652,6 +1705,41 @@ mod tests {
     }
     use super::*;
     use limen_core::GraphicsCatalogue;
+
+    #[test]
+    fn renderer_settings_follow_live_options_and_publish_only_changes() {
+        let mut values = BTreeMap::new();
+        assert_eq!(
+            renderer_settings(&values),
+            "MESA_KK_EXPERIMENTAL=custom_border\nVK_LOADER_DEBUG=\nLIMEN_VIRGL_TRACE=\n"
+        );
+        values.insert(
+            "d3d12-feature-level-12".to_owned(),
+            GraphicsOptionValue::Boolean(true),
+        );
+        values.insert(
+            "graphics-debug".to_owned(),
+            GraphicsOptionValue::Boolean(true),
+        );
+        assert_eq!(
+            renderer_settings(&values),
+            "MESA_KK_EXPERIMENTAL=custom_border,sparse_non_resident_strict\nVK_LOADER_DEBUG=error,warn\nLIMEN_VIRGL_TRACE=1\n"
+        );
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("runtime.ext4");
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
+        let preferences = AppPreferences::default();
+        assert!(publish_renderer_settings(&catalogue, &preferences, &disk).unwrap());
+        assert!(!publish_renderer_settings(&catalogue, &preferences, &disk).unwrap());
+        assert!(
+            std::fs::read_to_string(renderer_settings_file(&disk))
+                .unwrap()
+                .contains("sparse_non_resident_strict")
+        );
+    }
 
     #[test]
     fn launch_command_drops_inherited_shader_dumps_and_keeps_explicit_capture() {
