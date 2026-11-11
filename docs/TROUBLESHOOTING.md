@@ -168,9 +168,9 @@ diagnostics log.
 ### "GPU not supported" or "Direct3D 12 feature level 12_1 required"
 
 Limen tells Direct3D 12 games the truth about what your Mac supports:
-**feature level 11_1** with the default graphics setting. Games that require
-12_0 or 12_1 refuse to start, often saying your graphics card isn't
-supported. The FINAL FANTASY XVI demo, for example, asks for 12_2, then
+**feature level 12_0** with the default **Direct3D 12 compatibility** setting,
+or 11_1 with it off. Games that require 12_1 or 12_2 refuse to start, often
+saying your graphics card isn't supported. The FINAL FANTASY XVI demo, for example, asks for 12_2, then
 12_1, and then shows "GPU not supported".
 
 You can make the game believe a higher level is available. This is a
@@ -184,7 +184,8 @@ fail later, so it may draw wrongly or crash. Try it for one game in Steam:
    VKD3D_FEATURE_LEVEL=12_1 %command%
    ```
 
-   or `12_0` if the game only needs that.
+   If the game only needs 12_0, turn **Direct3D 12 compatibility** back on
+   (Advanced) instead.
 3. Start the game. Remove the line again if it doesn't help.
 
 Some Direct3D 12 games also need shader model 6.6:

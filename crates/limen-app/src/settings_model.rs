@@ -3932,7 +3932,8 @@ mod tests {
         assert_eq!(options[0].values, ["Off", "12.0", "12.1"]);
         assert_eq!(options[0].selected_index, 0);
         assert_eq!(options[1].values, ["Off", "On"]);
-        assert_eq!(options[1].selected_index, 0);
+        // Honest feature level 12_0 through strict sparse residency is on.
+        assert_eq!(options[1].selected_index, 1);
         assert_eq!(
             options[3].values,
             ["2 frames (more responsive)", "3 frames (smoother)"]

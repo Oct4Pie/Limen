@@ -662,8 +662,7 @@ fn desktop_context_names(request: &DirectBootRequest) -> &'static str {
     }
 }
 
-// Strict non-resident reads unlock D3D12 FL 12_0 but still fail one sparse
-// CTS case on Apple GPUs (KosmicKrisp 0069), so they stay an explicit opt-in.
+// Strict non-resident reads unlock D3D12 FL 12_0 (tiled resources tier 2).
 fn kosmickrisp_experimental(
     option_values: &std::collections::BTreeMap<String, GraphicsOptionValue>,
 ) -> &'static str {
@@ -2659,18 +2658,18 @@ mod tests {
         assert_eq!(
             plan.environment
                 .get(&OsString::from("MESA_KK_EXPERIMENTAL")),
-            Some(&OsString::from("custom_border"))
+            Some(&OsString::from("custom_border,sparse_non_resident_strict"))
         );
         preferences.graphics.option_values.insert(
             "d3d12-feature-level-12".to_owned(),
-            GraphicsOptionValue::Boolean(true),
+            GraphicsOptionValue::Boolean(false),
         );
-        let strict = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
+        let relaxed = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
         assert_eq!(
-            strict
+            relaxed
                 .environment
                 .get(&OsString::from("MESA_KK_EXPERIMENTAL")),
-            Some(&OsString::from("custom_border,sparse_non_resident_strict"))
+            Some(&OsString::from("custom_border"))
         );
         preferences
             .graphics

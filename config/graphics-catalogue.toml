@@ -45,7 +45,7 @@ restart_required = true
 label = "Direct3D 12 compatibility"
 description = "Helps some Direct3D 12 apps start"
 kind = "boolean"
-default = false
+default = true
 restart_required = true
 
 # A game that refuses an Apple GPU can be told it has a common PC card.
