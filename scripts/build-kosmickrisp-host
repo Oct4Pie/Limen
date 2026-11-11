@@ -195,6 +195,12 @@ unroll_vertex_patch_sha256=82e6c0007b1755affec98aa2f52866ad83a91f698ff9e58c7b17b
 # codegen-class: patches/kosmickrisp/0186-in-pass-list-restart-unroll.patch diagnostic
 unroll_restart_patch="$project_dir/patches/kosmickrisp/0186-in-pass-list-restart-unroll.patch"
 unroll_restart_patch_sha256=8285fdd0e907c2b5ae42541679c6a227b4b29ff9edc886f05008a544a45bc884
+# codegen-class: patches/kosmickrisp/0187-msc-observed-emulation-default.patch diagnostic
+msc_observed_patch="$project_dir/patches/kosmickrisp/0187-msc-observed-emulation-default.patch"
+msc_observed_patch_sha256=4d42097c293890715130fc760c1ff9e5837272117070e8b3379a1ea61b0acc16
+# codegen-class: patches/kosmickrisp/0188-msc-shared-address-lookups.patch codegen
+address_share_patch="$project_dir/patches/kosmickrisp/0188-msc-shared-address-lookups.patch"
+address_share_patch_sha256=e7ef9d9834f5e6979168e29ec29c0832fbf75e49fc89446cf77c7f0d98922139
 # Runtime batching only; the tessellation shaders and their keys are unchanged.
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
@@ -1240,6 +1246,12 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$unroll_restart_patch" | awk '{print $1}')" = "$unroll_restart_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$unroll_restart_patch"
     git -C "$build_source_dir" apply "$unroll_restart_patch"
+    test "$(shasum -a 256 "$msc_observed_patch" | awk '{print $1}')" = "$msc_observed_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$msc_observed_patch"
+    git -C "$build_source_dir" apply "$msc_observed_patch"
+    test "$(shasum -a 256 "$address_share_patch" | awk '{print $1}')" = "$address_share_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$address_share_patch"
+    git -C "$build_source_dir" apply "$address_share_patch"
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_event.c | LC_ALL=C sort -u)
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/libkk/kk_tessellation.cl | LC_ALL=C sort -u)
     if test "$gpu_trigger_test" = 1; then
@@ -1614,6 +1626,8 @@ test -z "$msc_sdk" || printf 'msc_loop_patch_sha256=%s\n' "$msc_loop_patch_sha25
 test -z "$msc_sdk" || printf 'msc_draw_upload_patch_sha256=%s\n' "$msc_draw_upload_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'unroll_vertex_patch_sha256=%s\n' "$unroll_vertex_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'unroll_restart_patch_sha256=%s\n' "$unroll_restart_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'msc_observed_patch_sha256=%s\n' "$msc_observed_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'address_share_patch_sha256=%s\n' "$address_share_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 \
