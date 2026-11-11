@@ -488,6 +488,10 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub draw_upload_reuse_apps: BTreeMap<String, bool>,
     #[serde(default)]
+    pub unroll_vertex: Option<bool>,
+    #[serde(default)]
+    pub unroll_vertex_apps: BTreeMap<String, bool>,
+    #[serde(default)]
     pub flexible_pipelines: Option<bool>,
     #[serde(default)]
     pub pipeline_futures: Option<bool>,
@@ -521,6 +525,11 @@ impl HostVulkanLaneDefinition {
             && self.draw_skip_min_frames.is_none_or(|v| v == 0 || v == 2)
             && self.indirect_count_vertex_apps.len() <= 64
             && self.draw_upload_reuse_apps.len() <= 64
+            && self.unroll_vertex_apps.len() <= 64
+            && self
+                .unroll_vertex_apps
+                .keys()
+                .all(|name| !name.is_empty() && name.len() <= 256 && !name.contains('\0'))
             && self
                 .draw_upload_reuse_apps
                 .keys()
@@ -688,6 +697,29 @@ mod tests {
         assert!(GraphicsCatalogue::from_toml(&maximum).is_ok());
         let invalid = CATALOGUE.replace("metal_inflight = 0", "metal_inflight = 65");
         assert!(GraphicsCatalogue::from_toml(&invalid).is_err());
+    }
+
+    #[test]
+    fn unroll_vertex_app_policy_rejects_invalid_names_and_oversized_maps() {
+        for entry in [
+            "\"\" = false".to_owned(),
+            format!("\"{}\" = false", "x".repeat(257)),
+        ] {
+            let source = CATALOGUE.replace(
+                "unroll_vertex_apps = {}",
+                &format!("unroll_vertex_apps = {{ {entry} }}"),
+            );
+            assert!(GraphicsCatalogue::from_toml(&source).is_err());
+        }
+        let entries = (0..65)
+            .map(|i| format!("\"app{i}\" = false"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = CATALOGUE.replace(
+            "unroll_vertex_apps = {}",
+            &format!("unroll_vertex_apps = {{ {entries} }}"),
+        );
+        assert!(GraphicsCatalogue::from_toml(&source).is_err());
     }
 
     #[test]

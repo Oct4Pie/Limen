@@ -461,6 +461,27 @@ pub fn build_bundle_launch_plan(
                 lane.draw_upload_reuse.map(|v| u8::from(v).to_string()),
             ),
             (
+                "LIMEN_KK_UNROLL_VERTEX",
+                lane.unroll_vertex.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_UNROLL_VERTEX_APPS",
+                Some(
+                    lane.unroll_vertex_apps
+                        .iter()
+                        .map(|(name, enabled)| {
+                            let hash = name
+                                .bytes()
+                                .fold(14_695_981_039_346_656_037_u64, |hash, b| {
+                                    (hash ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
+                                });
+                            format!("{hash:016x}={}", u8::from(*enabled))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+            ),
+            (
                 "LIMEN_KK_DRAW_UPLOAD_REUSE_APPS",
                 Some(
                     lane.draw_upload_reuse_apps
@@ -2713,6 +2734,10 @@ mod tests {
                 "draw_upload_reuse_apps = { \"limen-draw-count-probe\" = false }",
             )
             .replace(
+                "unroll_vertex_apps = {}",
+                "unroll_vertex_apps = { \"limen-draw-count-probe\" = false }",
+            )
+            .replace(
                 "venus_descriptor_batch_apps = {}",
                 "venus_descriptor_batch_apps = { \"limen-draw-count-probe\" = false }",
             )
@@ -2754,6 +2779,16 @@ mod tests {
         assert_eq!(
             plan.environment
                 .get(&OsString::from("LIMEN_KK_DRAW_UPLOAD_REUSE")),
+            Some(&OsString::from("1"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_KK_UNROLL_VERTEX_APPS")),
+            Some(&OsString::from("0e10199883a4aff2=0"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_KK_UNROLL_VERTEX")),
             Some(&OsString::from("1"))
         );
         assert_eq!(

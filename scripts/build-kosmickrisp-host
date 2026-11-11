@@ -189,6 +189,9 @@ msc_loop_patch_sha256=283c4a18ce2aae3d8d30bf4a7ca9a230a5e260a04eb0b37e4a593fbd82
 # codegen-class: patches/kosmickrisp/0184-msc-draw-upload-reuse.patch diagnostic
 msc_draw_upload_patch="$project_dir/patches/kosmickrisp/0184-msc-draw-upload-reuse.patch"
 msc_draw_upload_patch_sha256=96048c465ec0b557621d9480961559d580b30c3400131e656d4ed880716d5455
+# codegen-class: patches/kosmickrisp/0185-in-pass-index-unroll.patch diagnostic
+unroll_vertex_patch="$project_dir/patches/kosmickrisp/0185-in-pass-index-unroll.patch"
+unroll_vertex_patch_sha256=82e6c0007b1755affec98aa2f52866ad83a91f698ff9e58c7b17b634e1c5b54d
 # Runtime batching only; the tessellation shaders and their keys are unchanged.
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
@@ -1228,6 +1231,10 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_draw_upload_patch" | awk '{print $1}')" = "$msc_draw_upload_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$msc_draw_upload_patch"
     git -C "$build_source_dir" apply "$msc_draw_upload_patch"
+    test "$(shasum -a 256 "$unroll_vertex_patch" | awk '{print $1}')" = "$unroll_vertex_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$unroll_vertex_patch"
+    git -C "$build_source_dir" apply "$unroll_vertex_patch"
+    expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_event.c | LC_ALL=C sort -u)
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/libkk/kk_tessellation.cl | LC_ALL=C sort -u)
     if test "$gpu_trigger_test" = 1; then
         test "$(shasum -a 256 "$gpu_trigger_patch" | awk '{print $1}')" = "$gpu_trigger_patch_sha256" || exit 1
@@ -1599,6 +1606,7 @@ test -z "$msc_sdk" || printf 'tess_indirect_patch_sha256=%s\n' "$tess_indirect_p
 test -z "$msc_sdk" || printf 'count_vertex_patch_sha256=%s\n' "$count_vertex_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'msc_loop_patch_sha256=%s\n' "$msc_loop_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'msc_draw_upload_patch_sha256=%s\n' "$msc_draw_upload_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'unroll_vertex_patch_sha256=%s\n' "$unroll_vertex_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 \
