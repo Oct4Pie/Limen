@@ -21,7 +21,7 @@ case "$virgl_dir" in
     /*) ;;
     *) echo 'LIMEN_HOST_VIRGL_BUILD_ROOT must be an absolute build root (src/ and server/)' >&2; exit 2 ;;
 esac
-bundle_cgl=${LIMEN_BUNDLE_CGL:-0}
+bundle_cgl=${LIMEN_BUNDLE_CGL:-1}
 case "$bundle_cgl" in 0|1) ;; *) echo 'LIMEN_BUNDLE_CGL must be 0 or 1' >&2; exit 2 ;; esac
 cgl_dir=${LIMEN_CGL_RENDERER_BUILD_DIR:-"$project_dir/build/build/virgl-cgl"}
 cgl_runtime=${LIMEN_CGL_RENDERER_OUTPUT_DIR:-"$project_dir/build/runtime/virgl-cgl"}
@@ -197,7 +197,7 @@ PY
 
 if test "$bundle_cgl" = 1; then
     test -f "$cgl_runtime/build.lock" && test -f "$cgl_runtime/artifacts.sha256" || {
-        echo 'Build the pinned CGL host component before requesting LIMEN_BUNDLE_CGL=1' >&2; exit 1;
+        echo 'Run scripts/build-virgl-cgl-host first, or set LIMEN_BUNDLE_CGL=0 to build without Apple OpenGL' >&2; exit 1;
     }
     (cd "$project_dir" && shasum -a 256 -c "$cgl_runtime/artifacts.sha256")
     LIMEN_VIRGL_LIB_DIR="$cgl_dir/src" cargo build --locked --release \

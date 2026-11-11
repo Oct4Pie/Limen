@@ -92,6 +92,10 @@ test "$fresh_source" = 1 || for record in \
     fi
 done
 cp "$project_dir/tools/limen_pipeline_cache.h" "$source_dir/src/venus/limen_pipeline_cache.h"
+# Shared Venus patches (0038, 0039, 0053) include these, as in build-venus-host.
+for header in limen_frame_timeline.h limen_compilation_policy.h limen_host_compilation_policy.h limen_vkr_decode.h; do
+    cp "$project_dir/tools/$header" "$source_dir/src/venus/$header"
+done
 if ! git -C "$source_dir" apply --reverse --check "$clip_patch" 2>/dev/null; then
     git -C "$source_dir" apply "$clip_patch"
 fi
@@ -121,7 +125,9 @@ git -C "$source_dir" add -N src/vrend/vrend_cgl.h src/vrend/vrend_cgl.m
 inputs="$output_dir/inputs.next"
 {
     printf 'revision=%s\nepoxy_revision=%s\nsdk=27.0\nmeson=1.12.0\nplatforms=cgl\nbuildtype=release\n' "$revision" "$epoxy_revision"
-    shasum -a 256 "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir/tools/limen_device_loss.h" "$project_dir/tools/limen_pipeline_cache.h"
+    shasum -a 256 "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir/tools/limen_device_loss.h" "$project_dir/tools/limen_pipeline_cache.h" \
+        "$project_dir/tools/limen_frame_timeline.h" "$project_dir/tools/limen_compilation_policy.h" \
+        "$project_dir/tools/limen_host_compilation_policy.h" "$project_dir/tools/limen_vkr_decode.h"
     git -C "$project_dir" ls-files 'patches/virglrenderer/*.patch' | while IFS= read -r prerequisite; do
         shasum -a 256 "$project_dir/$prerequisite"
     done

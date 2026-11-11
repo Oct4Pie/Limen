@@ -607,8 +607,9 @@ only, use its [App settings](#app-settings). The options are explained
 in [How it works](HOW_IT_WORKS.md#graphics-routes).
 
 **Desktop graphics** (under **Limen desktop**) chooses how the desktop itself
-is drawn: **Vulkan · KosmicKrisp** (the default), **OpenGL 4.1 · Apple
-OpenGL** or **OpenGL 2.1 (Most compatible)**. Changing it needs a restart and
+is drawn: **Vulkan · KosmicKrisp** (the default) or **OpenGL 2.1 (Most
+compatible)**. Builds that include Apple OpenGL also offer the experimental
+**OpenGL 4.1 · Apple OpenGL**. Changing it needs a restart and
 may reset graphics settings that don't work with the new choice; Limen tells
 you if it does.
 
