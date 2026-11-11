@@ -409,8 +409,12 @@ pub fn valid_executable_id(id: &str) -> bool {
 ///
 /// # Errors
 /// Returns an error on invalid global preferences or snapshot I/O failure.
-pub fn publish(data_root: &Path, disk: &Path) -> Result<crate::vm_service::LiveRoutes> {
-    publish_with_capabilities(data_root, disk, None)
+pub fn publish(
+    data_root: &Path,
+    disk: &Path,
+    catalogue: &GraphicsCatalogue,
+) -> Result<crate::vm_service::LiveRoutes> {
+    publish_with_capabilities(data_root, disk, catalogue, None)
 }
 
 /// # Errors
@@ -418,6 +422,7 @@ pub fn publish(data_root: &Path, disk: &Path) -> Result<crate::vm_service::LiveR
 pub fn publish_with_capabilities(
     data_root: &Path,
     disk: &Path,
+    catalogue: &GraphicsCatalogue,
     capabilities: Option<&limen_core::RuntimeCapabilities>,
 ) -> Result<crate::vm_service::LiveRoutes> {
     use crate::vm_service::{GRAPHICS_ROUTES_FILE, LiveRoutes, guest_settings_dir};
@@ -438,17 +443,14 @@ pub fn publish_with_capabilities(
         .lines()
         .find_map(|line| line.strip_prefix("# lane="))
         .context("running routes have no Vulkan lane")?;
-    let catalogue = GraphicsCatalogue::from_toml(include_str!(
-        "../../../config/graphics-catalogue-product.toml"
-    ))?;
-    let resolved = resolve_graphics_preferences(&catalogue, &app, None)?;
+    let resolved = resolve_graphics_preferences(catalogue, &app, None)?;
     let stack = catalogue
         .stacks
         .iter()
         .find(|stack| stack.id == resolved.stack)
         .context("unknown global graphics stack")?;
-    limen_core::resolve_session_host_vulkan_lane(&catalogue, &app, stack)?;
-    crate::vm_service::validate_desktop_stack(&app, stack, &catalogue)?;
+    limen_core::resolve_session_host_vulkan_lane(catalogue, &app, stack)?;
+    crate::vm_service::validate_desktop_stack(&app, stack, catalogue)?;
     let destination = dir.join(TITLE_ROUTES_FILE);
     let current_snapshot = match fs::read(&destination) {
         Ok(raw) => Some(raw),
@@ -487,15 +489,15 @@ pub fn publish_with_capabilities(
         generation,
         lane: lane.to_owned(),
         compilation_defaults: catalogue.compilation_defaults.clone(),
-        profiles: profiles(&catalogue, &app, lane),
-        route_states: crate::vm_service::api_route_states(&catalogue, &app, lane),
+        profiles: profiles(catalogue, &app, lane),
+        route_states: crate::vm_service::api_route_states(catalogue, &app, lane),
         compatibility_options,
         presentation_defaults: catalogue.presentation_defaults.clone(),
         presentation_apps: catalogue.presentation_apps.clone(),
         titles: BTreeMap::new(),
-        failed_routes: crate::game_settings::failed_routes(data_root, &catalogue)?,
+        failed_routes: crate::game_settings::failed_routes(data_root, catalogue)?,
     };
-    snapshot.titles = title_overrides(data_root, &store, &catalogue, &app, lane, capabilities)?;
+    snapshot.titles = title_overrides(data_root, &store, catalogue, &app, lane, capabilities)?;
     publish_linux_title_compilation(&dir, &snapshot)?;
     if current_snapshot
         .as_ref()
@@ -534,8 +536,9 @@ pub fn publish_selected(
     data_root: &Path,
     disk: &Path,
     title_id: &str,
+    catalogue: &GraphicsCatalogue,
 ) -> Result<crate::vm_service::LiveRoutes> {
-    publish_selected_with_capabilities(data_root, disk, title_id, None)
+    publish_selected_with_capabilities(data_root, disk, title_id, catalogue, None)
 }
 
 /// # Errors
@@ -544,12 +547,13 @@ pub fn publish_selected_with_capabilities(
     data_root: &Path,
     disk: &Path,
     title_id: &str,
+    catalogue: &GraphicsCatalogue,
     capabilities: Option<&limen_core::RuntimeCapabilities>,
 ) -> Result<crate::vm_service::LiveRoutes> {
     let app_id = canonical_app_id(title_id)
         .or_else(|| valid_executable_id(title_id).then_some(title_id))
         .context("Route delivery requires a recognized title ID")?;
-    let delivery = publish_with_capabilities(data_root, disk, capabilities)?;
+    let delivery = publish_with_capabilities(data_root, disk, catalogue, capabilities)?;
     if delivery != crate::vm_service::LiveRoutes::NeedsRestart {
         let snapshot: serde_json::Value = serde_json::from_slice(&fs::read(
             crate::vm_service::guest_settings_dir(disk).join(TITLE_ROUTES_FILE),
@@ -566,6 +570,89 @@ mod tests {
     use super::*;
     use crate::vm_service::{GRAPHICS_ROUTES_FILE, LiveRoutes, guest_settings_dir};
     use limen_core::{DesktopProfile, TitleGraphicsOverrides, TitlePreferences};
+
+    fn catalogue() -> GraphicsCatalogue {
+        GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap()
+    }
+
+    fn publish(root: &Path, disk: &Path) -> Result<LiveRoutes> {
+        super::publish(root, disk, &catalogue())
+    }
+
+    fn publish_with_capabilities(
+        root: &Path,
+        disk: &Path,
+        caps: Option<&limen_core::RuntimeCapabilities>,
+    ) -> Result<LiveRoutes> {
+        super::publish_with_capabilities(root, disk, &catalogue(), caps)
+    }
+
+    fn publish_selected(root: &Path, disk: &Path, title: &str) -> Result<LiveRoutes> {
+        super::publish_selected(root, disk, title, &catalogue())
+    }
+
+    #[test]
+    fn publication_keeps_selected_catalogue_presentation_policy_on_every_path() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PreferencesStore::new(root.path().to_owned()).unwrap();
+        let mut app = AppPreferences::default();
+        app.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
+        store.save_app(&app).unwrap();
+        let disk = root.path().join("disk.ext4");
+        let share = guest_settings_dir(&disk);
+        fs::create_dir_all(&share).unwrap();
+        fs::write(
+            share.join(GRAPHICS_ROUTES_FILE),
+            format!("# desktop={:?}\n# lane=kosmickrisp\n", app.graphics.desktop),
+        )
+        .unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap()
+        };
+        let mut selected = catalogue();
+        selected.presentation_defaults.d3d12_overlap = false;
+        let mut title = selected.presentation_defaults.clone();
+        title.d3d12_overlap = true;
+        selected.presentation_apps.insert("2231770".into(), title);
+        super::publish(root.path(), &disk, &selected).unwrap();
+        assert_eq!(read()["presentation_defaults"]["d3d12_overlap"], false);
+        assert_eq!(
+            read()["presentation_apps"]["2231770"]["d3d12_overlap"],
+            true
+        );
+        selected.presentation_defaults.d3d12_overlap = true;
+        selected
+            .presentation_apps
+            .get_mut("2231770")
+            .unwrap()
+            .d3d12_overlap = false;
+        super::publish_with_capabilities(root.path(), &disk, &selected, None).unwrap();
+        assert_eq!(read()["presentation_defaults"]["d3d12_overlap"], true);
+        assert_eq!(
+            read()["presentation_apps"]["2231770"]["d3d12_overlap"],
+            false
+        );
+        let generation = read()["generation"].clone();
+        assert_eq!(
+            super::publish_selected_with_capabilities(
+                root.path(),
+                &disk,
+                "steam-2231770",
+                &selected,
+                None
+            )
+            .unwrap(),
+            LiveRoutes::Unchanged
+        );
+        assert_eq!(read()["generation"], generation);
+        assert_eq!(
+            read()["presentation_apps"]["2231770"]["d3d12_overlap"],
+            false
+        );
+    }
 
     #[test]
     fn unavailable_title_route_keeps_the_choice_for_the_launch_question() {

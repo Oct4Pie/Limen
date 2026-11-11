@@ -984,7 +984,7 @@ mod tests {
             format!("# desktop={:?}\n# lane=kosmickrisp\n", app.graphics.desktop),
         )
         .unwrap();
-        crate::title_routes::publish(root.path(), &disk).unwrap();
+        crate::title_routes::publish(root.path(), &disk, &catalogue()).unwrap();
         let snapshot: serde_json::Value = serde_json::from_slice(
             &fs::read(share.join(crate::title_routes::TITLE_ROUTES_FILE)).unwrap(),
         )

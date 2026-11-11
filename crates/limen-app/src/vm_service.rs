@@ -248,6 +248,7 @@ fn prepare_direct_boot(
             .disk
             .as_deref()
             .context("boot request has no disk")?,
+        &GraphicsCatalogue::from_toml(&std::fs::read_to_string(resources.graphics_catalogue())?)?,
     )?;
     Ok(PreparedDirectBoot {
         disk,

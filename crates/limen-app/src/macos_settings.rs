@@ -4666,9 +4666,13 @@ impl AppDelegate {
     }
 
     fn publish_title_routes(&self) -> Result<limen_app::vm_service::LiveRoutes> {
+        let catalogue = limen_core::GraphicsCatalogue::from_toml(&std::fs::read_to_string(
+            self.ivars().resources.graphics_catalogue(),
+        )?)?;
         limen_app::title_routes::publish_with_capabilities(
             &self.ivars().application_support,
             &self.ivars().disks.default_disk_path(),
+            &catalogue,
             self.ivars().controller.borrow().capabilities(),
         )
     }
@@ -4677,10 +4681,14 @@ impl AppDelegate {
         &self,
         title: &str,
     ) -> Result<limen_app::vm_service::LiveRoutes> {
+        let catalogue = limen_core::GraphicsCatalogue::from_toml(&std::fs::read_to_string(
+            self.ivars().resources.graphics_catalogue(),
+        )?)?;
         limen_app::title_routes::publish_selected_with_capabilities(
             &self.ivars().application_support,
             &self.ivars().disks.default_disk_path(),
             title,
+            &catalogue,
             self.ivars().controller.borrow().capabilities(),
         )
     }
