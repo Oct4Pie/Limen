@@ -9,7 +9,7 @@
 - The public pages, exported by `config/public-export.json` and published as
   the Starlight docs site, each have one editable source: `README.md`,
   `docs/GETTING_STARTED.md`, `USER_GUIDE.md`, `COMPATIBILITY.md`,
-  `TROUBLESHOOTING.md`, `HOW_IT_WORKS.md`, `BUILDING.md`, `RELEASING.md`, and
+  `TROUBLESHOOTING.md`, `HOW_IT_WORKS.md`, `BUILDING.md`, `RELEASING.md`, `PROFILING_GUIDE.md`, and
   `public/CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`. Keep private-only
   exact labels, give each topic one home page and link to it, and add new
   pages to `docs/site/SUMMARY.md` under their titles. The builder
