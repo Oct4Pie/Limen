@@ -325,6 +325,20 @@ class TitleRoutes(unittest.TestCase):
                         MODULE['unavailable_route_gate'](profiles, 'steam-480')
                     self.assertEqual(profiles['LIMEN_API_D3D11_PROFILE'], '')
 
+    def test_failed_route_question_without_answer_keeps_the_route_and_launches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = Path(directory) / 'graphics-title-routes.json'
+            snapshot.write_text(json.dumps({'failed_routes': {'steam-2738000': {'D3D12': ['vkd3d-proton-kosmickrisp']}}}))
+            profiles = {'LIMEN_API_D3D12_PROFILE': 'vkd3d-proton-kosmickrisp'}
+            unanswered = mock.Mock(side_effect=MODULE['NoAnswer']('No answer received.'))
+            with mock.patch.dict(MODULE['failed_route_gate'].__globals__, {'request_choice': unanswered}):
+                MODULE['failed_route_gate'](profiles, snapshot, 'steam-2738000')
+            self.assertEqual(profiles['LIMEN_API_D3D12_PROFILE'], 'vkd3d-proton-kosmickrisp')
+            self.assertNotIn('LIMEN_API_D3D12_STATE', profiles)
+            unanswered.assert_called_once()
+            # Unavailable routes still stop: they cannot run as requested.
+            self.assertTrue(issubclass(MODULE['NoAnswer'], ValueError))
+
     def test_mixed_api_gate_switch_keep_and_no_host_answer(self):
         for answer in (b'S', b'K', None):
             with self.subTest(answer=answer), tempfile.TemporaryDirectory() as name:

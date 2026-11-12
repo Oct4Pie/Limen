@@ -444,6 +444,10 @@ def launch_gate(profiles, program, title_id, share=Path('/mnt/mac/Shared/LimenCo
         profiles[key + '_STATE'] = 'selected'
 
 
+class NoAnswer(ValueError):
+    """The Mac question went unanswered; the requested setting is unchanged."""
+
+
 def request_choice(title_id, current, alternate, api, share, settings, *, wait_seconds=120, sleep=time.sleep):
     token = uuid.uuid4().hex
     directory = share / 'route-prompts'
@@ -469,7 +473,7 @@ def request_choice(title_id, current, alternate, api, share, settings, *, wait_s
             raise ValueError('invalid graphics answer')
         except FileNotFoundError:
             sleep(0.25)
-    raise ValueError('No answer received. Your graphics setting was kept. Choose Help → Report a Problem… in Limen.')
+    raise NoAnswer('No answer received. Your graphics setting was kept. Choose Help → Report a Problem… in Limen.')
 
 
 def failed_route_gate(profiles, snapshot, title_id, approved_api=None):
@@ -482,8 +486,15 @@ def failed_route_gate(profiles, snapshot, title_id, approved_api=None):
             continue
         if profiles.get('LIMEN_ACK_' + api) == profiles[key]:
             continue
-        chosen = request_choice(title_id, profiles[key], '', api.lower(),
-                                Path('/mnt/mac/Shared/LimenControl'), Path(snapshot).parent)
+        # A remembered failure is a warning, not a verdict: with no answer the
+        # app launches with the setting the player chose (a hidden or missed
+        # question on the Mac must never stop the game).
+        try:
+            chosen = request_choice(title_id, profiles[key], '', api.lower(),
+                                    Path('/mnt/mac/Shared/LimenControl'), Path(snapshot).parent)
+        except NoAnswer:
+            print(f'LIMEN_TITLE_ROUTE:app_id={title_id}:api={api}:source=failed-route:reason=no-answer-kept', file=sys.stderr)
+            continue
         if chosen:
             profiles[key] = chosen
             profiles['LIMEN_API_' + api + '_STATE'] = 'selected'
