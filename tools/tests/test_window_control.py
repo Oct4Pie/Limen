@@ -282,6 +282,41 @@ class WindowControlTests(unittest.TestCase):
         self.bridge.dispatch(handle, 6, b'')
         self.assertFalse(service.request({'action': 'list'})['display_mode_owned'])
 
+    def test_screen_sized_borderless_game_is_made_fullscreen_once(self):
+        handle = 0xff000001
+        self.bridge.windows[handle]['app_id'] = 'steam_app_974630'
+        self.bridge.windows[0xff000002]['app_id'] = 'steam'
+        checked = []
+        def fills(xid, title, app_id):
+            checked.append(app_id)
+            return app_id == 'steam_app_974630'
+        with patch.dict(os.environ, DISPLAY=':0'), patch.object(CONTROL, 'screen_sized_borderless', side_effect=fills):
+            self.bridge.request({'action': 'list'})
+            self.bridge.request({'action': 'list'})
+        self.assertEqual(checked, ['steam_app_974630'])
+        self.assertIn((handle, 8, struct.pack('=I', 0)), self.compositor.requests)
+        self.assertEqual(sum(1 for r in self.compositor.requests if r[:2] == (handle, 8)), 1)
+
+    def test_windowed_or_unknown_game_window_is_left_alone_after_retries(self):
+        handle = 0xff000001
+        self.bridge.windows[handle]['app_id'] = 'game.exe'
+        self.bridge.windows[0xff000002]['app_id'] = 'steamwebhelper'
+        with patch.dict(os.environ, DISPLAY=':0'), patch.object(CONTROL, 'screen_sized_borderless', return_value=False) as fills:
+            for _ in range(8):
+                self.bridge.request({'action': 'list'})
+        self.assertEqual(fills.call_count, CONTROL.Bridge.FULLSCREEN_ATTEMPTS)
+        self.assertFalse(any(r[:2] == (handle, 8) for r in self.compositor.requests))
+
+    def test_no_display_or_old_compositor_skips_fullscreen_checks(self):
+        with patch.object(CONTROL, 'screen_sized_borderless') as fills:
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('DISPLAY', None)
+                self.bridge.request({'action': 'list'})
+            self.bridge.manager_version = 1
+            with patch.dict(os.environ, DISPLAY=':0'):
+                self.bridge.request({'action': 'list'})
+        fills.assert_not_called()
+
     def test_fullscreen_beyond_ui_list_still_owns_the_display(self):
         service = CONTROL.WindowService(home=Path(self.directory.name) / 'home')
         service.bridge = self.bridge
