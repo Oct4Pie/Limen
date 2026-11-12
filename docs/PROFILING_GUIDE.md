@@ -1,0 +1,210 @@
+# Profiling Limen
+
+`scripts/limen-profile` measures a game that is already running in Limen and
+shows where its frame time goes. Use it to find a bottleneck, to check whether
+a change helps, and to collect evidence for a performance issue.
+
+The commands only read. They read the app's session log, `ps`, `lsof` and
+`ioreg` on the Mac and, for `guest`, the Linux guest's `/proc` over SSH. None
+of them starts, stops or signals Limen, the Linux desktop or a game, and none
+changes a game's settings.
+
+You need:
+
+- A Mac with Limen running a game.
+- Python 3 (the macOS one is fine).
+- Xcode, for `gpu-trace` (it runs `xcrun xctrace`).
+- **SSH access** turned on under [Developer tools](USER_GUIDE.md#developer-tools),
+  for `guest`.
+
+Run the commands from a Limen source checkout. They find the running session
+themselves. Limen keeps its data in `~/Library/Application Support/Limen`; for
+a copy kept elsewhere, add `--application-support-root <folder>` after the
+command name.
+
+## Measurement rules
+
+A number means little unless the next run can be compared with it. Before
+measuring:
+
+- **Let shader compiles settle.** A new area or effect compiles shaders, which
+  uses CPU and stalls frames. `sample --wait-settled` waits until the compiler
+  processes stay under 20% CPU for 20 seconds.
+- **Keep Limen frontmost.** A covered or background window changes frame
+  pacing and GPU load. Measure every run in the same state, and use a
+  frontmost run as a baseline.
+- **Run at normal priority.** `status` shows each process's nice value; it must
+  be 0. zsh starts `command &` at nice 5, so start Limen normally (or run
+  `setopt no_bg_nice` first).
+- **Use the same scene.** Stand in the same spot, or repeat the same path. Two
+  areas of one game often differ more than the change you are testing.
+- **Take several windows.** Use `--repeat 3` or more and compare medians. A
+  difference smaller than the spread between windows is not a result.
+- **Measure the baseline again.** Measure A, then B, then A again. Heat and
+  caches drift over a session.
+- **Stop other GPU work.** A browser playing video, a game launcher or a screen
+  recorder takes GPU time. `sample` names any other process using 2% or more of
+  the GPU.
+- **Use mains power** and keep Low Power Mode off.
+- **Turn off debug logging** in the game's launch options (see
+  [`guest`](#guest-the-linux-side)).
+
+## Commands
+
+### `status`: what is running
+
+```sh
+scripts/limen-profile status
+```
+
+It prints the app and Linux VM processes, the session log, the selected
+graphics stack, the game's window size and refresh rate, the frontmost app,
+nice values, power state and free disk space. It also lists the renderer
+processes (`virgl_render_server`), one per graphics context. The game's renderer
+is the one drawing the most. For each renderer, `status` shows which Vulkan
+driver is actually loaded, as reported by `lsof`, not by the settings. Lines
+starting with `!` are problems to fix before measuring.
+
+### `sample`: frame rate and load
+
+```sh
+scripts/limen-profile sample --wait-settled --seconds 10 --repeat 3 \
+  --label before --json before.json
+```
+
+Each window reports:
+
+- **fps**: frames the game committed to the Linux desktop, from the
+  compositor's counters. Gaps and restarts in those counters are reported, not
+  hidden.
+- **GPU**: the Mac's GPU utilization, sampled each second, and each process's
+  share of GPU time.
+- **Host CPU**: CPU use per Mac process over the window, where 100% is one
+  core. The Linux VM figure includes the game's own code (x86 games run through
+  FEX). The renderer figure is the time spent turning Vulkan commands into
+  Metal.
+- **Encoder rates**: draws, command buffers, render passes and compute
+  dispatches per second in the game's renderer. They are reported every
+  5 seconds, so a 10-second window holds one or two reports.
+- **Compiling**: whether shader compilers used more than 20% CPU.
+- **Frontmost**: the share of the window in which Limen was the frontmost app.
+
+To decide what to look at next:
+
+| What you see | Likely limit | Next step |
+| --- | --- | --- |
+| GPU utilization about 90% or more, mostly the game's renderer | The Mac GPU | `gpu-trace` |
+| GPU utilization clearly lower, Linux VM CPU high | The game's CPU work, Wine or FEX | `guest` |
+| Renderer CPU near one core, GPU often idle | Encoding Metal commands on the Mac | `gpu-trace`, then a Time Profiler recording of the renderer |
+
+These are starting points, not conclusions.
+
+### `compare`: before and after
+
+```sh
+scripts/limen-profile compare before.json after.json
+```
+
+`compare` prints the two results side by side, with per-second and per-frame
+figures and their differences. It refuses (exit status 2) when the runs cannot
+be compared: a process not at nice 0, Limen frontmost only part of the time,
+or different frontmost state, game, refresh rate, window size, Mac or power
+state. It also refuses when the loaded driver, the renderer's settings, the
+graphics stack, the Linux runtime or the app differ. Pass `--allow driver` (or
+`worker_env`, `stack`, `runtime`, `app_bundle`) for the one difference you are
+testing. `--force` prints the table anyway.
+
+### `gpu-trace`: where GPU time goes
+
+```sh
+scripts/limen-profile gpu-trace --seconds 3
+```
+
+This records three seconds with Instruments (Metal Application and GPU)
+attached to the game's renderer and writes a summary. It prints where the
+results went. Tracing lowers the frame rate, so take `sample` figures without
+a trace running.
+
+The summary splits GPU time by stage:
+
+- **Vertex**: vertex shading.
+- **Fragment**: pixel shading, blending and render target loads and stores.
+- **Compute**: compute dispatches, including work the driver adds to emulate
+  tessellation, geometry shaders or indirect draws.
+
+For each stage it shows the number of GPU intervals, total time, time per frame,
+average length and how many intervals fall in each length range. It also shows
+the **busy union**: the share of the window in which any stage was running.
+Stages can overlap, so their totals can add up to more than the busy time.
+
+- Busy union near 100%: the GPU is the limit. The stage with the most time per
+  frame, and the longest intervals, show where to look.
+- Busy union well below 100%: the GPU waits for work. The limit is on the CPU
+  side; see the `sample` table above.
+- Many very short intervals (under 20 µs): fixed per-pass or per-dispatch cost
+  dominates rather than shader work.
+
+Intervals that Instruments does not attribute to a process are counted with the
+game's renderer and shown separately. Time used by other processes is listed at
+the end. Add `--delete-trace` to remove the recording after summarizing.
+`--from-xml FILE --worker PID --fps N` summarizes an export you made yourself.
+
+### `guest`: the Linux side
+
+```sh
+scripts/limen-profile guest --json guest.json
+```
+
+This connects once over SSH and reads, without changing anything:
+
+- the 15 busiest Linux processes over 2 seconds (100% is one core), and
+  `wineserver`'s share;
+- the game process, and its logging, layer and translator settings;
+- non-empty Steam launch options for each game.
+
+It warns when debug logging or an overlay is on, for example `PROTON_LOG=1`,
+`VKD3D_DEBUG=trace`, `WINEDEBUG=+...` channels, `DXVK_HUD` or an extra
+Vulkan layer. Debug logging can cost a large share of the frame rate. Limen's
+own launch settings are not flagged. Remove launch options in Steam (the
+game's **Properties**); `guest` never edits them.
+
+### `report`: one file to share
+
+```sh
+scripts/limen-profile report <folder>
+```
+
+This collects every result JSON in the folder into `report.md`: the Mac and
+macOS version, power, Limen build, graphics stack and loaded driver, a table of
+samples, trace summaries, Linux findings and every problem the commands
+recorded.
+
+## Pitfalls
+
+- **Window occlusion.** Another window over Limen, or Limen in the background,
+  changes the result. Compare only runs with the same frontmost state.
+- **Debug launch options and environment.** Launch options and logging
+  variables stay set between sessions. Run `guest` before measuring.
+- **Compile settling.** Results taken while shaders compile are not steady.
+  Use `--wait-settled`, and check again after moving to a new area.
+- **xctrace spill files.** Instruments writes multi-GB `instruments*` and
+  `.ktrace` files to your temporary folder. `gpu-trace` deletes the ones its
+  run created. If a recording is interrupted, check with
+  `ls -la "$TMPDIR" | grep -i -E 'instruments|ktrace'` and delete them.
+  `gpu-trace` refuses to start with less than 30 GiB free.
+- **nice 5.** A Limen started from zsh with `&` runs at lower priority. `status`
+  shows it, and `compare` refuses it.
+
+## Reporting a performance problem
+
+Attach:
+
+- `report.md` and the JSON files it was made from (`status`, at least two
+  `sample` runs with `--repeat 3`, `guest`, and `gpu-trace` if you made one);
+- the game, the scene or spot, and what you did during the measurement;
+- what changed between runs, for a comparison;
+- a screenshot of the scene, if it helps.
+
+Don't attach `.trace` recordings unless asked; they are large. Review the files
+for personal information before sharing them. They contain process names, the
+Limen data folder path and Steam launch options.

@@ -29,9 +29,9 @@ class LogParsing(unittest.TestCase):
         self.assertEqual(len(found['LIMEN_DISPLAY_REPORT']), 3)  # the truncated report is skipped
         first = found['LIMEN_DISPLAY_REPORT'][0]
         self.assertEqual((first['sample_ms'], first['buffer_commits'], first['app_name']),
-                         (1157768, 40092, 'steam_app_2231770'))
+                         (1157768, 40092, 'steam_app_480'))
         workers = [e['worker'] for e in found['LIMEN_KK_ENCODERS']]
-        self.assertEqual(workers, [86127, 85313])
+        self.assertEqual(workers, [4242, 4243])
         self.assertIn('sites', found['LIMEN_KK_ENCODERS'][0])
         self.assertEqual(found['LIMEN_SHADER_COMPILE'][0]['path'], 'msc')
         self.assertEqual(lp.parse_event('not a limen line'), None)
@@ -40,13 +40,13 @@ class LogParsing(unittest.TestCase):
         found = lp.events(self.lines)
         fps = lp.fps_from_reports(found['LIMEN_DISPLAY_REPORT'])
         self.assertEqual((fps['frames'], fps['measured_ms'], fps['fps']), (37, 1000, 37.0))
-        self.assertEqual(lp.select_game_worker(found['LIMEN_KK_ENCODERS']), 86127)
-        summary = lp.encoder_summary(found['LIMEN_KK_ENCODERS'], 86127)
+        self.assertEqual(lp.select_game_worker(found['LIMEN_KK_ENCODERS']), 4242)
+        summary = lp.encoder_summary(found['LIMEN_KK_ENCODERS'], 4242)
         self.assertAlmostEqual(summary['per_second']['draws'], 316489 / 5.0, places=0)
         self.assertEqual(summary['per_second']['cmd_buffers'], round(3953 / 5.0, 1))
 
     def test_compile_events(self):
-        result = lp.compile_events(self.lines, 86127)
+        result = lp.compile_events(self.lines, 4242)
         self.assertEqual(result['shader_compiles'], 1)
         self.assertEqual(result['by_path'], {'msc': 1})
         self.assertEqual(result['pipeline_futures_ended'], 1)
@@ -346,31 +346,31 @@ MemAvailable:   11267072 kB
 @@up0
 1000.00 7000.00
 @@stat0
-5765 (re4demo.exe) R 1 2 3 4 5 6 7 8 9 10 1000 500 0 0
+5765 (game.exe) R 1 2 3 4 5 6 7 8 9 10 1000 500 0 0
 5652 (wineserver) S 1 2 3 4 5 6 7 8 9 10 100 100 0 0
 77 (odd) name) S 1 2 3 4 5 6 7 8 9 10 0 0 0 0
 @@up1
 1002.00 7010.00
 @@stat1
-5765 (re4demo.exe) R 1 2 3 4 5 6 7 8 9 10 1300 600 0 0
+5765 (game.exe) R 1 2 3 4 5 6 7 8 9 10 1300 600 0 0
 5652 (wineserver) S 1 2 3 4 5 6 7 8 9 10 104 104 0 0
 77 (odd) name) S 1 2 3 4 5 6 7 8 9 10 10 0 0 0
 @@cmd
-5765 S:\steamapps\common\RE4 Demo\re4demo.exe
+5765 S:\steamapps\common\Example Game\game.exe
 5652 /opt/limen/proton/files/bin-arm64/wineserver
 @@env
 @pid 5765
-SteamAppId=2231770
+SteamAppId=480
 VKD3D_DEBUG=trace
 PROTON_LOG=1
 WINEDEBUG=+loaddll,-fex
 @pid 5652
-SteamAppId=2231770
+SteamAppId=480
 @@vdf
 				"apps"
 					"570"
 						"LaunchOptions"		"-vulkan"
-					"2231770"
+					"480"
 						"LaunchOptions"		"PROTON_LOG=1 VKD3D_DEBUG=trace %command%"
 					"10"
 						"LaunchOptions"		""
@@ -385,9 +385,9 @@ class GuestParsing(unittest.TestCase):
         self.assertEqual(parsed['cpu'], {5765: 200.0, 5652: 4.0, 77: 5.0})
         self.assertEqual(parsed['names'][77], 'odd) name')
         self.assertEqual(parsed['memory_mib']['MemAvailable'], 11003)
-        self.assertEqual(lp.select_game_process(parsed, '2231770'), 5765)
-        self.assertEqual(lp.exe_name(parsed['commands'][5765]), 're4demo.exe')
-        self.assertEqual(parsed['launch_options'], {'570': '-vulkan', '2231770': 'PROTON_LOG=1 VKD3D_DEBUG=trace %command%'})
+        self.assertEqual(lp.select_game_process(parsed, '480'), 5765)
+        self.assertEqual(lp.exe_name(parsed['commands'][5765]), 'game.exe')
+        self.assertEqual(parsed['launch_options'], {'570': '-vulkan', '480': 'PROTON_LOG=1 VKD3D_DEBUG=trace %command%'})
         self.assertEqual(lp.debug_findings(parsed['envs'][5765]), ['PROTON_LOG=1', 'VKD3D_DEBUG=trace'])
 
     def test_limen_defaults_are_not_debug(self):

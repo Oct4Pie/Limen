@@ -2,13 +2,13 @@
 """Find bottlenecks in a running Limen session from the host.
 
 Subcommands: status, sample, gpu-trace, guest, compare, capture, report.
-See "Profiling a running session" in docs/PROFILING.md for the workflow.
+See docs/PROFILING_GUIDE.md ("Profiling Limen") for the workflow.
 
 Every subcommand only reads the session: the session log, process tables,
 ioreg and (for `guest`) the guest's /proc over developer SSH. None of them
 starts, stops or signals a VM, game or app. `capture` writes one trigger file
 into the renderer's Metal cache, and `gpu-trace`/`capture` write their own
-output directory under build/results.
+output directory under the checkout's results directory.
 """
 from __future__ import annotations
 
@@ -31,7 +31,6 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 from gpu_clients import busy_clients, sample as gpu_client_sample  # noqa: E402
-from pathway_traces import union  # noqa: E402
 
 DEFAULT_APP_STATE = Path.home() / 'Library/Application Support/Limen'
 LOG_PARTS = ('output.3.log', 'output.2.log', 'output.1.log', 'output.log')  # oldest first
@@ -51,10 +50,11 @@ ENCODER_RATES = ('cmd_buffers', 'render_encoders', 'compute_encoders', 'compute_
 VOLATILE_ENV = re.compile(r'SOCKET|SESSION|_PID$|_FD$|RELAY_SLOT|CONFIGURATION$')
 COUNTER_WRAP = 2 ** 32
 GAP_MS = 1500
-RETENTION_NOTE = ('Large files under build/results (.trace, .gputrace, disk images) are deleted by '
-                  'tools/results_retention.py unless claimed in build/results/retention.json '
-                  '(path, until <= 7 days, reason). Copy compact evidence to '
-                  'a safe place and delete the recording when done.')
+RETENTION_NOTE = ('Recordings are large. Keep the JSON results, summaries and report.md as evidence, '
+                  'and delete the .trace/.gputrace when you no longer need it.')
+if (ROOT / 'tools/results_retention.py').is_file():  # checkouts that prune their results directory
+    RETENTION_NOTE += (' tools/results_retention.py deletes unclaimed recordings; claim one in '
+                       'retention.json (path, until <= 7 days, reason) to keep it.')
 
 
 # ---------------------------------------------------------------- utilities
@@ -70,6 +70,15 @@ def run(command, timeout=30, check=False):
     if check and result.returncode:
         raise subprocess.CalledProcessError(result.returncode, command, result.stdout, result.stderr)
     return result.stdout
+
+
+def union(intervals: list) -> int:
+    """Total length covered by (begin, end) intervals; overlaps count once."""
+    end = total = 0
+    for begin, stop in sorted(intervals):
+        total += max(0, stop - max(begin, end))
+        end = max(end, stop)
+    return total
 
 
 def write_json(path: Path, data):
@@ -931,7 +940,7 @@ def temp_dirs():
 
 
 def spill_entries() -> set:
-    """xctrace spill files (instruments*, *.ktrace) in the per-user temp directories."""
+    """xctrace spill files (instruments*, *.ktrace) in the per-user temporary directories."""
     found = set()
     for directory in temp_dirs():
         for pattern in ('instruments*', '*.ktrace', '*/*.ktrace'):
@@ -1398,9 +1407,8 @@ def cmd_compare(args):
 
 CAPTURE_WARNINGS = (
     'Frame capture needs a private KosmicKrisp build with LIMEN_KOSMICKRISP_TEST_GPU_TRIGGER=1.',
-    'Capture builds apply KK patch 0177 (tessellation batch size 1): their counters and timings '
-    'are not product behaviour.',
-    "Apple's capture can crash the renderer worker in stopCapture. "
+    'Capture builds use tessellation batch size 1: their counters and timings are not product behaviour.',
+    "Apple's capture can crash the renderer worker in stopCapture on large (multi-GB) captures. "
     'Save the game first; a crashed worker loses the game\'s device.',
     'Each worker captures at most once; it stops after 2 s or 256 command buffers.')
 
@@ -1554,7 +1562,7 @@ def render_report(items, directory: Path) -> str:
         if d['kind'] == 'capture':
             lines += [f'## Frame capture `{path.relative_to(directory)}`', '',
                       f"- Worker {d['worker']}: {d.get('gputrace') or d.get('error')}",
-                      '- Capture builds use tessellation batch size 1 (KK patch 0177); not product counters.', '']
+                      '- Capture builds use tessellation batch size 1; not product counters.', '']
     problems = sorted({p for _, d in items for p in d.get('problems', [])})
     lines += ['## Problems recorded', ''] + ([f'- {p}' for p in problems] or ['- none']) + ['']
     return '\n'.join(lines)
@@ -1586,8 +1594,8 @@ def main(argv=None):
 
     p = sub.add_parser('gpu-trace', parents=[common], help='xctrace Metal Application + GPU on the game worker, summarized')
     p.add_argument('--seconds', type=float, default=3.0)
-    p.add_argument('--out', help='output directory (default build/results/live-gpu-trace-<time>)')
-    p.add_argument('--name', help='directory name under build/results')
+    p.add_argument('--out', help='output directory (default <results>/live-gpu-trace-<time>)')
+    p.add_argument('--name', help='directory name in the results directory')
     p.add_argument('--label')
     p.add_argument('--top', type=int, default=10)
     p.add_argument('--keep-xml', action='store_true')

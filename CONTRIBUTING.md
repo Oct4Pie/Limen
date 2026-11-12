@@ -42,6 +42,12 @@ machine-written code contributions. Follow each project’s current rules before
 submitting anything. Automated tooling must not open upstream contributions or
 post comments on behalf of this project.
 
+## Performance changes
+
+Measure a performance change in a running game with `scripts/limen-profile`,
+following [Profiling Limen](docs/PROFILING_GUIDE.md). Include its `report.md`
+for the runs before and after the change.
+
 ## Review
 
 Document changes to public behavior and include the relevant checks in your
