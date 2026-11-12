@@ -205,6 +205,10 @@ address_share_patch_sha256=e7ef9d9834f5e6979168e29ec29c0832fbf75e49fc89446cf77c7
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
 tess_batch_patch_sha256=d195a42eb3b6913ba4949d2f929241496f71b75771fff3f247dc2132d80de9c3
+# Runtime default only; product builds batch 64 tessellated draws.
+# codegen-class: patches/kosmickrisp/0189-tess-batch-64-default.patch diagnostic
+tess_batch64_patch="$project_dir/patches/kosmickrisp/0189-tess-batch-64-default.patch"
+tess_batch64_patch_sha256=a7ebabdc58d60b55864cd1b2783d0fd035d3d4f9cff6f4a6af27e3b67a6200d1
 # codegen-class: patches/kosmickrisp/0175-completed-heap-samples.patch diagnostic
 heap_samples_patch="$project_dir/patches/kosmickrisp/0175-completed-heap-samples.patch"
 heap_samples_patch_sha256=62b93133fc5f0fbfd81d235a831214875625838e4b1a116ec888c2be453bf792
@@ -1271,6 +1275,10 @@ if test -n "$msc_sdk"; then
         cp "$gpu_trigger_header" "$build_source_dir/src/kosmickrisp/bridge/limen_gpu_trigger.h"
         expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/bridge/limen_gpu_trigger.h src/kosmickrisp/bridge/mtl_device.m src/kosmickrisp/bridge/mtl_command_buffer.m | LC_ALL=C sort -u)
         OBJCFLAGS="${OBJCFLAGS:-} -DLIMEN_KK_TEST_GPU_TRIGGER=1"
+    else
+        test "$(shasum -a 256 "$tess_batch64_patch" | awk '{print $1}')" = "$tess_batch64_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$tess_batch64_patch"
+        git -C "$build_source_dir" apply "$tess_batch64_patch"
     fi
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_encoder_stats.h src/kosmickrisp/vulkan/kk_cmd_dispatch.c)
 fi
@@ -1628,6 +1636,7 @@ test -z "$msc_sdk" || printf 'unroll_vertex_patch_sha256=%s\n' "$unroll_vertex_p
 test -z "$msc_sdk" || printf 'unroll_restart_patch_sha256=%s\n' "$unroll_restart_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'msc_observed_patch_sha256=%s\n' "$msc_observed_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'address_share_patch_sha256=%s\n' "$address_share_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || test "$gpu_trigger_test" = 1 || printf 'tess_batch64_patch_sha256=%s\n' "$tess_batch64_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 \
