@@ -476,6 +476,23 @@ class WindowControlTests(unittest.TestCase):
                 sent.assert_called_once_with(91, CONTROL.signal.SIGKILL)
                 closed.assert_called_once_with(91)
 
+    def test_borderless_fullscreen_intent_from_hints(self):
+        borderless, decorated = [2, 0, 0, 0, 0], [2, 0, 1, 0, 0]
+        fixed = lambda w, h: [48, 0, 0, w, h, w, h, w, h]
+        screen = (1280, 720)
+        cases = [
+            (fixed(1280, 720), borderless, (1280, 720), True),     # borderless fullscreen (SotTR)
+            (None, borderless, (1280, 720), True),                 # resizable, screen-sized
+            (fixed(1920, 1080), borderless, (1920, 1080), True),   # render size above the output
+            (fixed(800, 600), borderless, (800, 600), False),      # small borderless window
+            (fixed(1280, 720), decorated, (1280, 720), False),     # decorated: windowed play
+            (fixed(1280, 720), None, (1280, 720), False),          # no Motif hints
+            ([0, 0, 0, 0, 0, 0, 0, 0, 0], borderless, (1920, 1080), False),  # large but resizable
+            (fixed(1920, 600), borderless, (1920, 600), False),    # wider, not taller
+        ]
+        for hints, motif, size, expected in cases:
+            self.assertEqual(CONTROL.covers_screen(hints, motif, size, screen), expected, (hints, motif, size))
+
     def test_x11_class_matching_preserves_dots_in_wine_names(self):
         listing = [(0x05200001, 'Warframe', ('warframe.x64.exe', 'Warframe.x64.exe'))]
         fields = ['S'] + ['0'] * 18 + ['123']

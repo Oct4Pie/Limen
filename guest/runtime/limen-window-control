@@ -223,18 +223,38 @@ def x11_screen_sized_borderless(xid, title, app_id):
             if data.value:
                 x11.XFree(data)
 
+    x11.XGetGeometry.argtypes = [C.c_void_p, C.c_ulong, C.POINTER(C.c_ulong),
+        C.POINTER(C.c_int), C.POINTER(C.c_int), C.POINTER(C.c_uint), C.POINTER(C.c_uint),
+        C.POINTER(C.c_uint), C.POINTER(C.c_uint)]
     try:
         screen = x11.XDefaultScreen(display)
         size = (x11.XDisplayWidth(display, screen), x11.XDisplayHeight(display, screen))
-        hints = longs(b'WM_NORMAL_HINTS')
-        motif = longs(b'_MOTIF_WM_HINTS')
-        if not hints or len(hints) < 9 or not motif or len(motif) < 3:
+        root, gx, gy = C.c_ulong(), C.c_int(), C.c_int()
+        width, height, border, depth = C.c_uint(), C.c_uint(), C.c_uint(), C.c_uint()
+        if not x11.XGetGeometry(display, xid, C.byref(root), C.byref(gx), C.byref(gy),
+                                C.byref(width), C.byref(height), C.byref(border), C.byref(depth)):
             return False
-        fixed = hints[0] & 48 == 48 and (hints[5], hints[6]) == (hints[7], hints[8])
-        undecorated = bool(motif[0] & 2) and motif[2] == 0
-        return fixed and undecorated and (hints[5], hints[6]) == size
+        return covers_screen(longs(b'WM_NORMAL_HINTS'), longs(b'_MOTIF_WM_HINTS'),
+                             (width.value, height.value), size)
     finally:
         x11.XCloseDisplay(display)
+
+
+def covers_screen(hints, motif, window_size, screen_size):
+    """Borderless fullscreen intent from ICCCM/Motif hints and the window size.
+
+    Undecorated, and either exactly the screen size (fixed or resizable) or a
+    fixed size at least as large as the screen, as when a game's resolution
+    is above the output's. Decorated or smaller windows are windowed play.
+    """
+    if not motif or len(motif) < 3 or not motif[0] & 2 or motif[2] != 0:
+        return False
+    if window_size == screen_size:
+        return True
+    if not hints or len(hints) < 9 or hints[0] & 48 != 48:
+        return False
+    fixed = (hints[5], hints[6]) == (hints[7], hints[8])
+    return fixed and hints[5] >= screen_size[0] and hints[6] >= screen_size[1]
 
 
 def screen_sized_borderless(xid, title, app_id):
