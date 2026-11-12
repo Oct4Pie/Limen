@@ -1586,7 +1586,8 @@ define_class!(
         #[unsafe(method(rateSession:))]
         fn rate_session_action(&self, sender: &AnyObject) {
             let tag:isize=unsafe{msg_send![sender, tag]};
-            if let Some(panel)=self.ivars().rating_panel.borrow_mut().take()
+            let panel = self.ivars().rating_panel.borrow_mut().take();
+            if let Some(panel)=panel
                 && let Ok(index)=usize::try_from(tag)
                 && let Some(rating)=limen_app::community_events::Rating::ALL.get(index)
                 && let Ok(store)=limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root()) {
@@ -5243,8 +5244,24 @@ impl AppDelegate {
         api: limen_core::GraphicsApiFamily,
     ) -> (bool, bool) {
         let (alert, remember) = self.route_change_alert(name, requested, alternative, api);
-        let switch = alert.runModal() == 1000;
+        let switch = self.run_launch_question(&alert) == 1000;
         (switch, remember.state() != 0)
+    }
+
+    /// A launch inside the guest waits for this answer, so show it where the
+    /// player is looking: bring Limen forward and float the alert over every
+    /// Space, including a full-screen game window. A question hidden behind
+    /// another app used to stop the launch after two minutes.
+    fn run_launch_question(&self, alert: &objc2_app_kit::NSAlert) -> isize {
+        use objc2_app_kit::{NSFloatingWindowLevel, NSWindowCollectionBehavior};
+        NSApplication::sharedApplication(self.mtm()).activate();
+        let window = alert.window();
+        window.setLevel(NSFloatingWindowLevel);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
+        alert.runModal()
     }
 
     fn game_alert(
@@ -5296,7 +5313,7 @@ impl AppDelegate {
             LibrarySnapshot::NotReported => None,
         }
         .unwrap_or_else(|| "This app".into());
-        let open = self.unavailable_route_alert(&name).runModal() == 1000;
+        let open = self.run_launch_question(&self.unavailable_route_alert(&name)) == 1000;
         prompt.answer(false)?;
         if open {
             self.open_title_settings_from_history(&prompt.request.title_id);

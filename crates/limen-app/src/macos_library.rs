@@ -783,6 +783,41 @@ impl AppDelegate {
             key.setStringValue(&NSString::from_str(fact.map_or("", |f| f.0)));
             value.setStringValue(&NSString::from_str(fact.map_or("", |f| f.1.as_str())));
         }
+        self.show_library_rating();
+    }
+
+    /// Show the pending session rating under the selected game's facts, or
+    /// remove it when another game is selected or the rating is done.
+    pub(super) fn show_library_rating(&self) {
+        let Some(views) = self.ivars().library_views.get() else {
+            return;
+        };
+        let selected = views.selected_title_id.borrow().clone();
+        let panel = self.ivars().rating_panel.borrow();
+        let wanted = panel
+            .as_ref()
+            .filter(|p| !views.detail.isHidden() && selected.is_some() && p.title_id() == selected);
+        let Some(panel) = wanted else {
+            if let Some(panel) = panel.as_ref()
+                && let Some(view) = panel.view.borrow_mut().take()
+            {
+                view.removeFromSuperview();
+            }
+            return;
+        };
+        if panel.view.borrow().is_some() {
+            return;
+        }
+        let card = super::telemetry_ui::rating_view(self.mtm(), &panel.name, Some(self));
+        let below = views
+            .fact_keys
+            .last()
+            .map_or(views.rule.frame().origin.y, |key| key.frame().origin.y);
+        let size = card.frame().size;
+        card.setFrameOrigin(NSPoint::new(16.0, below - size.height - 16.0));
+        top_anchored(&card, false);
+        views.detail.addSubview(&card);
+        panel.view.replace(Some(card));
     }
 
     /// Show a result for the selected app until another app is selected.

@@ -16,8 +16,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSData, NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary};
 use std::{
-    cell::Cell,
-    rc::Rc,
+    cell::RefCell,
     time::{Duration, Instant},
 };
 
@@ -28,25 +27,34 @@ pub(super) fn now() -> u64 {
         .as_secs()
 }
 
+/// A finished session waiting for the player's rating. The question appears
+/// in the Library's detail pane for that game, never over the game display,
+/// where the guest owns the pointer.
 pub(super) struct RatingPanel {
-    view: Retained<NSView>,
+    pub(super) view: RefCell<Option<Retained<NSView>>>,
     pub(super) record: SessionRecord,
+    pub(super) name: String,
     expires: Instant,
-    dismissed: Rc<Cell<bool>>,
-    monitor: Option<Retained<objc2::runtime::AnyObject>>,
 }
 impl Drop for RatingPanel {
     fn drop(&mut self) {
-        self.view.removeFromSuperview();
-        if let Some(monitor) = &self.monitor {
-            unsafe {
-                objc2_app_kit::NSEvent::removeMonitor(monitor);
-            }
+        if let Some(view) = self.view.borrow_mut().take() {
+            view.removeFromSuperview();
         }
     }
 }
 
-fn rating_view(
+impl RatingPanel {
+    /// The Library title this rating belongs to.
+    pub(super) fn title_id(&self) -> Option<String> {
+        self.record
+            .identity
+            .steam_app_id
+            .map(|id| format!("steam-{id}"))
+    }
+}
+
+pub(super) fn rating_view(
     mtm: MainThreadMarker,
     name: &str,
     target: Option<&AppDelegate>,
@@ -426,24 +434,17 @@ impl AppDelegate {
             let mut panel = self.ivars().rating_panel.borrow_mut();
             if panel.as_ref().is_some_and(|p| {
                 p.expires <= Instant::now()
-                    || p.dismissed.get()
-                    || running
                     || consent != limen_app::telemetry::ConsentChoice::Granted
             }) {
                 panel.take();
+                drop(panel);
+                self.show_library_rating();
+                return Ok(());
             }
             if panel.is_some() || running || consent != limen_app::telemetry::ConsentChoice::Granted
             {
                 return Ok(());
             }
-            let Some(home) = self
-                .ivars()
-                .home_views
-                .get()
-                .filter(|v| v.window.isVisible())
-            else {
-                return Ok(());
-            };
             let shown = store.rating_prompt_days()?;
             let now = now();
             let Some(record) = store.sessions()?.into_iter().rev().find(|r| {
@@ -479,33 +480,15 @@ impl AppDelegate {
             } else {
                 "this game".into()
             };
-            let view = rating_view(self.mtm(), &name, Some(self));
-            let host_view = home.window.contentView().context("missing Home content")?;
-            host_view.addSubview(&view);
-            let dismissed = Rc::new(Cell::new(false));
-            let flag = dismissed.clone();
-            let dismiss_view = view.clone();
-            let bounds = view.frame();
-            let number = home.window.windowNumber();
-            let block=block2::RcBlock::new(move |event:std::ptr::NonNull<objc2_app_kit::NSEvent>|->*mut objc2_app_kit::NSEvent {
-                let e=unsafe{event.as_ref()};
-                let point=e.locationInWindow();
-                if e.windowNumber()==number&&(point.x<bounds.origin.x||point.y<bounds.origin.y||point.x>bounds.origin.x+bounds.size.width||point.y>bounds.origin.y+bounds.size.height){dismiss_view.setHidden(true);flag.set(true);}
-                event.as_ptr()
-            });
-            let monitor = unsafe {
-                objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-                    objc2_app_kit::NSEventMask::LeftMouseDown,
-                    &block,
-                )
-            };
+            // Offered in the Library until the next session or for a day.
             *panel = Some(RatingPanel {
-                view,
+                view: RefCell::new(None),
                 record,
-                expires: Instant::now() + Duration::from_secs(60),
-                dismissed,
-                monitor,
+                name,
+                expires: Instant::now() + Duration::from_secs(24 * 60 * 60),
             });
+            drop(panel);
+            self.show_library_rating();
             Ok(())
         })();
         if let Err(error) = result {
