@@ -110,9 +110,15 @@ figures and their differences. It refuses (exit status 2) when the runs cannot
 be compared: a process not at nice 0, Limen frontmost only part of the time,
 or different frontmost state, game, refresh rate, window size, Mac or power
 state. It also refuses when the loaded driver, the renderer's settings, the
-graphics stack, the Linux runtime or the app differ. Pass `--allow driver` (or
-`worker_env`, `stack`, `runtime`, `app_bundle`) for the one difference you are
-testing. `--force` prints the table anyway.
+graphics stack, the Linux runtime or the app differ. Drivers and the app are
+compared by file contents, so two copies of the same app in different folders
+compare as equal. Pass `--allow driver` (or `worker_env`, `stack`, `runtime`,
+`app_bundle`) for the one difference you are testing. `--force` prints the
+table anyway.
+
+A single run on a Mac that is also in use can differ from the next one by
+about 10% with the same build. To test a change, alternate the two builds
+(A, B, A, B) with other apps closed.
 
 ### `gpu-trace`: where GPU time goes
 

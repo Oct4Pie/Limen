@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -338,6 +339,21 @@ class LogCursor:
         return text.splitlines()
 
 
+def window_reports(baseline: list, new: list, gap_ms=GAP_MS) -> list:
+    """Reports for one window, keeping the carried-over baseline only if recent.
+
+    The baseline is the last report seen before the window. After a settle
+    wait or a long pause it can be minutes old, and its interval would mix
+    loading or menu frames into the window.
+    """
+    if baseline and new:
+        first = next((r for r in new if isinstance(r.get('sample_ms'), (int, float))), None)
+        last = baseline[-1].get('sample_ms')
+        if first is not None and isinstance(last, (int, float)) and first['sample_ms'] - last > 2 * gap_ms:
+            return list(new)
+    return list(baseline) + list(new)
+
+
 def fps_from_reports(reports: list, wrap=COUNTER_WRAP, gap_ms=GAP_MS) -> dict:
     """Frames per second from consecutive LIMEN_DISPLAY_REPORT samples.
 
@@ -563,6 +579,8 @@ class Session:
                     guest_app=latest.get('app_name'), refresh_millihz=latest.get('refresh_millihz'),
                     display_size=f"{latest.get('width')}x{latest.get('height')}" if latest else None,
                     game_worker=self.game_worker, game_worker_driver=game_libs,
+                    game_worker_driver_sha256=content_identity(game_libs),
+                    app_binary_sha256=file_sha256(self.table[self.app]['comm']) if self.app in self.table else None,
                     game_worker_env=self.worker_env(self.game_worker),
                     nice=nice, nice_all_zero=all(v == 0 for group in nice.values() for v in group.values()),
                     frontmost_fraction=front_fraction, stack=self.stack)
@@ -695,7 +713,7 @@ def measure_window(session: Session, seconds: float) -> dict:
     found = events(lines, ('LIMEN_DISPLAY_REPORT', 'LIMEN_KK_ENCODERS'))
     session.display.extend(found['LIMEN_DISPLAY_REPORT'])
     session.encoders.extend(found['LIMEN_KK_ENCODERS'])
-    fps = fps_from_reports(baseline + found['LIMEN_DISPLAY_REPORT'])
+    fps = fps_from_reports(window_reports(baseline, found['LIMEN_DISPLAY_REPORT']))
     worker = session.game_worker or select_game_worker(found['LIMEN_KK_ENCODERS'], set(session.workers))
     percent = cpu_percent(before, after, elapsed)
     top = sorted(percent.items(), key=lambda kv: -kv[1])[:12]
@@ -733,6 +751,7 @@ def cmd_sample(args):
     session.game_worker = session.game_worker or next((w['game_worker'] for w in windows if w['game_worker']), None)
     identity['game_worker'] = session.game_worker
     identity['game_worker_driver'] = session.libraries.get(session.game_worker, [])
+    identity['game_worker_driver_sha256'] = content_identity(identity['game_worker_driver'])
     identity['game_worker_env'] = session.worker_env(session.game_worker)
     fps_values = [w['fps']['fps'] for w in windows if w['fps']['fps'] is not None]
     result = dict(kind='sample', label=args.label, time=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
@@ -1025,7 +1044,7 @@ def cmd_gpu_trace(args):
         except subprocess.TimeoutExpired:
             code = 'timeout'
         lines = cursor.read_new()
-        fps = fps_from_reports(baseline + events(lines, ('LIMEN_DISPLAY_REPORT',))['LIMEN_DISPLAY_REPORT'])
+        fps = fps_from_reports(window_reports(baseline, events(lines, ('LIMEN_DISPLAY_REPORT',))['LIMEN_DISPLAY_REPORT']))
         result.update(record_exit=code, fps_during_record=fps)
         if code or not trace.exists():
             result['error'] = f'xctrace record failed ({code}); see {out / "record.log"}'
@@ -1298,6 +1317,29 @@ def print_guest(r):
 FRONT_STATES = ((0.95, 'frontmost'), (0.05, 'mixed'), (-1, 'background'))
 
 
+def file_sha256(path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def content_identity(paths) -> dict:
+    """{file name: sha256}, so two app copies with the same files compare equal."""
+    return {os.path.basename(p): file_sha256(p) for p in paths or []}
+
+
+def bundle_relative_env(env, bundle) -> dict | None:
+    if env is None:
+        return None
+    env = {k: v for k, v in env.items() if not VOLATILE_ENV.search(k)}
+    return {k: v.replace(bundle, '<app>') for k, v in env.items()} if bundle else env
+
+
 def front_state(fraction):
     if fraction is None:
         return None
@@ -1332,11 +1374,13 @@ def compare_rules(a: dict, b: dict, allow=()) -> tuple:
     for key, (va, vb) in hard.items():
         if va != vb:
             (warnings if key in allow else refusals).append(f'{key} differs: {va} vs {vb}')
-    soft = dict(driver=(ia.get('game_worker_driver'), ib.get('game_worker_driver')),
-                worker_env=tuple(None if env is None else {k: v for k, v in env.items() if not VOLATILE_ENV.search(k)}
-                                 for env in (ia.get('game_worker_env'), ib.get('game_worker_env'))),
+    # Two app copies differ by path; compare file contents when both results have them.
+    hashed = all(i.get('game_worker_driver_sha256') for i in (ia, ib))
+    soft = dict(driver=tuple(i.get('game_worker_driver_sha256' if hashed else 'game_worker_driver') for i in (ia, ib)),
+                worker_env=tuple(bundle_relative_env(i.get('game_worker_env'), i.get('app_bundle') if hashed else None)
+                                 for i in (ia, ib)),
                 stack=(ia.get('stack'), ib.get('stack')), runtime=(ia.get('runtime'), ib.get('runtime')),
-                app_bundle=(ia.get('app_bundle'), ib.get('app_bundle')))
+                app_bundle=tuple(i.get('app_binary_sha256' if hashed else 'app_bundle') for i in (ia, ib)))
     for key, (va, vb) in soft.items():
         if va is None or vb is None:  # older result without this field
             continue

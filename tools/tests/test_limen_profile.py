@@ -72,6 +72,14 @@ class FramesPerSecond(unittest.TestCase):
         result = lp.fps_from_reports(reports)
         self.assertEqual((result['fps'], result['gaps'], result['measured_ms']), (60.0, 1, 3000))
 
+    def test_stale_baseline_is_dropped(self):
+        baseline = [display(0, 0)]
+        new = [display(132000 + 500 * i, 9000 + 60 * i) for i in range(5)]
+        result = lp.fps_from_reports(lp.window_reports(baseline, new))
+        self.assertEqual((result['fps'], result['measured_ms']), (120.0, 2000))
+        recent = [display(131500, 8940)]
+        self.assertEqual(lp.window_reports(recent, new), recent + new)
+
     def test_counter_wrap(self):
         top = 2 ** 32 - 10
         result = lp.fps_from_reports([display(0, top), display(1000, 50)])
@@ -321,6 +329,19 @@ class CompareRules(unittest.TestCase):
         refusals, warnings = lp.compare_rules(sample(), other, allow={'driver'})
         self.assertEqual(refusals, [])
         self.assertTrue(any('driver differs' in w for w in warnings))
+
+    def test_app_copies_compare_by_content(self):
+        def copy(root, driver_hash, app_hash='app1'):
+            return sample(app_bundle=f'/{root}.app', app_binary_sha256=app_hash,
+                          game_worker_driver=[f'/{root}.app/Contents/Frameworks/libvulkan_kosmickrisp.dylib'],
+                          game_worker_driver_sha256={'libvulkan_kosmickrisp.dylib': driver_hash},
+                          game_worker_env={'VK_DRIVER_FILES': f'/{root}.app/Contents/Resources/icd.json'})
+        self.assertEqual(lp.compare_rules(copy('build14', 'k1'), copy('build15', 'k1')), ([], []))
+        refusals, _ = lp.compare_rules(copy('build14', 'k1'), copy('build15', 'k2'))
+        self.assertEqual(len(refusals), 1)
+        self.assertIn('driver differs', refusals[0])
+        refusals, _ = lp.compare_rules(copy('build14', 'k1'), copy('build15', 'k1', 'app2'))
+        self.assertTrue(any('app_bundle differs' in r for r in refusals))
 
     def test_warnings(self):
         other = sample()
