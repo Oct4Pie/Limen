@@ -204,6 +204,11 @@ address_share_patch_sha256=e7ef9d9834f5e6979168e29ec29c0832fbf75e49fc89446cf77c7
 # codegen-class: patches/kosmickrisp/0190-msc-coherent-buffers-on-demand.patch codegen
 coherent_patch="$project_dir/patches/kosmickrisp/0190-msc-coherent-buffers-on-demand.patch"
 coherent_patch_sha256=380af3bbe40c7c51be6afeeae13ba73ecb921469067a2e2f440665f3f4730751
+# Runtime scheduling only: async Metal compiles, background archive capture,
+# more pipeline-future threads. Generated code and cache keys are unchanged.
+# codegen-class: patches/kosmickrisp/0191-metal-async-compile-background-capture.patch diagnostic
+metal_async_patch="$project_dir/patches/kosmickrisp/0191-metal-async-compile-background-capture.patch"
+metal_async_patch_sha256=74611435560712a32c5440850617673a31f77a4c4d3382a7d75d539e646ef1ba
 # Runtime batching only; the tessellation shaders and their keys are unchanged.
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
@@ -1262,6 +1267,9 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$coherent_patch" | awk '{print $1}')" = "$coherent_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$coherent_patch"
     git -C "$build_source_dir" apply "$coherent_patch"
+    test "$(shasum -a 256 "$metal_async_patch" | awk '{print $1}')" = "$metal_async_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$metal_async_patch"
+    git -C "$build_source_dir" apply "$metal_async_patch"
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_event.c | LC_ALL=C sort -u)
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/libkk/kk_tessellation.cl | LC_ALL=C sort -u)
     if test "$gpu_trigger_test" = 1; then
@@ -1643,6 +1651,7 @@ test -z "$msc_sdk" || printf 'unroll_restart_patch_sha256=%s\n' "$unroll_restart
 test -z "$msc_sdk" || printf 'msc_observed_patch_sha256=%s\n' "$msc_observed_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'address_share_patch_sha256=%s\n' "$address_share_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'coherent_patch_sha256=%s\n' "$coherent_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'metal_async_patch_sha256=%s\n' "$metal_async_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$gpu_trigger_test" = 1 || printf 'tess_batch64_patch_sha256=%s\n' "$tess_batch64_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"

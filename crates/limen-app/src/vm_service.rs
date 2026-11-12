@@ -2717,7 +2717,7 @@ mod tests {
             ("LIMEN_KK_MAXIMIZE_COMPILATION", "1"),
             ("LIMEN_KK_COMPILE_QOS", "1"),
             ("LIMEN_KK_MSC_OBSERVED", "1"),
-            ("LIMEN_KK_METAL_ASYNC", "0"),
+            ("LIMEN_KK_METAL_ASYNC", "1"),
             ("LIMEN_KK_METAL_INFLIGHT", "0"),
             ("LIMEN_KK_METAL_CAPTURE", "1"),
             ("LIMEN_KK_FLEXIBLE_PIPELINES", "0"),
