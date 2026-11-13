@@ -70,6 +70,27 @@ class GameDiagnosticsTests(unittest.TestCase):
                             self.assertEqual(result['PROTON_LOG'], '+fex')
         self.assertEqual(D['environment']({'PROTON_LOG': '1', 'PROTON_LOG_DIR': '/explicit'})['PROTON_LOG_DIR'], '/explicit')
 
+    def test_minimal_logs_silence_per_call_translator_output(self):
+        # Route setup adds +loaddll before the adapter runs; fixme-all must still apply.
+        for before, after in (({}, 'fixme-all'), ({'WINEDEBUG': '+loaddll'}, '+loaddll,fixme-all'),
+                              ({'WINEDEBUG': '+loaddll,-fex'}, '+loaddll,-fex,fixme-all'),
+                              ({'WINEDEBUG': '-all'}, '-all'), ({'WINEDEBUG': '+fixme'}, '+fixme')):
+            with self.subTest(before=before):
+                env = D['minimal_log_environment'](dict(before))
+                self.assertEqual(env['WINEDEBUG'], after)
+                self.assertEqual(env['VKD3D_DEBUG'], 'err')
+                self.assertEqual(env['VKD3D_SHADER_DEBUG'], 'err')
+                self.assertEqual(env['DXVK_NVAPI_LOG_LEVEL'], 'none')
+                self.assertEqual(env['DXVK_LOG_LEVEL'], 'warn')
+        explicit = D['minimal_log_environment'](dict(VKD3D_DEBUG='trace', DXVK_LOG_LEVEL='info'))
+        self.assertEqual((explicit['VKD3D_DEBUG'], explicit['DXVK_LOG_LEVEL']), ('trace', 'info'))
+        # Proton's log mode only uses setdefault, so these values survive it.
+        session = dict(D['minimal_log_environment']({'WINEDEBUG': '+loaddll'}))
+        for key, value in (('VKD3D_DEBUG', 'warn'), ('VKD3D_SHADER_DEBUG', 'fixme'),
+                           ('DXVK_NVAPI_LOG_LEVEL', 'info'), ('DXVK_LOG_LEVEL', 'info')):
+            session.setdefault(key, value)
+        self.assertEqual(session['VKD3D_DEBUG'], 'err')
+
     def test_fex_fault_logging_is_silenced_unless_this_launch_asks(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'proton-fex-config.json'

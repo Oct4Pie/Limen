@@ -455,9 +455,19 @@ case "$program" in
                 # loader-lock timeouts appear); Proton's log mode would add
                 # +debugstr, +loaddll and DXVK info, which games can emit
                 # every frame. Proton keeps a WINEDEBUG that is already set.
+                # Same policy as minimal_log_environment in
+                # limen-game-diagnostics: Proton's log mode would also turn on
+                # per-call vkd3d warnings, and route setup has usually added
+                # +loaddll already, so fixme-all is appended, not defaulted.
                 if test "${LIMEN_CRASH_DIAGNOSTICS:-0}" != 1; then
-                    export WINEDEBUG="${WINEDEBUG:-fixme-all}"
+                    case "${WINEDEBUG:-}" in
+                        *fixme*|*all*) ;;
+                        *) export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}fixme-all" ;;
+                    esac
                     export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-warn}"
+                    export VKD3D_DEBUG="${VKD3D_DEBUG:-err}"
+                    export VKD3D_SHADER_DEBUG="${VKD3D_SHADER_DEBUG:-err}"
+                    export DXVK_NVAPI_LOG_LEVEL="${DXVK_NVAPI_LOG_LEVEL:-none}"
                 fi
                 ;;
         esac

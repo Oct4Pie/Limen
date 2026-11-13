@@ -20,8 +20,7 @@ if not driver_probe and os.environ.get('PROTON_LOG', '0') in ('', '0'):
     # enabling per-frame translator or loader traces. The sink is bounded and
     # optional; its in-memory tail still reports a crash if the share is full.
     os.environ['PROTON_LOG'] = '-fex'
-    os.environ.setdefault('WINEDEBUG', 'fixme-all')
-    os.environ.setdefault('DXVK_LOG_LEVEL', 'warn')
+    diagnostics['minimal_log_environment'](os.environ)
     os.environ['LIMEN_MINIMAL_CRASH_LOG'] = '1'
 notice_output = sys.stderr if driver_probe else sys.stdout
 

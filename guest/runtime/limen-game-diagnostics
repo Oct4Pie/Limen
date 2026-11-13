@@ -463,6 +463,27 @@ def record_rejected_launch(env, share=CONTROL):
         game.finish(2, {})
 
 
+def minimal_log_environment(env):
+    """Minimal logs keep errors only; translators must not log per call.
+
+    PROTON_LOG=-fex (needed for the bounded crash sink) switches Proton into
+    log mode, which defaults VKD3D_DEBUG=warn, VKD3D_SHADER_DEBUG=fixme and
+    DXVK_NVAPI_LOG_LEVEL=info. vkd3d-proton then writes a warning from the
+    game's render threads for calls such as IASetPrimitiveTopology(UNDEFINED):
+    about 2,000 lines per second in Shadow of the Tomb Raider. Route setup has
+    already added +loaddll to WINEDEBUG, so a plain default of fixme-all never
+    applied either. Values the caller set stay.
+    """
+    env.setdefault('VKD3D_DEBUG', 'err')
+    env.setdefault('VKD3D_SHADER_DEBUG', 'err')
+    env.setdefault('DXVK_LOG_LEVEL', 'warn')
+    env.setdefault('DXVK_NVAPI_LOG_LEVEL', 'none')
+    channels = env.get('WINEDEBUG', '')
+    if 'fixme' not in channels and 'all' not in channels:
+        env['WINEDEBUG'] = channels + ',fixme-all' if channels else 'fixme-all'
+    return env
+
+
 def environment(env, share=SHARE):
     diagnostic = env.get('LIMEN_CRASH_DIAGNOSTICS', '0') == '1'
     result = {}
