@@ -238,6 +238,15 @@ zero_area_patch="$project_dir/patches/mesa/0033-wsi-reject-zero-area-swapchains.
 test "$(shasum -a 256 "$zero_area_patch" | awk '{print $1}')" = caa06752b976666a0e369c888daa3d8c83ae0cb3d3654831d805a37399e6750d || exit 1
 patches="$patches $zero_area_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/vulkan/wsi/wsi_common.c | LC_ALL=C sort -u)
+deferred_descriptor_patch="$project_dir/patches/mesa/0034-venus-deferred-descriptor-updates.patch"
+test "$(shasum -a 256 "$deferred_descriptor_patch" | awk '{print $1}')" = cb8505cddbbfd8ffce563bc4097dd18421356d712ae8ff9f1f6398b72b6ecb4b || {
+    echo 'Venus deferred descriptor patch hash mismatch' >&2; exit 1
+}
+patches="$patches $deferred_descriptor_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+    src/virtio/vulkan/vn_common.c src/virtio/vulkan/vn_common.h \
+    src/virtio/vulkan/vn_descriptor_set.c src/virtio/vulkan/vn_instance.c \
+    src/virtio/vulkan/vn_ring.c src/virtio/vulkan/vn_ring.h | LC_ALL=C sort -u)
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
     case "$experimental_root" in
