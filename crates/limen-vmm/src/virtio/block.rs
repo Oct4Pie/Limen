@@ -1,7 +1,9 @@
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    os::unix::fs::FileExt,
     path::Path,
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -11,6 +13,11 @@ use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTran
 
 const DEVICE_ID: u32 = 2;
 const QUEUE_SIZE: u16 = 256;
+// Without SEG_MAX Linux sends one segment per request, which cuts every read
+// or write of scattered pages into 4 KiB requests. A chain also carries the
+// header and the status byte.
+const VIRTIO_BLK_F_SEG_MAX: u64 = 1 << 2;
+const SEGMENT_LIMIT: u32 = QUEUE_SIZE as u32 - 2;
 const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
 const VIRTIO_BLK_F_DISCARD: u64 = 1 << 13;
 const VIRTIO_BLK_T_IN: u32 = 0;
@@ -39,6 +46,10 @@ pub(crate) struct BlockDevice {
     // Keep the descriptor and a snapshot of the payload. Never publish a used
     // entry or status byte until a storage-full operation has actually finished.
     pending: Option<PendingRequest>,
+    // A flush running on the worker. The queue waits for it, as it did when
+    // the flush ran inline; the other devices no longer do.
+    flushing: Option<PendingRequest>,
+    flush_worker: Option<FlushWorker>,
     queue_service_pending: bool,
     last_space_check: Option<Instant>,
     last_report: Option<limen_core::DiskSpaceReport>,
@@ -58,6 +69,79 @@ struct PendingRequest {
     first_writable: usize,
 }
 
+impl PendingRequest {
+    fn request_type(&self) -> u32 {
+        u32::from_le_bytes(self.request[0..4].try_into().unwrap())
+    }
+
+    fn sector(&self) -> u64 {
+        u64::from_le_bytes(self.request[8..16].try_into().unwrap())
+    }
+}
+
+/// Runs `F_FULLFSYNC` off the device loop. A guest flush takes about 8 ms on
+/// an Apple SSD, and while it ran inline no device made progress: graphics,
+/// input and audio all waited behind every journal commit.
+struct FlushWorker {
+    requests: Option<Sender<()>>,
+    results: Receiver<std::io::Result<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl FlushWorker {
+    fn spawn(file: File, wake: Box<dyn Fn() + Send>) -> Result<Self> {
+        let (requests, jobs) = mpsc::channel::<()>();
+        let (finished, results) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("limen-disk-flush".into())
+            .spawn(move || {
+                while jobs.recv().is_ok() {
+                    if finished.send(file.sync_data()).is_err() {
+                        break;
+                    }
+                    wake();
+                }
+            })
+            .context("could not start the disk flush worker")?;
+        Ok(Self {
+            requests: Some(requests),
+            results,
+            thread: Some(thread),
+        })
+    }
+
+    fn start(&self) -> Result<()> {
+        self.requests
+            .as_ref()
+            .expect("worker accepts requests until it is dropped")
+            .send(())
+            .map_err(|_| anyhow::anyhow!("the disk flush worker stopped"))
+    }
+
+    fn poll(&self) -> Result<Option<std::io::Result<()>>> {
+        match self.results.try_recv() {
+            Ok(result) => Ok(Some(result)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => bail!("the disk flush worker stopped"),
+        }
+    }
+
+    fn wait(&self) -> Result<std::io::Result<()>> {
+        self.results
+            .recv()
+            .map_err(|_| anyhow::anyhow!("the disk flush worker stopped"))
+    }
+}
+
+impl Drop for FlushWorker {
+    fn drop(&mut self) {
+        self.requests = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl BlockDevice {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let file = OpenOptions::new()
@@ -73,6 +157,8 @@ impl BlockDevice {
             file,
             capacity_bytes,
             pending: None,
+            flushing: None,
+            flush_worker: None,
             queue_service_pending: false,
             last_space_check: None,
             last_report: None,
@@ -83,10 +169,21 @@ impl BlockDevice {
             available_override: None,
             transport: MmioTransport::new(
                 DEVICE_ID,
-                VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_DISCARD,
+                VIRTIO_BLK_F_SEG_MAX | VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_DISCARD,
                 &[QUEUE_SIZE],
             ),
         })
+    }
+
+    /// Run guest flushes on a worker thread. `wake` is called from that
+    /// thread when one finishes, so the device loop can publish it.
+    pub(crate) fn flush_in_background(&mut self, wake: Box<dyn Fn() + Send>) -> Result<()> {
+        let file = self
+            .file
+            .try_clone()
+            .context("could not share the disk image with the flush worker")?;
+        self.flush_worker = Some(FlushWorker::spawn(file, wake)?);
+        Ok(())
     }
 
     pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {
@@ -101,6 +198,7 @@ impl BlockDevice {
     fn config(&self) -> [u8; 48] {
         let mut config = [0_u8; 48];
         config[0..8].copy_from_slice(&self.capacity_sectors().to_le_bytes());
+        config[12..16].copy_from_slice(&SEGMENT_LIMIT.to_le_bytes());
         config[36..40].copy_from_slice(&MAX_DISCARD_SECTORS.to_le_bytes());
         config[40..44].copy_from_slice(&MAX_DISCARD_SEGMENTS.to_le_bytes());
         config[44..48].copy_from_slice(&DISCARD_ALIGNMENT_SECTORS.to_le_bytes());
@@ -125,6 +223,12 @@ impl BlockDevice {
             // A driver reset explicitly cancels its outstanding descriptors.
             // Ordinary storage-full recovery never resets the device.
             MmioAction::Reset => {
+                // Let a running flush finish so it cannot outlive the reset.
+                if self.flushing.take().is_some()
+                    && let Some(worker) = &self.flush_worker
+                {
+                    let _ = worker.wait()?;
+                }
                 self.pending = None;
                 self.queue_service_pending = false;
             }
@@ -147,14 +251,38 @@ impl BlockDevice {
     }
 
     pub(crate) fn has_pending_work(&self) -> bool {
-        self.queue_service_pending && self.pending.is_none()
+        self.queue_service_pending && self.pending.is_none() && self.flushing.is_none()
     }
 
     pub(crate) fn service_pending_work(
         &mut self,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<()> {
+        self.finish_flush(memory)?;
         if self.has_pending_work() {
+            self.process_queue(0, memory)?;
+        }
+        Ok(())
+    }
+
+    /// Publish a flush the worker has finished, then take up the queue again.
+    fn finish_flush(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        if self.flushing.is_none() {
+            return Ok(());
+        }
+        let worker = self
+            .flush_worker
+            .as_ref()
+            .expect("a flush is only handed to an existing worker");
+        let Some(result) = worker.poll()? else {
+            return Ok(());
+        };
+        let pending = self.flushing.take().expect("checked running flush");
+        let result = result
+            .context("could not flush virtio block image")
+            .map(|()| 0);
+        let outcome = self.finish_request(memory, &pending, result)?;
+        if self.publish_or_hold(memory, pending, outcome, 0)? {
             self.process_queue(0, memory)?;
         }
         Ok(())
@@ -169,6 +297,11 @@ impl BlockDevice {
         queue_index: u16,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<()> {
+        if self.flushing.is_some() {
+            // Descriptors that arrive during a flush are taken up when it ends.
+            self.queue_service_pending = true;
+            return Ok(());
+        }
         self.queue_service_pending = false;
         if self.pending.is_some() {
             return Ok(());
@@ -183,6 +316,14 @@ impl BlockDevice {
                 return Ok(());
             };
             let pending = prepare_request(memory, chain)?;
+            if pending.request_type() == VIRTIO_BLK_T_FLUSH
+                && let Some(worker) = &self.flush_worker
+            {
+                worker.start()?;
+                self.flushing = Some(pending);
+                self.queue_service_pending = true;
+                return Ok(());
+            }
             if !self.execute_or_hold(memory, pending, queue_index)? {
                 return Ok(());
             }
@@ -201,7 +342,19 @@ impl BlockDevice {
         pending: PendingRequest,
         queue_index: u16,
     ) -> Result<bool> {
-        if let Some(written) = self.process_request(memory, &pending)? {
+        let outcome = self.process_request(memory, &pending)?;
+        self.publish_or_hold(memory, pending, outcome, queue_index)
+    }
+
+    /// Publish a finished request, or keep one the Mac had no space for.
+    fn publish_or_hold(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        pending: PendingRequest,
+        outcome: Option<u32>,
+        queue_index: u16,
+    ) -> Result<bool> {
+        if let Some(written) = outcome {
             let notify = self.transport.queue_mut(queue_index)?.add_used(
                 memory,
                 pending.chain.head,
@@ -283,8 +436,8 @@ impl BlockDevice {
     ) -> Result<Option<u32>> {
         let writable = &pending.chain.descriptors[pending.first_writable..];
         let request = &pending.request;
-        let request_type = u32::from_le_bytes(request[0..4].try_into().unwrap());
-        let sector = u64::from_le_bytes(request[8..16].try_into().unwrap());
+        let request_type = pending.request_type();
+        let sector = pending.sector();
         let writable_bytes = descriptor_bytes(writable)?;
         if writable_bytes == 0 {
             bail!("virtio block request has no writable status byte");
@@ -315,7 +468,19 @@ impl BlockDevice {
                 }
             }
         };
+        self.finish_request(memory, pending, result)
+    }
 
+    /// Write the status byte for `result`. `None` means the Mac is out of
+    /// space and the request must be held without any guest-visible result.
+    fn finish_request(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        pending: &PendingRequest,
+        result: Result<usize>,
+    ) -> Result<Option<u32>> {
+        let writable = &pending.chain.descriptors[pending.first_writable..];
+        let (request_type, sector) = (pending.request_type(), pending.sector());
         match result {
             Ok(data_written) => {
                 write_status(memory, writable, VIRTIO_BLK_S_OK)?;
@@ -350,8 +515,7 @@ impl BlockDevice {
         validate_data_length(data_bytes)?;
         let offset = self.disk_offset(sector, data_bytes)?;
         let mut data = vec![0_u8; data_bytes];
-        self.file.seek(SeekFrom::Start(offset))?;
-        self.file.read_exact(&mut data)?;
+        self.file.read_exact_at(&mut data, offset)?;
         write_descriptor_prefix(memory, writable, &data)?;
         Ok(data_bytes)
     }
@@ -364,8 +528,7 @@ impl BlockDevice {
             return Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
                 .context("keeping the Mac's free-space reserve");
         }
-        self.file.seek(SeekFrom::Start(offset))?;
-        self.file.write_all(data)?;
+        self.file.write_all_at(data, offset)?;
         Ok(0)
     }
 
@@ -637,6 +800,8 @@ fn validate_data_length(bytes: usize) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
     use super::*;
 
     struct Memory(Vec<u8>);
@@ -944,6 +1109,139 @@ mod tests {
         );
         assert_eq!(device.read(0x100 + 40, 4).unwrap(), 16);
         assert_eq!(device.read(0x100 + 44, 4).unwrap(), 8);
+    }
+
+    #[test]
+    fn config_offers_the_segment_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("disk");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(1 << 20)
+            .unwrap();
+        let device = BlockDevice::open(&path).unwrap();
+        assert_ne!(device.read(0x010, 4).unwrap() & VIRTIO_BLK_F_SEG_MAX, 0);
+        assert_eq!(device.read(0x100 + 12, 4).unwrap(), 254);
+    }
+
+    fn describe(memory: &mut Memory, index: u64, address: u64, length: u32, flags: u16, next: u16) {
+        let mut descriptor = address.to_le_bytes().to_vec();
+        descriptor.extend(length.to_le_bytes());
+        descriptor.extend(flags.to_le_bytes());
+        descriptor.extend(next.to_le_bytes());
+        memory.write(0x1000 + index * 16, &descriptor).unwrap();
+    }
+
+    fn used_count(memory: &Memory) -> u16 {
+        u16::from_le_bytes(memory.0[0x3002..0x3004].try_into().unwrap())
+    }
+
+    #[test]
+    fn requests_may_span_several_data_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut device, mut memory) = fixture(&dir.path().join("disk"), VIRTIO_BLK_T_OUT);
+        // Write sector 3 from two separate 512-byte segments...
+        memory.write(0x4008, &3_u64.to_le_bytes()).unwrap();
+        memory.write(0x6000, &[0x11; 512]).unwrap();
+        memory.write(0x7000, &[0x22; 512]).unwrap();
+        describe(&mut memory, 0, 0x4000, 16, 1, 1);
+        describe(&mut memory, 1, 0x6000, 512, 1, 2);
+        describe(&mut memory, 2, 0x7000, 512, 1, 3);
+        describe(&mut memory, 3, 0x5000, 1, 2, 0);
+        // ...and read it back into two others.
+        memory
+            .write(0x4100, &VIRTIO_BLK_T_IN.to_le_bytes())
+            .unwrap();
+        memory.write(0x4108, &3_u64.to_le_bytes()).unwrap();
+        describe(&mut memory, 4, 0x4100, 16, 1, 5);
+        describe(&mut memory, 5, 0x8000, 512, 3, 6);
+        describe(&mut memory, 6, 0x9000, 512, 3, 7);
+        describe(&mut memory, 7, 0x5001, 1, 2, 0);
+        memory.write(0x5001, &[0xff]).unwrap();
+        memory.write(0x2006, &4_u16.to_le_bytes()).unwrap();
+        memory.write(0x2002, &2_u16.to_le_bytes()).unwrap();
+
+        device.process_queue(0, &mut memory).unwrap();
+        // A slow first request may use up the batch's time budget.
+        while device.has_pending_work() {
+            device.service_pending_work(&mut memory).unwrap();
+        }
+
+        assert_eq!(used_count(&memory), 2);
+        assert_eq!(&memory.0[0x5000..0x5002], &[VIRTIO_BLK_S_OK; 2]);
+        assert_eq!(&memory.0[0x8000..0x8200], &[0x11; 512]);
+        assert_eq!(&memory.0[0x9000..0x9200], &[0x22; 512]);
+    }
+
+    #[test]
+    fn a_background_flush_holds_the_queue_but_not_the_caller() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut device, mut memory) = fixture(&dir.path().join("disk"), VIRTIO_BLK_T_FLUSH);
+        // A second, unsupported request queued behind the flush.
+        memory.write(0x4100, &99_u32.to_le_bytes()).unwrap();
+        memory.write(0x5001, &[0xff]).unwrap();
+        describe(&mut memory, 2, 0x4100, 16, 1, 3);
+        describe(&mut memory, 3, 0x5001, 1, 2, 0);
+        memory.write(0x2006, &2_u16.to_le_bytes()).unwrap();
+        memory.write(0x2002, &2_u16.to_le_bytes()).unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&wakes);
+        device
+            .flush_in_background(Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }))
+            .unwrap();
+
+        device.process_queue(0, &mut memory).unwrap();
+
+        // Nothing is published by the call that started the flush, and the
+        // request behind it has not run.
+        assert_eq!(used_count(&memory), 0);
+        assert_eq!(&memory.0[0x5000..0x5002], &[0xff; 2]);
+        assert!(device.flushing.is_some());
+        assert!(!device.has_pending_work());
+        assert!(!device.storage_paused());
+        // A notification during the flush changes nothing either.
+        device.process_queue(0, &mut memory).unwrap();
+        assert_eq!(used_count(&memory), 0);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while used_count(&memory) < 2 {
+            assert!(Instant::now() < deadline, "the flush never completed");
+            device.service_pending_work(&mut memory).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(memory.0[0x5000], VIRTIO_BLK_S_OK);
+        assert_eq!(memory.0[0x5001], VIRTIO_BLK_S_UNSUPP);
+        // Used-ring order is submission order: the flush, then its follower.
+        assert_eq!(&memory.0[0x3004..0x3008], &0_u32.to_le_bytes());
+        assert_eq!(&memory.0[0x300c..0x3010], &2_u32.to_le_bytes());
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert!(device.interrupt_asserted());
+        assert!(!device.has_pending_work());
+    }
+
+    #[test]
+    fn a_reset_waits_for_a_running_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut device, mut memory) = fixture(&dir.path().join("disk"), VIRTIO_BLK_T_FLUSH);
+        device.flush_in_background(Box::new(|| {})).unwrap();
+        device.process_queue(0, &mut memory).unwrap();
+        assert!(device.flushing.is_some());
+
+        device.write(0x070, 4, 0, &mut memory).unwrap();
+
+        assert!(device.flushing.is_none());
+        // The cancelled request is never published, and a later flush starts
+        // from a clean worker.
+        device.service_pending_work(&mut memory).unwrap();
+        assert_eq!(used_count(&memory), 0);
+        assert_eq!(memory.0[0x5000], 0xff);
     }
 
     #[cfg(target_os = "macos")]

@@ -1706,6 +1706,8 @@ fn queue_message(
 enum CpuEvent {
     #[cfg(feature = "venus")]
     RendererCompletion,
+    /// The disk flush worker finished; the loop publishes it on this pass.
+    StorageCompletion,
     Ready {
         index: usize,
         id: u64,
@@ -1915,9 +1917,17 @@ fn run_vcpus(
     let stopping = Arc::new(AtomicBool::new(false));
     let live_ids = Arc::new(Mutex::new(Vec::with_capacity(cpu_count)));
     let (event_sender, event_receiver) = mpsc::channel();
-    // The callback's weak handle must not keep the CPU event channel alive
+    // The callbacks' weak handles must not keep the CPU event channel alive
     // after every worker exits; the receiver still detects disconnection.
     let event_sender = Arc::new(event_sender);
+    if let Some(block) = block.as_mut() {
+        let sender = Arc::downgrade(&event_sender);
+        block.flush_in_background(Box::new(move || {
+            if let Some(sender) = sender.upgrade() {
+                let _ = sender.send(CpuEvent::StorageCompletion);
+            }
+        }))?;
+    }
     #[cfg(feature = "venus")]
     if let Some(gpu) = gpu.as_ref() {
         let sender = Arc::downgrade(&event_sender);
@@ -2029,6 +2039,7 @@ fn run_vcpus(
                 {
                     #[cfg(feature = "venus")]
                     CpuEvent::RendererCompletion => {}
+                    CpuEvent::StorageCompletion => {}
                     CpuEvent::Ready {
                         index,
                         id,
@@ -2353,6 +2364,7 @@ fn run_vcpus(
                             }
                             gpu_pending_wake = GPU_PENDING_WORK_WAKE_MIN;
                         }
+                        CpuEvent::StorageCompletion => {}
                         CpuEvent::Ready { index, .. } => {
                             bail!("duplicate ready event from vCPU {index}")
                         }
