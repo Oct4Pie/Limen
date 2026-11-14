@@ -30,6 +30,7 @@ input_hash=$(
         "$project_dir/tools/linux-kernel-builder/build.sh" \
         "$project_dir/tools/linux-kernel-builder/limen-fixed-tso-prctl.patch" \
         "$project_dir/tools/linux-kernel-builder/limen-scanout-release.patch" \
+        "$project_dir/tools/linux-kernel-builder/limen-arm64-idle-poll.patch" \
         "$project_dir/tools/linux-kernel-builder/virtio-gpu-vblank-timer.patch" \
         "$project_dir/tools/linux-kernel-builder/virtio-gpu-vblank-status.patch" \
         "$project_dir/tools/linux-kernel-builder/virtio-gpu-host-visible-16k.patch" \

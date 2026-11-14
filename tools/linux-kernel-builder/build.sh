@@ -38,10 +38,11 @@ tso_patch="/workspace/tools/linux-kernel-builder/limen-fixed-tso-prctl.patch"
 scanout_patch="/workspace/tools/linux-kernel-builder/limen-scanout-release.patch"
 refresh_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-vblank-timer.patch"
 refresh_status_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-vblank-status.patch"
+idle_poll_patch="/workspace/tools/linux-kernel-builder/limen-arm64-idle-poll.patch"
 source_patch_stamp="$source_dir/.limen-virtgpu-patch.sha256"
 
 test -f "$archive"
-patch_hash=$(sha256sum "$virtgpu_patch" "$tso_patch" "$scanout_patch" "$refresh_patch" "$refresh_status_patch" | sha256sum | awk '{print $1}')
+patch_hash=$(sha256sum "$virtgpu_patch" "$tso_patch" "$scanout_patch" "$refresh_patch" "$refresh_status_patch" "$idle_poll_patch" | sha256sum | awk '{print $1}')
 if test -f "$source_dir/Makefile" \
     && { test ! -f "$source_patch_stamp" \
         || test "$(cat "$source_patch_stamp")" != "$patch_hash"; }; then
@@ -67,6 +68,9 @@ if ! grep -q DRM_CRTC_VBLANK_TIMER_FUNCS "$source_dir/drivers/gpu/drm/virtio/vir
 fi
 if ! grep -q limen_refresh_status_ops "$source_dir/drivers/gpu/drm/virtio/virtgpu_display.c"; then
     patch --directory "$source_dir" --strip 1 --fuzz 0 < "$refresh_status_patch"
+fi
+if ! grep -q TIF_POLLING_NRFLAG "$source_dir/arch/arm64/include/asm/thread_info.h"; then
+    patch --directory "$source_dir" --strip 1 --fuzz 0 < "$idle_poll_patch"
 fi
 mkdir -p "$build_dir"
 
@@ -138,6 +142,11 @@ $config --enable DRM_VIRTIO_GPU
 $config --enable DRM_FBDEV_EMULATION
 $config --enable SERIAL_AMBA_PL011
 $config --enable SERIAL_AMBA_PL011_CONSOLE
+# Precise timer wakes for idle vCPUs, optional poll before halt
+# (limen-arm64-idle-poll.patch).
+$config --enable CPU_IDLE
+$config --enable CPU_IDLE_GOV_HALTPOLL
+$config --enable HALTPOLL_CPUIDLE
 $config --disable DEBUG_INFO_BTF
 if test "$trace" = 1; then
     for feature in FTRACE FUNCTION_TRACER FUNCTION_GRAPH_TRACER DYNAMIC_FTRACE; do
@@ -155,6 +164,12 @@ done
 for feature in ZSWAP PSI_DEFAULT_DISABLED; do
     grep -qx "# CONFIG_${feature} is not set" "$build_dir/.config" || {
         printf '%s\n' "memory feature must be disabled: CONFIG_$feature" >&2
+        exit 1
+    }
+done
+for feature in CPU_IDLE_GOV_HALTPOLL HALTPOLL_CPUIDLE ARCH_HAS_CPU_RELAX; do
+    grep -qx "CONFIG_${feature}=y" "$build_dir/.config" || {
+        printf '%s\n' "required idle-poll feature missing: CONFIG_$feature=y" >&2
         exit 1
     }
 done
