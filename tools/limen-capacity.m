@@ -119,6 +119,7 @@ static NSDictionary *processes(void) {
         else if ([name isEqual:@"virgl_render_server"]) role = @"renderer";
         else if ([name isEqual:@"Limen"]) role = @"app";
         else if ([name isEqual:@"limen-vmm-service"]) role = @"service";
+        else if ([name isEqual:@"limen-msc-compile-worker"]) role = @"converter";
         else if (pids[i] == getpid()) role = @"recorder";
         if (!role) continue;
         struct rusage_info_v0 usage = {0};
