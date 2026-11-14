@@ -1733,7 +1733,46 @@ enum CpuExitKind {
     Mmio {
         exception: VcpuExitException,
         write_value: Option<u64>,
+        /// The vCPU already resumed; the coordinator must not send `Resume`.
+        posted: bool,
     },
+}
+
+/// Virtio-mmio `QueueNotify` has no read value and no completion the driver
+/// waits for in the same instruction, so it is posted like a PCI write (or a
+/// KVM ioeventfd): the coordinator services it in channel order while the
+/// writing vCPU continues. Waiting meant two thread handoffs per kick and a
+/// vCPU stalled for the whole device service, including host file I/O for
+/// virtio-fs and virtio-blk.
+const VIRTIO_MMIO_QUEUE_NOTIFY: u64 = 0x050;
+
+fn posted_notifies_enabled(value: Option<&str>) -> Result<bool> {
+    match value {
+        None | Some("0") => Ok(true),
+        Some("1") => Ok(false),
+        Some(value) => bail!("LIMEN_DEBUG_SYNC_VIRTIO_NOTIFY must be 0 or 1, got {value:?}"),
+    }
+}
+
+fn is_posted_mmio_write(address: u64, syndrome: u64, write_value: Option<u64>) -> bool {
+    let starts = [
+        VIRTIO_BLOCK_START,
+        VIRTIO_CONSOLE_START,
+        VIRTIO_GPU_START,
+        VIRTIO_INPUT_STARTS[0],
+        VIRTIO_INPUT_STARTS[1],
+        VIRTIO_INPUT_STARTS[2],
+        VIRTIO_INPUT_STARTS[3],
+        VIRTIO_NET_START,
+        VIRTIO_SOUND_START,
+        VIRTIO_FS_START,
+    ];
+    write_value.is_some()
+        && syndrome & (1 << 24) != 0
+        && (syndrome >> 22) & 0x3 == 2
+        && starts
+            .iter()
+            .any(|start| address == start + VIRTIO_MMIO_QUEUE_NOTIFY)
 }
 
 #[cfg(feature = "venus")]
@@ -2243,6 +2282,7 @@ fn run_vcpus(
                                 CpuExitKind::Mmio {
                                     exception,
                                     write_value,
+                                    posted,
                                 },
                         } => {
                             let result = host_graphics_scope(|_| {
@@ -2260,13 +2300,15 @@ fn run_vcpus(
                                     serial,
                                 )
                             })?;
-                            let register = mmio_target_register(exception.syndrome)?;
-                            command_senders[index]
-                                .send(CpuCommand::Resume {
-                                    register: result.read_value.map(|value| (register, value)),
-                                    advance_pc: true,
-                                })
-                                .with_context(|| format!("could not resume vCPU {index}"))?;
+                            if !posted {
+                                let register = mmio_target_register(exception.syndrome)?;
+                                command_senders[index]
+                                    .send(CpuCommand::Resume {
+                                        register: result.read_value.map(|value| (register, value)),
+                                        advance_pc: true,
+                                    })
+                                    .with_context(|| format!("could not resume vCPU {index}"))?;
+                            }
                             if result.marker_seen && control.is_none() && !wait_for_poweroff {
                                 completion = Some("serial boot marker observed");
                             }
@@ -2369,6 +2411,11 @@ fn run_vcpu_worker(
     configure_memory_model(&vcpu, index, hardware_tso)?;
     let reset_sctlr = vcpu.get_sys_reg(HV_SYS_REG_SCTLR_EL1)?;
     vcpu.set_reg(HV_REG_CPSR, PSTATE_EL1H_DAIF_MASKED)?;
+    let post_notifies = posted_notifies_enabled(
+        std::env::var("LIMEN_DEBUG_SYNC_VIRTIO_NOTIFY")
+            .ok()
+            .as_deref(),
+    )?;
     let mut redistributor = 0_u64;
     // SAFETY: The GIC exists, the vCPU is live on its owning thread, and its
     // MPIDR affinity was set immediately above.
@@ -2435,10 +2482,19 @@ fn run_vcpu_worker(
                                 address: exit.exception.physical_address,
                             }
                         }
-                        0x24 | 0x25 => CpuExitKind::Mmio {
-                            exception: exit.exception,
-                            write_value: mmio_write_value(&vcpu, syndrome)?,
-                        },
+                        0x24 | 0x25 => {
+                            let write_value = mmio_write_value(&vcpu, syndrome)?;
+                            CpuExitKind::Mmio {
+                                exception: exit.exception,
+                                write_value,
+                                posted: post_notifies
+                                    && is_posted_mmio_write(
+                                        exit.exception.physical_address,
+                                        syndrome,
+                                        write_value,
+                                    ),
+                            }
+                        }
                         _ => {
                             let pc = vcpu.get_reg(HV_REG_PC)?;
                             bail!(
@@ -2447,9 +2503,14 @@ fn run_vcpu_worker(
                             );
                         }
                     };
+                    let posted = matches!(kind, CpuExitKind::Mmio { posted: true, .. });
                     event_sender
                         .send(CpuEvent::Exit { index, kind })
                         .context("vCPU coordinator stopped while handling an exit")?;
+                    if posted {
+                        advance_pc(&vcpu)?;
+                        continue;
+                    }
                     match command_receiver
                         .recv()
                         .context("vCPU coordinator closed command channel")?
@@ -3789,6 +3850,54 @@ fn check(operation: &str, result: i32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_32_bit_virtio_queue_notify_writes_are_posted() {
+        use super::{
+            VIRTIO_BLOCK_START, VIRTIO_FS_START, VIRTIO_GPU_START, VIRTIO_INPUT_STARTS,
+            is_posted_mmio_write,
+        };
+        // ISV, SAS=word, WnR
+        let write32 = (1_u64 << 24) | (2 << 22) | (1 << 6);
+        for start in [
+            VIRTIO_BLOCK_START,
+            VIRTIO_GPU_START,
+            VIRTIO_INPUT_STARTS[3],
+            VIRTIO_FS_START,
+        ] {
+            assert!(is_posted_mmio_write(start + 0x50, write32, Some(0)));
+            // Reads, other registers, other widths and ISV=0 keep waiting.
+            assert!(!is_posted_mmio_write(
+                start + 0x50,
+                write32 & !(1 << 6),
+                None
+            ));
+            assert!(!is_posted_mmio_write(start + 0x70, write32, Some(0)));
+            assert!(!is_posted_mmio_write(start + 0x64, write32, Some(1)));
+            assert!(!is_posted_mmio_write(
+                start + 0x50,
+                (1 << 24) | (1 << 6),
+                Some(0)
+            ));
+            assert!(!is_posted_mmio_write(
+                start + 0x50,
+                write32 & !(1 << 24),
+                Some(0)
+            ));
+        }
+        // UART and unmapped addresses never post.
+        assert!(!is_posted_mmio_write(super::UART_START, write32, Some(0)));
+        assert!(!is_posted_mmio_write(0x0c00_a050, write32, Some(0)));
+    }
+
+    #[test]
+    fn synchronous_virtio_notify_is_an_explicit_diagnostic() {
+        use super::posted_notifies_enabled;
+        assert!(posted_notifies_enabled(None).unwrap());
+        assert!(posted_notifies_enabled(Some("0")).unwrap());
+        assert!(!posted_notifies_enabled(Some("1")).unwrap());
+        assert!(posted_notifies_enabled(Some("yes")).is_err());
+    }
+
     #[test]
     fn graphics_service_scope_drains_temporary_objects_and_preserves_owned_objects() {
         use objc2::{
