@@ -2093,7 +2093,9 @@ fn run_vcpus(
             while completion.is_none() {
                 check("hv_gic_set_spi", GIC_LEVEL_FAILURE.load(Ordering::Acquire))?;
                 if let Some(block) = block.as_mut() {
+                    let profile = crate::profiling::span("loop.block", 0);
                     block.service_pending_work(memory)?;
+                    drop(profile);
                     block.service_storage(
                         memory,
                         STORAGE_RESUME_REQUESTED.swap(false, Ordering::AcqRel),
@@ -2131,7 +2133,9 @@ fn run_vcpus(
                     eprintln!("host requested controlled guest shutdown");
                 }
                 if let Some(gpu) = gpu.as_mut() {
+                    let profile = crate::profiling::span("loop.gpu_pending", 0);
                     host_graphics_scope(|_| gpu.service_pending_work(memory))?;
+                    drop(profile);
                     #[cfg(feature = "venus")]
                     for (index, address) in presenter_writers.iter_mut().enumerate() {
                         if address.is_some_and(|(address, _)| !gpu.presenter_write_blocked(address))
@@ -2159,7 +2163,9 @@ fn run_vcpus(
                     watcher.poll(device);
                 }
                 if let Some(device) = shares.as_mut() {
+                    let profile = crate::profiling::span("loop.shares", 0);
                     device.service_pending_work(memory)?;
+                    drop(profile);
                 }
                 let wake_interval = if gpu.as_ref().is_some_and(GpuDevice::has_pending_work) {
                     let interval = gpu_pending_wake;
@@ -2189,6 +2195,7 @@ fn run_vcpus(
                 } else {
                     wake_interval
                 };
+                let profile = crate::profiling::span("loop.wait", 0);
                 let event = match event_receiver.recv_timeout(wake_interval) {
                     Ok(event) => Some(event),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -2196,9 +2203,15 @@ fn run_vcpus(
                         bail!("all vCPU workers stopped")
                     }
                 };
+                drop(profile);
+                let _iteration = crate::profiling::span("loop.work", 0);
                 if let Some(gpu) = gpu.as_mut() {
                     if display && shutdown.should_pump_presentation() {
-                        match host_graphics_scope(|_| gpu.pump_host_events(&mut host_input)) {
+                        let profile = crate::profiling::span("loop.host_events", 0);
+                        let host_event =
+                            host_graphics_scope(|_| gpu.pump_host_events(&mut host_input));
+                        drop(profile);
+                        match host_event {
                             Ok(HostPresentationEvent::Continue) => {}
                             Ok(
                                 HostPresentationEvent::Resize { .. }
@@ -2259,9 +2272,14 @@ fn run_vcpus(
                             }
                         }
                     }
-                    if shutdown.terminal_failure().is_none()
-                        && let Err(error) = gpu.check_graphics_health()
-                    {
+                    let profile = crate::profiling::span("loop.gpu_health", 0);
+                    let health = if shutdown.terminal_failure().is_none() {
+                        gpu.check_graphics_health()
+                    } else {
+                        Ok(())
+                    };
+                    drop(profile);
+                    if let Err(error) = health {
                         report_graphics_failure(
                             limen_core::FailureStage::Renderer,
                             &format!("{error:#}"),
@@ -2314,7 +2332,9 @@ fn run_vcpus(
                 if let Some(network) = network.as_mut() {
                     let now = Instant::now();
                     if now.duration_since(last_network_poll) >= NETWORK_POLL_INTERVAL {
+                        let profile = crate::profiling::span("loop.net_pump", 0);
                         network.pump_backend(memory)?;
+                        drop(profile);
                         last_network_poll = now;
                     }
                 }
@@ -2359,6 +2379,7 @@ fn run_vcpus(
                     match event {
                         #[cfg(feature = "venus")]
                         CpuEvent::RendererCompletion => {
+                            let _profile = crate::profiling::span("loop.gpu_completion", 0);
                             if let Some(gpu) = gpu.as_mut() {
                                 gpu.service_pending_work(memory)?;
                             }
@@ -2435,6 +2456,7 @@ fn run_vcpus(
                                     posted,
                                 },
                         } => {
+                            let _profile = crate::profiling::span("loop.mmio", 0);
                             let result = host_graphics_scope(|_| {
                                 handle_mmio_access(
                                     &exception,
