@@ -50,6 +50,8 @@ mod frame_timeline;
 #[cfg(target_os = "macos")]
 mod guest_failure;
 #[cfg(target_os = "macos")]
+mod host_timing;
+#[cfg(target_os = "macos")]
 mod hvf;
 /// Platform-neutral bounded input queue used by the virtio-input device.
 #[cfg(any(test, target_os = "macos"))]

@@ -1757,6 +1757,14 @@ fn posted_notifies_enabled(value: Option<&str>) -> Result<bool> {
     }
 }
 
+fn precise_timers_enabled(value: Option<&str>) -> Result<bool> {
+    match value {
+        None | Some("0") => Ok(true),
+        Some("1") => Ok(false),
+        Some(value) => bail!("LIMEN_DEBUG_COARSE_VCPU_TIMERS must be 0 or 1, got {value:?}"),
+    }
+}
+
 fn is_posted_mmio_write(address: u64, syndrome: u64, write_value: Option<u64>) -> bool {
     let starts = [
         VIRTIO_BLOCK_START,
@@ -2008,24 +2016,28 @@ fn run_vcpus(
             let stopping = Arc::clone(&stopping);
             let live_ids = Arc::clone(&live_ids);
             let interrupt_lines = Arc::clone(&interrupt_lines);
-            workers.push(scope.spawn(move || {
-                let result = run_vcpu_worker(
-                    index,
-                    &event_sender,
-                    &command_receiver,
-                    &stopping,
-                    &live_ids,
-                    hardware_tso,
-                    &interrupt_lines,
-                );
-                if let Err(error) = &result {
-                    let _ = event_sender.send(CpuEvent::Failed {
+            let worker = thread::Builder::new().name(format!("vcpu-{index}"));
+            let worker = worker
+                .spawn_scoped(scope, move || {
+                    let result = run_vcpu_worker(
                         index,
-                        error: format!("{error:#}"),
-                    });
-                }
-                result
-            }));
+                        &event_sender,
+                        &command_receiver,
+                        &stopping,
+                        &live_ids,
+                        hardware_tso,
+                        &interrupt_lines,
+                    );
+                    if let Err(error) = &result {
+                        let _ = event_sender.send(CpuEvent::Failed {
+                            index,
+                            error: format!("{error:#}"),
+                        });
+                    }
+                    result
+                })
+                .with_context(|| format!("start the thread of vCPU {index}"))?;
+            workers.push(worker);
         }
         drop(event_sender);
 
@@ -2566,6 +2578,25 @@ fn run_vcpu_worker(
     configure_memory_model(&vcpu, index, hardware_tso)?;
     let reset_sctlr = vcpu.get_sys_reg(HV_SYS_REG_SCTLR_EL1)?;
     vcpu.set_reg(HV_REG_CPSR, PSTATE_EL1H_DAIF_MASKED)?;
+    // A halted vCPU waits for its next guest timer on this thread.
+    let precise_timers = precise_timers_enabled(
+        std::env::var("LIMEN_DEBUG_COARSE_VCPU_TIMERS")
+            .ok()
+            .as_deref(),
+    )?;
+    let coarse =
+        (index == 0 && crate::profiling::enabled()).then(crate::host_timing::sleep_overshoot);
+    if precise_timers && let Err(code) = crate::host_timing::request_precise_thread_timers() {
+        eprintln!("vCPU {index}: could not request precise timers: Mach error {code}");
+    }
+    if let Some(coarse) = coarse {
+        let precise = crate::host_timing::sleep_overshoot();
+        eprintln!(
+            "LIMEN_HOST_TIMERS precise={precise_timers} overshoot_us_100us_1ms_4ms before={:?} after={:?}",
+            coarse.map(|d| d.as_micros()),
+            precise.map(|d| d.as_micros()),
+        );
+    }
     let post_notifies = posted_notifies_enabled(
         std::env::var("LIMEN_DEBUG_SYNC_VIRTIO_NOTIFY")
             .ok()
@@ -3954,6 +3985,20 @@ fn check(operation: &str, result: i32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn coarse_vcpu_timers_are_an_explicit_diagnostic() {
+        use super::precise_timers_enabled;
+        assert!(precise_timers_enabled(None).unwrap());
+        assert!(precise_timers_enabled(Some("0")).unwrap());
+        assert!(!precise_timers_enabled(Some("1")).unwrap());
+        assert!(precise_timers_enabled(Some("on")).is_err());
+    }
+
+    #[test]
+    fn precise_thread_timers_can_be_requested() {
+        assert_eq!(crate::host_timing::request_precise_thread_timers(), Ok(()));
+    }
+
     #[test]
     fn only_32_bit_virtio_queue_notify_writes_are_posted() {
         use super::{
