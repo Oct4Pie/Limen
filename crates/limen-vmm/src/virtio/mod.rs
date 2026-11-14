@@ -9,6 +9,7 @@ pub(crate) use gpu::scanout_check;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 mod gpu_sync;
 mod input;
+mod irq;
 mod mmio;
 mod net;
 mod queue;
@@ -25,6 +26,7 @@ pub(crate) use gpu::{
     SourceReadCompletion,
 };
 pub(crate) use input::{HostInputEvent, InputDevice};
+pub(crate) use irq::InterruptLine;
 pub(crate) use mmio::{MmioAction, MmioTransport};
 pub(crate) use net::NetDevice;
 pub(crate) use queue::{Descriptor, DescriptorChain, GuestAddressSpace};

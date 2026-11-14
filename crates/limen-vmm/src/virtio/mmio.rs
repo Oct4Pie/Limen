@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use anyhow::{Result, bail};
 
-use super::queue::SplitQueue;
+use super::{irq::InterruptLine, queue::SplitQueue};
 
 const MAGIC_VALUE: u32 = 0x7472_6976;
 const VERSION: u32 = 2;
@@ -35,7 +37,7 @@ pub(crate) struct MmioTransport {
     driver_features_selector: u32,
     queue_selector: u32,
     queues: Vec<SplitQueue>,
-    interrupt_status: u32,
+    interrupt: Arc<InterruptLine>,
     status: u32,
     config_generation: u32,
     shared_memory_region: Option<SharedMemoryRegion>,
@@ -52,7 +54,7 @@ impl MmioTransport {
             driver_features_selector: 0,
             queue_selector: 0,
             queues: queue_sizes.iter().copied().map(SplitQueue::new).collect(),
-            interrupt_status: 0,
+            interrupt: Arc::default(),
             status: 0,
             config_generation: 0,
             shared_memory_region: None,
@@ -79,7 +81,7 @@ impl MmioTransport {
             0x044 => self
                 .selected_queue()
                 .map_or(0, |queue| u32::from(queue.ready())),
-            0x060 => self.interrupt_status,
+            0x060 => self.interrupt.status(),
             0x070 => self.status,
             0x0b0 => self.shared_memory_word(|region| low_word(region.length)),
             0x0b4 => self.shared_memory_word(|region| (region.length >> 32) as u32),
@@ -124,7 +126,7 @@ impl MmioTransport {
                 }
                 return Ok(MmioAction::Notify(queue_index));
             }
-            0x064 => self.interrupt_status &= !value,
+            0x064 => self.interrupt.acknowledge(value),
             0x070 => {
                 if value == 0 {
                     self.reset();
@@ -168,7 +170,13 @@ impl MmioTransport {
     }
 
     pub(crate) fn raise_used_interrupt(&mut self) {
-        self.interrupt_status |= INTERRUPT_USED_BUFFER;
+        self.interrupt.raise(INTERRUPT_USED_BUFFER);
+    }
+
+    /// The line shared with the vCPU threads, which serve `InterruptStatus`
+    /// and `InterruptACK` without the device loop.
+    pub(crate) fn interrupt_line(&self) -> &Arc<InterruptLine> {
+        &self.interrupt
     }
 
     /// Notify the guest that device configuration changed.
@@ -178,11 +186,12 @@ impl MmioTransport {
     /// own config bytes before calling this method.
     pub(crate) fn raise_config_change_interrupt(&mut self) {
         self.config_generation = self.config_generation.wrapping_add(1);
-        self.interrupt_status |= INTERRUPT_CONFIG_CHANGE;
+        self.interrupt.raise(INTERRUPT_CONFIG_CHANGE);
     }
 
+    #[cfg(test)]
     pub(crate) fn interrupt_asserted(&self) -> bool {
-        self.interrupt_status != 0
+        self.interrupt.status() != 0
     }
 
     fn selected_queue(&self) -> Option<&SplitQueue> {
@@ -219,7 +228,7 @@ impl MmioTransport {
         self.device_features_selector = 0;
         self.driver_features_selector = 0;
         self.queue_selector = 0;
-        self.interrupt_status = 0;
+        self.interrupt.clear();
         self.status = 0;
         self.config_generation = 0;
         self.shared_memory_selector = 0;

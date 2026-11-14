@@ -133,8 +133,13 @@ impl BlockDevice {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn interrupt_asserted(&self) -> bool {
         self.transport.interrupt_asserted()
+    }
+
+    pub(crate) fn interrupt_line(&self) -> std::sync::Arc<super::InterruptLine> {
+        std::sync::Arc::clone(self.transport.interrupt_line())
     }
 
     pub(crate) fn storage_paused(&self) -> bool {

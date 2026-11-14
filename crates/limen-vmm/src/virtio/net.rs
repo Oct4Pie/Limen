@@ -136,8 +136,13 @@ impl NetDevice {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn interrupt_asserted(&self) -> bool {
         self.transport.interrupt_asserted()
+    }
+
+    pub(crate) fn interrupt_line(&self) -> std::sync::Arc<super::InterruptLine> {
+        std::sync::Arc::clone(self.transport.interrupt_line())
     }
 
     fn process_tx(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {

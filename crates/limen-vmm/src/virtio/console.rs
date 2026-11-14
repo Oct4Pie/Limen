@@ -137,8 +137,8 @@ impl ConsoleDevice {
         self.guest_open.get(port).copied().unwrap_or(false)
     }
 
-    pub(crate) fn interrupt_asserted(&self) -> bool {
-        self.transport.interrupt_asserted()
+    pub(crate) fn interrupt_line(&self) -> std::sync::Arc<super::InterruptLine> {
+        std::sync::Arc::clone(self.transport.interrupt_line())
     }
 
     fn process_queue(

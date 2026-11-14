@@ -1294,8 +1294,13 @@ impl GpuDevice {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn interrupt_asserted(&self) -> bool {
         self.transport.interrupt_asserted()
+    }
+
+    pub(crate) fn interrupt_line(&self) -> std::sync::Arc<super::InterruptLine> {
+        std::sync::Arc::clone(self.transport.interrupt_line())
     }
 
     fn config_bytes(&self) -> [u8; 20] {

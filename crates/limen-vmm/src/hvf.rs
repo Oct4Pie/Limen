@@ -8,7 +8,7 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
@@ -53,7 +53,8 @@ use crate::{
     shutdown::{HostShutdownPolicy, ShutdownCoordinator},
     virtio::{
         BlockDevice, ConsoleDevice, FsDevice, GpuDevice, GuestAddressSpace, HostInputEvent,
-        HostPresentationEvent, InputDevice, NetDevice, ShareListWatcher, SoundDevice,
+        HostPresentationEvent, InputDevice, InterruptLine, NetDevice, ShareListWatcher,
+        SoundDevice,
     },
 };
 
@@ -1775,6 +1776,91 @@ fn is_posted_mmio_write(address: u64, syndrome: u64, write_value: Option<u64>) -
             .any(|start| address == start + VIRTIO_MMIO_QUEUE_NOTIFY)
 }
 
+const VIRTIO_MMIO_INTERRUPT_STATUS: u64 = 0x060;
+const VIRTIO_MMIO_INTERRUPT_ACK: u64 = 0x064;
+
+/// Each present virtio device's interrupt line, by MMIO base address.
+type InterruptLines = Arc<[(u64, Arc<InterruptLine>)]>;
+
+/// The first `hv_gic_set_spi` failure on any thread; the device loop reports it.
+static GIC_LEVEL_FAILURE: AtomicI32 = AtomicI32::new(0);
+
+fn local_interrupt_registers_enabled(value: Option<&str>) -> Result<bool> {
+    match value {
+        None | Some("0") => Ok(true),
+        Some("1") => Ok(false),
+        Some(value) => {
+            bail!("LIMEN_DEBUG_SYNC_VIRTIO_INTERRUPT must be 0 or 1, got {value:?}")
+        }
+    }
+}
+
+/// Publish a virtio device's interrupt level to the GIC whenever it changes.
+fn bind_interrupt_line(spi_offset: u32, line: &InterruptLine) {
+    const GIC_SPI_BASE: u32 = 32;
+    let intid = GIC_SPI_BASE + spi_offset;
+    line.bind(Box::new(move |asserted| {
+        // SAFETY: The native GIC is active for the VM and `intid` is the SPI
+        // advertised for this device in Limen's generated FDT.
+        let result = unsafe { hv_gic_set_spi(intid, asserted) };
+        if result != 0 {
+            let _ =
+                GIC_LEVEL_FAILURE.compare_exchange(0, result, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }));
+}
+
+/// A 32-bit `InterruptStatus` read (`false`) or `InterruptACK` write (`true`)
+/// of a virtio-mmio device, and that device's line.
+///
+/// Linux touches both registers on every device interrupt. Routing them
+/// through the device loop stalled the interrupted vCPU for two thread
+/// handoffs each time: about 65% of vCPU 0's wall time in a DX12 game at
+/// 2,600 GPU interrupts per second.
+fn interrupt_register_access(
+    lines: &[(u64, Arc<InterruptLine>)],
+    address: u64,
+    syndrome: u64,
+) -> Option<(&InterruptLine, bool)> {
+    let valid = syndrome & (1 << 24) != 0;
+    let word = (syndrome >> 22) & 0x3 == 2;
+    let sign_extended = syndrome & (1 << 21) != 0;
+    if !valid || !word || sign_extended {
+        return None;
+    }
+    let is_write = syndrome & (1 << 6) != 0;
+    let offset = if is_write {
+        VIRTIO_MMIO_INTERRUPT_ACK
+    } else {
+        VIRTIO_MMIO_INTERRUPT_STATUS
+    };
+    lines
+        .iter()
+        .find(|(start, _)| address == start + offset)
+        .map(|(_, line)| (&**line, is_write))
+}
+
+/// Serve an interrupt register on the faulting vCPU's thread. Returns false
+/// for every other access.
+fn serve_interrupt_register(
+    vcpu: &VirtualCpu,
+    lines: &[(u64, Arc<InterruptLine>)],
+    address: u64,
+    syndrome: u64,
+) -> Result<bool> {
+    let Some((line, is_write)) = interrupt_register_access(lines, address, syndrome) else {
+        return Ok(false);
+    };
+    let register = mmio_target_register(syndrome)?;
+    if is_write {
+        let value = truncate_mmio_write_value(read_gpr(vcpu, register)?, syndrome);
+        line.acknowledge(u32::try_from(value).context("32-bit MMIO value does not fit u32")?);
+    } else {
+        write_gpr(vcpu, register, u64::from(line.status()))?;
+    }
+    Ok(true)
+}
+
 #[cfg(feature = "venus")]
 fn presenter_write_fault(syndrome: u64, address: u64) -> bool {
     syndrome & (1 << 6) != 0
@@ -1831,7 +1917,6 @@ fn run_vcpus(
     let (event_sender, event_receiver) = mpsc::channel();
     // The callback's weak handle must not keep the CPU event channel alive
     // after every worker exits; the receiver still detects disconnection.
-    #[cfg(feature = "venus")]
     let event_sender = Arc::new(event_sender);
     #[cfg(feature = "venus")]
     if let Some(gpu) = gpu.as_ref() {
@@ -1843,6 +1928,66 @@ fn run_vcpus(
         })));
     }
 
+    let mut bound_lines = Vec::new();
+    let mut add_line = |start: u64, spi_offset: u32, line: Arc<InterruptLine>| {
+        bound_lines.push((start, spi_offset, line));
+    };
+    if let Some(device) = block.as_ref() {
+        add_line(
+            VIRTIO_BLOCK_START,
+            VIRTIO_BLOCK_SPI_OFFSET,
+            device.interrupt_line(),
+        );
+    }
+    if let Some(device) = console.as_ref() {
+        add_line(
+            VIRTIO_CONSOLE_START,
+            VIRTIO_CONSOLE_SPI_OFFSET,
+            device.interrupt_line(),
+        );
+    }
+    if let Some(device) = gpu.as_ref() {
+        add_line(
+            VIRTIO_GPU_START,
+            VIRTIO_GPU_SPI_OFFSET,
+            device.interrupt_line(),
+        );
+    }
+    for (index, device) in inputs.iter().flatten().enumerate() {
+        if let Some(device) = device {
+            add_line(
+                VIRTIO_INPUT_STARTS[index],
+                VIRTIO_INPUT_SPI_OFFSETS[index],
+                device.interrupt_line(),
+            );
+        }
+    }
+    if let Some(device) = network.as_ref() {
+        add_line(
+            VIRTIO_NET_START,
+            VIRTIO_NET_SPI_OFFSET,
+            device.interrupt_line(),
+        );
+    }
+    if let Some(device) = sound.as_ref() {
+        add_line(
+            VIRTIO_SOUND_START,
+            VIRTIO_SOUND_SPI_OFFSET,
+            device.interrupt_line(),
+        );
+    }
+    if let Some(device) = shares.as_ref() {
+        add_line(
+            VIRTIO_FS_START,
+            VIRTIO_FS_SPI_OFFSET,
+            device.interrupt_line(),
+        );
+    }
+    let interrupt_lines: InterruptLines = bound_lines
+        .iter()
+        .map(|(start, _, line)| (*start, Arc::clone(line)))
+        .collect();
+
     thread::scope(|scope| -> Result<CpuRunReport> {
         let mut command_senders = Vec::with_capacity(cpu_count);
         let mut workers = Vec::with_capacity(cpu_count);
@@ -1852,6 +1997,7 @@ fn run_vcpus(
             let event_sender = event_sender.clone();
             let stopping = Arc::clone(&stopping);
             let live_ids = Arc::clone(&live_ids);
+            let interrupt_lines = Arc::clone(&interrupt_lines);
             workers.push(scope.spawn(move || {
                 let result = run_vcpu_worker(
                     index,
@@ -1860,6 +2006,7 @@ fn run_vcpus(
                     &stopping,
                     &live_ids,
                     hardware_tso,
+                    &interrupt_lines,
                 );
                 if let Err(error) = &result {
                     let _ = event_sender.send(CpuEvent::Failed {
@@ -1902,6 +2049,11 @@ fn run_vcpus(
             }
 
             validate_redistributors(&redistributors)?;
+            // From here each device publishes its own level when it changes,
+            // from whichever thread raised or acknowledged it.
+            for (_, spi_offset, line) in &bound_lines {
+                bind_interrupt_line(*spi_offset, line);
+            }
             command_senders[0]
                 .send(CpuCommand::Start {
                     pc: kernel_start,
@@ -1928,13 +2080,13 @@ fn run_vcpus(
                 .unwrap_or_else(Instant::now);
 
             while completion.is_none() {
+                check("hv_gic_set_spi", GIC_LEVEL_FAILURE.load(Ordering::Acquire))?;
                 if let Some(block) = block.as_mut() {
                     block.service_pending_work(memory)?;
                     block.service_storage(
                         memory,
                         STORAGE_RESUME_REQUESTED.swap(false, Ordering::AcqRel),
                     )?;
-                    set_block_irq(block.interrupt_asserted())?;
                 }
                 let storage_paused = block.as_ref().is_some_and(BlockDevice::storage_paused);
                 if storage_paused && !was_storage_paused {
@@ -1997,7 +2149,6 @@ fn run_vcpus(
                 }
                 if let Some(device) = shares.as_mut() {
                     device.service_pending_work(memory)?;
-                    set_share_irq(device.interrupt_asserted())?;
                 }
                 let wake_interval = if gpu.as_ref().is_some_and(GpuDevice::has_pending_work) {
                     let interval = gpu_pending_wake;
@@ -2146,12 +2297,6 @@ fn run_vcpus(
                             input.inject_host_event(host_event, memory)?;
                         }
                     }
-                    for (index, input) in inputs.iter().enumerate() {
-                        set_input_irq(
-                            index,
-                            input.as_ref().is_some_and(InputDevice::interrupt_asserted),
-                        )?;
-                    }
                 } else {
                     host_input.clear();
                 }
@@ -2161,11 +2306,9 @@ fn run_vcpus(
                         network.pump_backend(memory)?;
                         last_network_poll = now;
                     }
-                    set_net_irq(network.interrupt_asserted())?;
                 }
                 if let Some(console) = console.as_mut() {
                     console.poll_recovery(memory)?;
-                    set_console_irq(console.interrupt_asserted())?;
                 }
                 if completion.is_none()
                     && let (Some(control), Some(console)) = (control.as_mut(), console.as_mut())
@@ -2197,11 +2340,6 @@ fn run_vcpus(
                             eprintln!("controlled guest shutdown request accepted");
                         }
                     }
-                    // Host control messages become guest-visible through a
-                    // virtio-console receive used-ring entry. Publish that
-                    // transport interrupt to the GIC before resuming another
-                    // vCPU exit, rather than waiting for the loop epilogue.
-                    set_console_irq(console.interrupt_asserted())?;
                     if probe_completed && control.completes_boot_after_probe() {
                         completion = Some("control protocol capability probe completed");
                     }
@@ -2326,26 +2464,8 @@ fn run_vcpus(
                     }
                     inputs_injected = true;
                 }
-                if let Some(console) = console.as_ref() {
-                    set_console_irq(console.interrupt_asserted())?;
-                }
-                if let Some(gpu) = gpu.as_ref() {
-                    set_gpu_irq(gpu.interrupt_asserted())?;
-                }
-                if let Some(inputs) = inputs.as_ref() {
-                    for (index, input) in inputs.iter().enumerate() {
-                        set_input_irq(
-                            index,
-                            input.as_ref().is_some_and(InputDevice::interrupt_asserted),
-                        )?;
-                    }
-                }
-                if let Some(network) = network.as_ref() {
-                    set_net_irq(network.interrupt_asserted())?;
-                }
                 if let Some(sound) = sound.as_mut() {
                     sound.service_pending_work(memory)?;
-                    set_sound_irq(sound.interrupt_asserted())?;
                 }
             }
 
@@ -2400,6 +2520,7 @@ fn run_vcpu_worker(
     stopping: &AtomicBool,
     live_ids: &Mutex<Vec<u64>>,
     hardware_tso: GuestMemoryModel,
+    interrupt_lines: &[(u64, Arc<InterruptLine>)],
 ) -> Result<()> {
     let mut vcpu = VirtualCpu::create()?;
     live_ids
@@ -2413,6 +2534,11 @@ fn run_vcpu_worker(
     vcpu.set_reg(HV_REG_CPSR, PSTATE_EL1H_DAIF_MASKED)?;
     let post_notifies = posted_notifies_enabled(
         std::env::var("LIMEN_DEBUG_SYNC_VIRTIO_NOTIFY")
+            .ok()
+            .as_deref(),
+    )?;
+    let serve_interrupt_registers = local_interrupt_registers_enabled(
+        std::env::var("LIMEN_DEBUG_SYNC_VIRTIO_INTERRUPT")
             .ok()
             .as_deref(),
     )?;
@@ -2481,6 +2607,18 @@ fn run_vcpu_worker(
                             CpuExitKind::PresenterWrite {
                                 address: exit.exception.physical_address,
                             }
+                        }
+                        0x24 | 0x25
+                            if serve_interrupt_registers
+                                && serve_interrupt_register(
+                                    &vcpu,
+                                    interrupt_lines,
+                                    exit.exception.physical_address,
+                                    syndrome,
+                                )? =>
+                        {
+                            advance_pc(&vcpu)?;
+                            continue;
                         }
                         0x24 | 0x25 => {
                             let write_value = mmio_write_value(&vcpu, syndrome)?;
@@ -2927,7 +3065,6 @@ fn handle_mmio_access(
         } else {
             read_value = Some(block.read(offset, size)?);
         }
-        set_block_irq(block.interrupt_asserted())?;
     } else if is_console {
         let console = console
             .as_mut()
@@ -2943,7 +3080,6 @@ fn handle_mmio_access(
         } else {
             read_value = Some(console.read(offset, size)?);
         }
-        set_console_irq(console.interrupt_asserted())?;
     } else if is_gpu {
         let gpu = gpu.as_mut().expect("GPU address requires a GPU device");
         let offset = address - VIRTIO_GPU_START;
@@ -2957,7 +3093,6 @@ fn handle_mmio_access(
         } else {
             read_value = Some(gpu.read(offset, size)?);
         }
-        set_gpu_irq(gpu.interrupt_asserted())?;
     } else if let Some(index) = input_index {
         let input = inputs.as_mut().expect("input address requires devices")[index]
             .as_mut()
@@ -2973,7 +3108,6 @@ fn handle_mmio_access(
         } else {
             read_value = Some(input.read(offset, size)?);
         }
-        set_input_irq(index, input.interrupt_asserted())?;
     } else if is_network {
         let network = network
             .as_mut()
@@ -2989,7 +3123,6 @@ fn handle_mmio_access(
         } else {
             read_value = Some(network.read(offset, size)?);
         }
-        set_net_irq(network.interrupt_asserted())?;
     } else if is_share {
         let share = shares
             .as_mut()
@@ -3005,7 +3138,6 @@ fn handle_mmio_access(
         } else {
             read_value = Some(share.read(offset, size)?);
         }
-        set_share_irq(share.interrupt_asserted())?;
     } else {
         let sound = sound
             .as_mut()
@@ -3021,7 +3153,6 @@ fn handle_mmio_access(
         } else {
             read_value = Some(sound.read(offset, size)?);
         }
-        set_sound_irq(sound.interrupt_asserted())?;
     }
     Ok(MmioResult {
         read_value,
@@ -3089,67 +3220,6 @@ fn cancel_vcpus(ids: &[u64]) -> Result<()> {
         check("hv_vcpus_exit", result)?;
     }
     Ok(())
-}
-
-fn set_block_irq(asserted: bool) -> Result<()> {
-    const GIC_SPI_BASE: u32 = 32;
-    let intid = GIC_SPI_BASE + VIRTIO_BLOCK_SPI_OFFSET;
-    // SAFETY: The native GIC is active for the VM and `intid` is the SPI
-    // advertised for the block device in Limen's generated FDT.
-    check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
-}
-
-fn set_console_irq(asserted: bool) -> Result<()> {
-    const GIC_SPI_BASE: u32 = 32;
-    let intid = GIC_SPI_BASE + VIRTIO_CONSOLE_SPI_OFFSET;
-    // SAFETY: The native GIC is active and `intid` matches the generated FDT.
-    check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
-}
-
-fn set_gpu_irq(asserted: bool) -> Result<()> {
-    const GIC_SPI_BASE: u32 = 32;
-    let intid = GIC_SPI_BASE + VIRTIO_GPU_SPI_OFFSET;
-    // SAFETY: The native GIC is active and `intid` matches the generated FDT.
-    check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
-}
-
-fn set_input_irq(index: usize, asserted: bool) -> Result<()> {
-    const GIC_SPI_BASE: u32 = 32;
-    let offset = *VIRTIO_INPUT_SPI_OFFSETS
-        .get(index)
-        .context("virtio-input IRQ index is out of range")?;
-    // SAFETY: The native GIC is active and this SPI matches the indexed input
-    // node in the generated FDT.
-    check("hv_gic_set_spi", unsafe {
-        hv_gic_set_spi(GIC_SPI_BASE + offset, asserted)
-    })
-}
-
-fn set_net_irq(asserted: bool) -> Result<()> {
-    const GIC_SPI_BASE: u32 = 32;
-    // SAFETY: The native GIC is active and this SPI matches the virtio-net
-    // node in the generated FDT.
-    check("hv_gic_set_spi", unsafe {
-        hv_gic_set_spi(GIC_SPI_BASE + VIRTIO_NET_SPI_OFFSET, asserted)
-    })
-}
-
-fn set_sound_irq(asserted: bool) -> Result<()> {
-    const GIC_SPI_BASE: u32 = 32;
-    // SAFETY: The native GIC is active and this SPI matches the virtio-snd
-    // node in the generated FDT.
-    check("hv_gic_set_spi", unsafe {
-        hv_gic_set_spi(GIC_SPI_BASE + VIRTIO_SOUND_SPI_OFFSET, asserted)
-    })
-}
-
-fn set_share_irq(asserted: bool) -> Result<()> {
-    const GIC_SPI_BASE: u32 = 32;
-    // SAFETY: The native GIC is active and this SPI matches the virtio-fs
-    // node in the generated FDT.
-    check("hv_gic_set_spi", unsafe {
-        hv_gic_set_spi(GIC_SPI_BASE + VIRTIO_FS_SPI_OFFSET, asserted)
-    })
 }
 
 fn read_gpr(vcpu: &VirtualCpu, register: u32) -> Result<u64> {
@@ -3896,6 +3966,60 @@ mod tests {
         assert!(posted_notifies_enabled(Some("0")).unwrap());
         assert!(!posted_notifies_enabled(Some("1")).unwrap());
         assert!(posted_notifies_enabled(Some("yes")).is_err());
+    }
+
+    #[test]
+    fn interrupt_registers_are_served_from_the_device_line() {
+        use std::sync::Arc;
+
+        use super::{
+            InterruptLine, VIRTIO_BLOCK_START, VIRTIO_GPU_START, interrupt_register_access,
+        };
+        let block = Arc::new(InterruptLine::default());
+        let gpu = Arc::new(InterruptLine::default());
+        let lines = [
+            (VIRTIO_BLOCK_START, Arc::clone(&block)),
+            (VIRTIO_GPU_START, Arc::clone(&gpu)),
+        ];
+        // ISV, SAS=word; WnR selects InterruptACK.
+        let read32 = (1_u64 << 24) | (2 << 22);
+        let write32 = read32 | (1 << 6);
+        gpu.raise(1);
+
+        let (line, is_write) =
+            interrupt_register_access(&lines, VIRTIO_GPU_START + 0x60, read32).unwrap();
+        assert!(!is_write);
+        assert_eq!(line.status(), 1);
+        let (line, is_write) =
+            interrupt_register_access(&lines, VIRTIO_GPU_START + 0x64, write32).unwrap();
+        assert!(is_write);
+        line.acknowledge(1);
+        assert_eq!(gpu.status(), 0);
+        assert_eq!(block.status(), 0);
+
+        // The wrong direction, other registers, other widths, sign extension,
+        // ISV=0 and absent devices all go to the device loop.
+        for (address, syndrome) in [
+            (VIRTIO_GPU_START + 0x60, write32),
+            (VIRTIO_GPU_START + 0x64, read32),
+            (VIRTIO_GPU_START + 0x70, read32),
+            (VIRTIO_GPU_START + 0x60, (1 << 24) | (3 << 22)),
+            (VIRTIO_GPU_START + 0x60, read32 | (1 << 21)),
+            (VIRTIO_GPU_START + 0x60, read32 & !(1 << 24)),
+            (super::VIRTIO_FS_START + 0x60, read32),
+            (super::UART_START, read32),
+        ] {
+            assert!(interrupt_register_access(&lines, address, syndrome).is_none());
+        }
+    }
+
+    #[test]
+    fn interrupt_registers_through_the_device_loop_is_an_explicit_diagnostic() {
+        use super::local_interrupt_registers_enabled;
+        assert!(local_interrupt_registers_enabled(None).unwrap());
+        assert!(local_interrupt_registers_enabled(Some("0")).unwrap());
+        assert!(!local_interrupt_registers_enabled(Some("1")).unwrap());
+        assert!(local_interrupt_registers_enabled(Some("yes")).is_err());
     }
 
     #[test]
