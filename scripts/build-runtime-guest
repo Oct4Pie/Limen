@@ -297,6 +297,9 @@ python3 "$project_dir/tools/steam_arm64_stage.py" \
 build_component "$project_dir/scripts/build-guest-control"
 build_component "$project_dir/scripts/build-launcher-process-watch"
 build_component "$project_dir/scripts/build-earlyoom"
+# Small first-party component, built even with prebuilt upstream archives.
+# This keeps CI's COMPONENTS_PREPARED path from omitting a new launch helper.
+sh "$project_dir/tools/vk-frame-limiter/build.sh"
 # The exact-device recorder/replayer is an explicit, private tool. Building it
 # does not enable capture or install a global Vulkan layer.
 prewarm_component_root=${LIMEN_RUNTIME_PREWARM_ROOT:-}
@@ -624,6 +627,13 @@ for helper in limen-memory-setup limen-memory-notify; do
 done
 (cd "$project_dir/build/runtime/earlyoom" && shasum -a 256 -c artifacts.sha256 >/dev/null)
 cp -a "$project_dir/build/runtime/earlyoom/usr/." "$stage/usr/"
+frame_limiter="$project_dir/build/runtime/vk-frame-limiter"
+(cd "$frame_limiter" && shasum -a 256 -c artifacts.sha256 >/dev/null)
+install -d "$stage/opt/limen/frame-limiter"
+for file in libVkLayer_LIMEN_frame_limiter.so VkLayer_LIMEN_frame_limiter.json \
+    frame-rate-env LICENSE-MIT Vulkan-Headers.copyright toolchain.lock build.lock artifacts.sha256; do
+    install -m 0644 "$frame_limiter/$file" "$stage/opt/limen/frame-limiter/$file"
+done
 # Minimal init does not install modules or assume utilities from a full init.
 # Verify the zram tools in the staged user root, not merely on the builder.
 for tool in mkswap swapon; do
@@ -791,6 +801,16 @@ write_runtime_manifest() {
         /usr/local/bin/limen-core-dump \
         /usr/local/share/limen/runtime-symbols.json \
         /sbin/limen-runtime-init
+    write_component frame-limiter 1 \
+        'urn:limen:source' "$project_revision" \
+        /opt/limen/frame-limiter/libVkLayer_LIMEN_frame_limiter.so \
+        /opt/limen/frame-limiter/VkLayer_LIMEN_frame_limiter.json \
+        /opt/limen/frame-limiter/frame-rate-env \
+        /opt/limen/frame-limiter/LICENSE-MIT \
+        /opt/limen/frame-limiter/Vulkan-Headers.copyright \
+        /opt/limen/frame-limiter/toolchain.lock \
+        /opt/limen/frame-limiter/build.lock \
+        /opt/limen/frame-limiter/artifacts.sha256
     write_component memory-guard 1.9.0-limen \
         'https://github.com/rfjakob/earlyoom' v1.9.0 \
         /usr/local/bin/earlyoom \
@@ -1747,6 +1767,9 @@ fi
         "$project_dir/build/runtime/legacy-compat/d3d10-window-x86_64.exe" \
         "$project_dir/build/runtime/legacy-compat/d3d11-window-i386.exe"
     shasum -a 256 "$project_dir/build/runtime/device-smoke/input-smoke"
+    printf 'frame_limiter_runtime:\n'
+    shasum -a 256 "$project_dir"/tools/vk-frame-limiter/* \
+        "$frame_limiter/build.lock" "$frame_limiter/artifacts.sha256"
     printf 'graphics_profile_runtime:\n'
     printf 'windows_dependencies:\n'
     shasum -a 256 "$project_dir/tools/build_dependency_payload.py" \

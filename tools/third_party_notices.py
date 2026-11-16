@@ -647,7 +647,8 @@ def guest(collector, arguments):
     manifest_path = root / "usr/local/share/limen/runtime-manifest.toml"
     manifest = tomllib.loads(manifest_path.read_text())
     embedded = {"memory-guard": "usr/share/doc/earlyoom/limen", "dependencies": "opt/limen/dependencies",
-                "media-client-probe": "opt/limen/media/vendor"}
+                "media-client-probe": "opt/limen/media/vendor",
+                "frame-limiter": "opt/limen/frame-limiter"}
     for name, record in manifest["components"].items():
         artifacts = [item["path"] for item in record.get("artifacts", [])]
         if name in embedded:

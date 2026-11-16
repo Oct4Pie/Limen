@@ -261,18 +261,18 @@ if test "${VKD3D_FEATURE_LEVEL+x}" != x; then
 fi
 unset LIMEN_TITLE_REPORTED_GPU LIMEN_TITLE_D3D12_SHADER_MODEL LIMEN_TITLE_D3D12_FEATURE_LEVEL
 # Settings > Frame rate. Drawing faster than the display only wastes power
-# and heat. DXVK (dxgi/d3d9.maxFrameRate, merged into DXVK_CONFIG by the title
-# routes) and VKD3D-Proton space frames with their own limiters, which add no
-# input delay. Forcing vsync (MESA_VK_WSI_PRESENT_MODE=fifo) caps every API
-# but queues frames behind the display path, so it isn't used; native Vulkan
-# and OpenGL stay uncapped until a frame-limiter layer covers them. A
-# player's own VKD3D_FRAME_RATE or DXVK_CONFIG keys win.
-case "${LIMEN_FRAME_RATE_LIMIT:-0}" in
-    ''|*[!0-9]*|0) ;;
-    *)
-        test "${VKD3D_FRAME_RATE+x}" = x || export VKD3D_FRAME_RATE="$LIMEN_FRAME_RATE_LIMIT"
-        route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=frame-rate-limit:value=$LIMEN_FRAME_RATE_LIMIT" ;;
-esac
+# and heat. The launch-only Vulkan layer paces native Vulkan and GL on Zink;
+# DXVK and vkd3d instances bypass it and keep their translator limiters.
+# Never export its path or enable flag in the Steam/desktop session.
+if test "$steam_driver_probe" = 0 && test "$shader_replay" = 0; then
+    if test -r /opt/limen/frame-limiter/frame-rate-env; then
+        . /opt/limen/frame-limiter/frame-rate-env
+    else
+        # A partial/manual install mustn't stop a game. Report the missing payload.
+        # The signed runtime's frame-limiter component prevents this in a refresh.
+        route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=frame-rate-limit:value=${LIMEN_FRAME_RATE_LIMIT:-0}:vulkan=unavailable"
+    fi
+fi
 unset LIMEN_FRAME_RATE_LIMIT
 # A compatibility option must never be invisible in a bug report or an A/B.
 test -z "$notice_reported_gpu" || \

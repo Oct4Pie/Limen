@@ -291,6 +291,20 @@ class TitleRoutes(unittest.TestCase):
             snapshot['titles']['7'] = snapshot['titles'].pop('230410')
             path.write_text(json.dumps(snapshot))
             self.assertEqual(MODULE['selection'](path, '7')['LIMEN_COLD_DRAW_SKIP_OCCLUSION'], '1')
+    def test_external_frame_limiters_suppress_dxvk_defaults_including_zero(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'routes.json'
+            snapshot = snapshot_v3(dict.fromkeys(MODULE['KEYS'], ''))
+            snapshot['frame_rate_limit_hz'] = 60
+            path.write_text(json.dumps(snapshot))
+            for override in ({'MANGOHUD_FPS_LIMIT': '30'}, {'MANGOHUD_FPS_LIMIT': '0'},
+                             {'STRANGLE_FPS': '45'}, {'MANGOHUD_CONFIG': 'no_display,fps_limit=30'},
+                             {'MANGOHUD_CONFIG': 'fps_limit=0,no_display'}):
+                with mock.patch.dict(os.environ, override):
+                    result = MODULE['selection'](path, '7')
+                self.assertNotIn('maxFrameRate', result.get('DXVK_CONFIG', ''))
+                self.assertEqual(result['LIMEN_FRAME_RATE_LIMIT'], '60')
+
     def test_auto_preparation_sets_dxvk_auto_per_app(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'

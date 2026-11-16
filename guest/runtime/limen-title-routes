@@ -15,6 +15,13 @@ KEYS = {'LIMEN_API_' + api + '_PROFILE' for api in
         ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')}
 
 
+def player_frame_limiter(env):
+    # Keep in step with tools/vk-frame-limiter/frame-rate-env. An external
+    # cross-API limiter, including its zero/off, suppresses our defaults.
+    return ('MANGOHUD_FPS_LIMIT' in env or 'STRANGLE_FPS' in env or
+            any(item.startswith('fps_limit=') for item in env.get('MANGOHUD_CONFIG', '').split(',')))
+
+
 def dxvk_config_keys(config, *, global_only=False):
     # DXVK splits on every semicolon (even inside quotes), then reads an
     # ASCII key and '='. Don't mistake mentions inside values/comments for keys.
@@ -200,7 +207,7 @@ def selection(path, app_id):
         exports['LIMEN_SHADER_PRECOMPILE'] = 'recorded' if faster else 'off'
         exports['LIMEN_SHADER_PRECOMPILE_EXACT_ONLY'] = '1'
     dxvk_defaults = {}
-    if frame_limit:
+    if frame_limit and not player_frame_limiter(os.environ):
         # DXVK's own limiter spaces frames without vsync's queueing delay.
         # This DXVK reads it only from config, not DXVK_FRAME_RATE.
         dxvk_defaults['dxgi.maxFrameRate'] = str(frame_limit)
