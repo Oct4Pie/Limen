@@ -6,7 +6,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -76,6 +76,10 @@ fn encode_diagnostic_read_wait(
     Ok(Some(event))
 }
 
+/// Copies allowed to fail in a row (about half a second at 60 Hz) before the
+/// display is treated as broken.
+const MAX_CONSECUTIVE_FAILED_FRAMES: u64 = 30;
+
 struct SharedSlot {
     surface: PresentationSurface,
     texture: Retained<ProtocolObject<dyn MTLTexture>>,
@@ -104,6 +108,8 @@ pub(crate) struct EmbeddedPresentationSink {
     epoch: Instant,
     frame_count: u64,
     async_error: Arc<Mutex<Option<String>>>,
+    /// Consecutive copies that failed or couldn't be published.
+    failed_frames: Arc<AtomicU64>,
     publication_epoch: Arc<Mutex<u64>>,
 }
 
@@ -196,6 +202,7 @@ impl EmbeddedPresentationSink {
             epoch: Instant::now(),
             frame_count: 0,
             async_error: Arc::new(Mutex::new(None)),
+            failed_frames: Arc::new(AtomicU64::new(0)),
             publication_epoch: Arc::new(Mutex::new(0)),
         }))
     }
@@ -350,6 +357,7 @@ impl EmbeddedPresentationSink {
         };
         let writing = Arc::clone(&slot.writing);
         let async_error = Arc::clone(&self.async_error);
+        let failed_frames = Arc::clone(&self.failed_frames);
         let publication_epoch = Arc::clone(&self.publication_epoch);
         let submitted_epoch = *publication_epoch
             .lock()
@@ -386,10 +394,21 @@ impl EmbeddedPresentationSink {
                         buffer.status()
                     ))
                 };
-                if let Err(error) = result
-                    && let Ok(mut slot) = async_error.lock()
-                {
-                    *slot = Some(error);
+                match result {
+                    Ok(()) => failed_frames.store(0, Ordering::Release),
+                    Err(error) => {
+                        // A game's GPU reset fails other processes' in-flight
+                        // work, and a broker call can miss its deadline once.
+                        // Drop this frame and reuse its slot; only a lasting
+                        // failure ends the display.
+                        available.store(true, Ordering::Release);
+                        let failures = failed_frames.fetch_add(1, Ordering::AcqRel) + 1;
+                        if failures < MAX_CONSECUTIVE_FAILED_FRAMES {
+                            eprintln!("embedded presentation dropped a frame: {error}");
+                        } else if let Ok(mut slot) = async_error.lock() {
+                            *slot = Some(format!("{error} ({failures} consecutive failed frames)"));
+                        }
+                    }
                 }
                 writing.store(false, Ordering::Release);
             },

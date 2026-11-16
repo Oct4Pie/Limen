@@ -32,6 +32,17 @@ pub(super) struct CoreAudioSink {
     deadline: OutputDeadline,
     bytes: u64,
     hash: u64,
+    /// Set after the host output fails (device unplugged, coreaudiod
+    /// restart, no output device). Sound stops, but completions keep a
+    /// wall-clock pace so the guest keeps running.
+    degraded: Option<SilentClock>,
+}
+
+#[derive(Clone, Copy)]
+struct SilentClock {
+    since: std::time::Instant,
+    base: u64,
+    bytes_per_second: u64,
 }
 
 impl Default for CoreAudioSink {
@@ -42,12 +53,23 @@ impl Default for CoreAudioSink {
             deadline: OutputDeadline::default(),
             bytes: 0,
             hash: 0xcbf2_9ce4_8422_2325,
+            degraded: None,
         }
     }
 }
 
 impl AudioSink for CoreAudioSink {
     fn completed_bytes(&self) -> u64 {
+        if let Some(clock) = self.degraded {
+            let elapsed = clock.since.elapsed().as_secs_f64();
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss
+            )]
+            let paced = clock.base + (elapsed * clock.bytes_per_second as f64) as u64;
+            return paced.min(self.bytes);
+        }
         self.deadline.completed(self.native_completed_bytes())
     }
 
@@ -55,6 +77,42 @@ impl AudioSink for CoreAudioSink {
         if pcm.is_empty() {
             return Ok(());
         }
+        if self.degraded.is_none()
+            && let Err(error) = self.write_native(format, pcm)
+        {
+            // An audio problem must never end the session. Continue silently
+            // until Limen restarts.
+            eprintln!("LIMEN_AUDIO_OUTPUT_FAILED:{error:#}; continuing without sound");
+            let base = self.deadline.completed(self.native_completed_bytes());
+            let bytes_per_second = u64::from(format.sample_rate)
+                * u64::from(format.channels)
+                * u64::from(format.bits_per_sample).div_ceil(8);
+            self.degraded = Some(SilentClock {
+                since: std::time::Instant::now(),
+                base,
+                bytes_per_second: bytes_per_second.max(1),
+            });
+        } else if self.degraded.is_none() {
+            return Ok(());
+        }
+        // Silent path: count the bytes so completions advance with time.
+        self.bytes = self
+            .bytes
+            .checked_add(u64::try_from(pcm.len())?)
+            .context("audio byte count overflow")?;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<AudioReceipt> {
+        Ok(AudioReceipt {
+            bytes: self.bytes,
+            fnv1a64: self.hash,
+        })
+    }
+}
+
+impl CoreAudioSink {
+    fn write_native(&mut self, format: AudioFormat, pcm: &[u8]) -> Result<()> {
         if let Some(current) = self.format {
             if current != format {
                 bail!("virtio-snd changed host PCM format while playback was active");
@@ -112,15 +170,6 @@ impl AudioSink for CoreAudioSink {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<AudioReceipt> {
-        Ok(AudioReceipt {
-            bytes: self.bytes,
-            fnv1a64: self.hash,
-        })
-    }
-}
-
-impl CoreAudioSink {
     fn native_completed_bytes(&self) -> u64 {
         self.output.map_or(0, |output| {
             // The bridge reads the callback counter under its own mutex.
@@ -140,6 +189,33 @@ impl Drop for CoreAudioSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_output_keeps_audio_time_without_running_ahead() {
+        let mut sink = CoreAudioSink::default();
+        sink.bytes = 5_000;
+        sink.degraded = Some(SilentClock {
+            since: std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1))
+                .unwrap(),
+            base: 0,
+            bytes_per_second: 1_000,
+        });
+        // Completions follow wall-clock time at the stream's byte rate...
+        let paced = sink.completed_bytes();
+        assert!((1_000..1_200).contains(&paced), "{paced}");
+        // ...and never get ahead of what the guest actually queued.
+        sink.bytes = 500;
+        assert_eq!(sink.completed_bytes(), 500);
+        // Writes keep counting bytes instead of failing.
+        let format = AudioFormat {
+            sample_rate: 48_000,
+            channels: 2,
+            bits_per_sample: 16,
+        };
+        sink.write(format, &[0; 64]).unwrap();
+        assert_eq!(sink.bytes, 564);
+    }
 
     #[test]
     #[ignore = "requires a macOS output device; writes silence only"]

@@ -1309,6 +1309,19 @@ impl DirectControl {
                 eprintln!("direct guest accepted shutdown request");
                 self.stage = ControlStage::WaitingForPoweroff;
             }
+            // A Steam manifest being rewritten or an unusual library, or a
+            // failed capability probe, must not end a running session.
+            // Continue without that report; probe runs stay strict.
+            (
+                stage @ (ControlStage::AwaitSteamLibrary | ControlStage::AwaitCapabilities),
+                ResponseBody::Error { error },
+            ) if self.policy.keeps_running() => {
+                eprintln!(
+                    "guest control {stage:?} failed ({}: {}); continuing without that report",
+                    error.code, error.message
+                );
+                self.stage = ControlStage::Complete;
+            }
             (_, ResponseBody::Error { error }) => {
                 bail!("guest control error {}: {}", error.code, error.message)
             }

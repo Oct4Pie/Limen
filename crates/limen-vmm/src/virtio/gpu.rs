@@ -584,6 +584,9 @@ pub(crate) struct GpuDevice {
     pending_presenter_completions: BTreeMap<u32, Vec<PendingPresenterCompletion>>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     cancelled_source_reads: Vec<SourceRead>,
+    /// Last "slow scanout read" warning, to rate-limit it.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    slow_read_warned: Option<Instant>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     source_read_wakeup: SourceReadWakeup,
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -923,6 +926,8 @@ impl GpuDevice {
             #[cfg(all(target_os = "macos", feature = "venus"))]
             cancelled_source_reads: Vec::new(),
             #[cfg(all(target_os = "macos", feature = "venus"))]
+            slow_read_warned: None,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
             source_read_wakeup: SourceReadWakeup::default(),
             #[cfg(all(target_os = "macos", feature = "venus"))]
             blob_scanout_generation: 0,
@@ -1099,22 +1104,47 @@ impl GpuDevice {
     #[allow(clippy::unnecessary_wraps, clippy::unused_self, unused_variables)]
     pub(crate) fn check_graphics_health(&mut self) -> Result<()> {
         #[cfg(all(target_os = "macos", feature = "venus"))]
-        for read in self
-            .pending_presenter_completions
-            .values()
-            .flatten()
-            .map(|p| &p.read)
-            .chain(self.cancelled_source_reads.iter())
         {
-            if read.completion.result().is_none() && read.started.elapsed() > Duration::from_secs(2)
+            // A game saturating or resetting the GPU, or a Mac waking, can hold
+            // one blit for seconds; that is not a broken display. Warn at 2 s
+            // and fail only at 20 s.
+            const SLOW_READ: Duration = Duration::from_secs(2);
+            const FAILED_READ: Duration = Duration::from_secs(20);
+            let mut slowest: Option<(u32, u64, Duration)> = None;
+            for read in self
+                .pending_presenter_completions
+                .values()
+                .flatten()
+                .map(|p| &p.read)
+                .chain(self.cancelled_source_reads.iter())
             {
-                // Use the existing controlled graphics-failure shutdown path.
-                // Timing out does not mean the GPU released the source backing.
-                bail!(
-                    "Metal scanout source read timed out: resource={}, generation={}",
-                    read.resource_id,
-                    read.generation
+                let elapsed = read.started.elapsed();
+                if read.completion.result().is_none() && elapsed > SLOW_READ {
+                    if elapsed > FAILED_READ {
+                        // Use the existing controlled graphics-failure shutdown
+                        // path. Timing out does not mean the GPU released the
+                        // source backing.
+                        bail!(
+                            "Metal scanout source read timed out: resource={}, generation={}",
+                            read.resource_id,
+                            read.generation
+                        );
+                    }
+                    if slowest.is_none_or(|(_, _, longest)| elapsed > longest) {
+                        slowest = Some((read.resource_id, read.generation, elapsed));
+                    }
+                }
+            }
+            if let Some((resource, generation, elapsed)) = slowest
+                && self
+                    .slow_read_warned
+                    .is_none_or(|warned| warned.elapsed() > SLOW_READ)
+            {
+                eprintln!(
+                    "Metal scanout source read is slow: resource={resource}, generation={generation}, {} ms",
+                    elapsed.as_millis()
                 );
+                self.slow_read_warned = Some(Instant::now());
             }
         }
         // The coordinator calls this after every vCPU event. Probing costs one

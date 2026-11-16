@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use limen_core::guest_network::{
     BlockReason, DestinationClass, FrameVerdict, GuestNetworkPolicy, NAT_GUEST, filter_guest_frame,
 };
@@ -139,6 +139,15 @@ pub(super) struct SlirpNetworkBackend {
     policy: GuestNetworkPolicy,
     host_addresses: HostAddresses,
     blocked: BlockedTraffic,
+    /// Rejected or oversized frames and failed socket polls. None may end
+    /// the session: drop the frame or retry next tick.
+    input_errors: u64,
+    poll_errors: u64,
+}
+
+/// Log the first few occurrences, then every power of two.
+fn worth_logging(count: u64) -> bool {
+    count <= 3 || count.is_power_of_two()
 }
 
 impl SlirpNetworkBackend {
@@ -168,6 +177,8 @@ impl SlirpNetworkBackend {
             },
             host_addresses: HostAddresses::default(),
             blocked: BlockedTraffic::default(),
+            input_errors: 0,
+            poll_errors: 0,
         };
         if let Some(port) = ssh_port {
             let status = unsafe { limen_slirp_forward_ssh(backend.slirp.as_ptr(), port) };
@@ -181,14 +192,20 @@ impl SlirpNetworkBackend {
         Ok(backend)
     }
 
-    fn drain_packets(&mut self, pending_rx: &mut VecDeque<Vec<u8>>) -> Result<()> {
+    fn drain_packets(&mut self, pending_rx: &mut VecDeque<Vec<u8>>) {
         while let Some(frame) = self.callbacks.incoming.pop_front() {
             if frame.len() > MAX_PACKET_SIZE {
-                bail!("libslirp produced an oversized Ethernet frame");
+                self.input_errors += 1;
+                if worth_logging(self.input_errors) {
+                    eprintln!(
+                        "virtio-net dropped an oversized {}-byte frame from libslirp",
+                        frame.len()
+                    );
+                }
+                continue;
             }
             pending_rx.push_back(frame);
         }
-        Ok(())
     }
 }
 
@@ -201,22 +218,39 @@ impl NetworkBackend for SlirpNetworkBackend {
             filter_guest_frame(frame, self.policy, |address| host.contains(&address))
         {
             self.blocked.record(reason, self.policy);
-            return self.drain_packets(pending_rx);
+            self.drain_packets(pending_rx);
+            return Ok(());
         }
         let status = unsafe { limen_slirp_input(self.slirp.as_ptr(), frame.as_ptr(), frame.len()) };
         if status != 0 {
-            bail!("libslirp rejected an Ethernet frame with errno {status}");
+            self.input_errors += 1;
+            if worth_logging(self.input_errors) {
+                eprintln!(
+                    "virtio-net dropped a guest frame libslirp rejected (errno {status}; {} so far)",
+                    self.input_errors
+                );
+            }
         }
-        self.drain_packets(pending_rx)
+        self.drain_packets(pending_rx);
+        Ok(())
     }
 
     fn poll(&mut self, pending_rx: &mut VecDeque<Vec<u8>>) -> Result<()> {
         let status = unsafe { limen_slirp_poll(self.slirp.as_ptr()) };
         if status != 0 {
-            return Err(std::io::Error::from_raw_os_error(status))
-                .context("polling libslirp sockets failed");
+            // EAGAIN/ENOMEM under memory pressure, or a socket-count spike;
+            // the next tick polls again.
+            self.poll_errors += 1;
+            if worth_logging(self.poll_errors) {
+                eprintln!(
+                    "virtio-net socket poll failed: {} ({} so far); retrying",
+                    std::io::Error::from_raw_os_error(status),
+                    self.poll_errors
+                );
+            }
         }
-        self.drain_packets(pending_rx)
+        self.drain_packets(pending_rx);
+        Ok(())
     }
 }
 
