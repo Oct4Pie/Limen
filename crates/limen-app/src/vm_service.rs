@@ -893,8 +893,12 @@ pub fn build_direct_boot_request_with_steam(
     let memory_bytes = u64::from(preferences.vm.memory_mib)
         .checked_mul(1024 * 1024)
         .context("configured VM memory is too large")?;
+    // `discard` hands blocks back to the Mac as Linux frees them; the disk
+    // device punches matching holes. Trimming only at boot left Steam's
+    // freed update and staging files (4.8 GiB) allocated on an 8 GB Air
+    // until Limen paused for space.
     let mut command_line = format!(
-        "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw \
+        "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rootflags=discard rw \
 init=/sbin/limen-runtime-init arm64.nosve arm64.nosme \
 limen.linux_shell=1 limen.internet={} \
 limen.desktop_profile={} limen.graphics_profile={} limen.vulkan_lane={} \
