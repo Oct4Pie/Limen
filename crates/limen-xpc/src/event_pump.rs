@@ -8,11 +8,20 @@ use std::{
         mpsc::{Receiver, TryRecvError, sync_channel},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const EVENT_CAPACITY: usize = 256;
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(2);
+/// A poll that fails once (a slow Home, memory pressure, an XPC hiccup) is
+/// retried; only errors that persist this long end the session.
+const ERROR_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(30)
+};
+const FIRST_RETRY: Duration = Duration::from_millis(50);
+const MAX_RETRY: Duration = Duration::from_secs(1);
 
 pub struct VmmEventPump {
     receiver: Option<Receiver<Result<VmmEvent, String>>>,
@@ -55,8 +64,15 @@ impl VmmEventPump {
         let worker = thread::Builder::new()
             .name("limen-host-events".into())
             .spawn(move || {
+                let mut failing_since: Option<Instant> = None;
+                let mut retry = FIRST_RETRY;
                 while !worker_stop.load(Ordering::Acquire) {
-                    match poll() {
+                    let result = poll();
+                    if result.is_ok() {
+                        failing_since = None;
+                        retry = FIRST_RETRY;
+                    }
+                    match result {
                         Ok(Some(event)) => {
                             // Backpressure blocks only this worker. Never drop keys,
                             // CloseRequested or SlotReleased when the queue fills.
@@ -66,8 +82,19 @@ impl VmmEventPump {
                         }
                         Ok(None) => thread::park_timeout(IDLE_POLL_INTERVAL),
                         Err(error) => {
-                            let _ = sender.send(Err(error));
-                            break;
+                            let since = *failing_since.get_or_insert_with(Instant::now);
+                            if since.elapsed() >= ERROR_GRACE {
+                                let _ = sender.send(Err(format!(
+                                    "{error} (host events failing for {} s)",
+                                    since.elapsed().as_secs()
+                                )));
+                                break;
+                            }
+                            if retry == FIRST_RETRY {
+                                eprintln!("host-event poll failed, retrying: {error}");
+                            }
+                            thread::park_timeout(retry);
+                            retry = (retry * 2).min(MAX_RETRY);
                         }
                     }
                 }
@@ -132,6 +159,30 @@ mod tests {
     }
 
     #[test]
+    fn a_transient_poll_error_is_retried_without_ending_the_session() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let pump = VmmEventPump::spawn(move || match counter.fetch_add(1, Ordering::AcqRel) {
+            0 => Err("broker did not answer in time".into()),
+            1 => Ok(Some(VmmEvent::VisibilityChanged { visible: false })),
+            _ => Ok(None),
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match pump.try_next() {
+                Ok(Some(event)) => {
+                    assert_eq!(event, VmmEvent::VisibilityChanged { visible: false });
+                    break;
+                }
+                Ok(None) => assert!(Instant::now() < deadline, "event never arrived"),
+                Err(error) => panic!("one failed poll ended the session: {error}"),
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn ordered_events_and_transport_errors_survive_backpressure() {
         let (sent, received) = channel();
         let mut index = 0;
@@ -171,7 +222,8 @@ mod tests {
         loop {
             match pump.try_next() {
                 Err(error) => {
-                    assert_eq!(error, "relay lost");
+                    // A lasting failure still ends the pump, after the grace.
+                    assert!(error.starts_with("relay lost"), "{error}");
                     break;
                 }
                 Ok(None) => thread::yield_now(),
