@@ -724,12 +724,16 @@ fn inspect_ancestors(
 }
 
 #[allow(clippy::too_many_lines)] // One breadth-first walk keeps path validation beside inode decoding.
-/// Whether an inspection keeps the files it extracts. Only the replacement
-/// payload is installed later; the other inspections need only hashes.
+/// Which extracted files an inspection keeps. Updates write only files that
+/// differ from the installed runtime, so only those need to stay on the Mac.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Keep {
+enum Keep<'a> {
+    /// Tests inspect complete trees.
+    #[cfg(test)]
     Payload,
     HashesOnly,
+    /// Keep a file only if it differs from this installed-runtime entry.
+    ChangedFrom(&'a BTreeMap<String, Entry>),
 }
 
 /// Free space every staging step leaves on the Mac: the level where Linux
@@ -748,7 +752,7 @@ fn dump_and_hash(
     disk: &Path,
     tree: &Path,
     control: &SetupControl,
-    keep: Keep,
+    keep: Keep<'_>,
     files: &[(String, u32, u64)],
     entries: &mut BTreeMap<String, Entry>,
 ) -> Result<()> {
@@ -772,16 +776,20 @@ fn dump_and_hash(
         inspect_batch(tools, disk, &requests, tree, control)?;
         for (name, mode, _) in group {
             let path = payload(tree, name);
-            entries.insert(
-                name.clone(),
-                Entry::File {
-                    sha256: digest(&path, control)?,
-                    mode: *mode,
-                },
-            );
-            if keep == Keep::HashesOnly {
+            let entry = Entry::File {
+                sha256: digest(&path, control)?,
+                mode: *mode,
+            };
+            let discard = match keep {
+                #[cfg(test)]
+                Keep::Payload => false,
+                Keep::HashesOnly => true,
+                Keep::ChangedFrom(installed) => installed.get(name) == Some(&entry),
+            };
+            if discard {
                 fs::remove_file(&path)?;
             }
+            entries.insert(name.clone(), entry);
         }
     }
     Ok(())
@@ -792,7 +800,7 @@ fn inspect(
     disk: &Path,
     tree: &Path,
     control: &SetupControl,
-    keep: Keep,
+    keep: Keep<'_>,
 ) -> Result<Inspection> {
     fs::create_dir_all(tree)?;
     let mut output = inspect_ancestors(tools, disk, tree, control)?;
@@ -1410,10 +1418,27 @@ fn update_runtime5(
         };
         control.phase("Checking the update", 0, false);
         check(tools, &seed, control)?;
+        // Hash the installed runtime first, keeping no files; then keep only
+        // the update's files that differ from it. Apply writes nothing else.
+        control.phase("Reading installed files", 0, false);
+        let old = inspect(
+            tools,
+            &original,
+            &stage.join("old"),
+            control,
+            Keep::HashesOnly,
+        )?;
+        control.checkpoint("existing runtime inspected")?;
+        crate::storage_retention::clear_inspection(&stage.join("old"))?;
         control.phase("Reading the update", 0, false);
-        let replacement = inspect(tools, &seed, &stage.join("new"), control, Keep::Payload)?;
+        let replacement = inspect(
+            tools,
+            &seed,
+            &stage.join("new"),
+            control,
+            Keep::ChangedFrom(&old.entries),
+        )?;
         control.checkpoint("replacement payload extracted")?;
-        // The seed's job is done; the installed runtime is read from the disk.
         crate::storage_retention::clear_seed(&stage.join("seed"))?;
         if !replacement
             .entries
@@ -1423,17 +1448,7 @@ fn update_runtime5(
             bail!("Runtime-5 seed lacks required runtime update content");
         }
         // Fail unsafe paths/type transitions before publishing intent or writing.
-        control.phase("Reading installed files", 0, false);
-        let old = inspect(
-            tools,
-            &original,
-            &stage.join("old"),
-            control,
-            Keep::HashesOnly,
-        )?;
         validate_types(&old.entries, &replacement.entries)?;
-        control.checkpoint("existing runtime inspected")?;
-        crate::storage_retention::clear_inspection(&stage.join("old"))?;
         for entry in fs::read_dir(stage.join("new"))? {
             fs::File::open(entry?.path())?.sync_all()?;
         }
@@ -1631,6 +1646,10 @@ fn complete_update(
             bail!("unowned journal path");
         }
         quote(Path::new(name))?;
+        // Only changed files were saved; unchanged ones are never rewritten.
+        if intent.original.get(name) == Some(entry) {
+            continue;
+        }
         if let Entry::File { sha256, .. } = entry
             && digest(&payload(&stage.join("new"), name), control)? != *sha256
         {
