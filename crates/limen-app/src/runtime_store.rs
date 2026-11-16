@@ -1411,6 +1411,9 @@ fn runtime_tree_known(root: &Path) -> Result<()> {
         KERNEL_PATH,
         INITRD_PATH,
         GUEST_SEED_PATH,
+        // Packages carry their notices since late October; without this every
+        // newer runtime looked unknown and none was ever retired.
+        NOTICES_PATH,
     ];
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -1423,7 +1426,9 @@ fn runtime_tree_known(root: &Path) -> Result<()> {
         {
             continue;
         }
-        if !entry.file_type()?.is_dir() || !["kernel", "initrd", "guest-seed"].contains(&name) {
+        if !entry.file_type()?.is_dir()
+            || !["kernel", "initrd", "guest-seed", "third-party"].contains(&name)
+        {
             bail!("unknown runtime entry");
         }
         for child in fs::read_dir(entry.path())? {
@@ -1688,6 +1693,22 @@ mod tests {
             store.installed().unwrap().unwrap().third_party_notices(),
             Some(installed.root().join(NOTICES_PATH)),
         );
+
+        // Once superseded, a runtime with notices is retired like any other;
+        // the notices folder once made every newer runtime look unknown.
+        let (_package2, requirement2) = package_fixture(&directory.path().join("v2"), "notices-v2");
+        let next = RuntimeStore::new(
+            &directory.path().join("support"),
+            &directory.path().join("cache"),
+            requirement2,
+        )
+        .unwrap();
+        next.ensure_installed().unwrap();
+        assert_eq!(
+            next.prune_unreferenced_versions(None).unwrap(),
+            vec!["notices-v1"]
+        );
+        assert!(!installed.root().exists());
     }
 
     #[test]
