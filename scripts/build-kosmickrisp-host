@@ -214,6 +214,16 @@ metal_async_patch_sha256=74611435560712a32c5440850617673a31f77a4c4d3382a7d75d539
 # codegen-class: patches/kosmickrisp/0192-future-msl-results-in-msc-cache.patch diagnostic
 future_msl_cache_patch="$project_dir/patches/kosmickrisp/0192-future-msl-results-in-msc-cache.patch"
 future_msl_cache_patch_sha256=efdf29d73f2d34bab2d63e3adba387fe89035f987b7f8b6fdd9d54312b6d9417
+# Memory only: the 448 MiB MSC descriptor heap is backed on first touch, and
+# the converter's verification copies are mapped and drained. Every renderer
+# process charged ~570 MiB before it drew anything. Generated code and cache
+# keys are unchanged. codegen-class:
+# patches/kosmickrisp/0193-msc-lazy-descriptor-heap.patch diagnostic
+lazy_descriptor_patch="$project_dir/patches/kosmickrisp/0193-msc-lazy-descriptor-heap.patch"
+lazy_descriptor_patch_sha256=04d449a6008f2bcc701fe341d8dd33e6431f3471b40f60f16b64e1b279f1c8d8
+# codegen-class: patches/kosmickrisp/0194-msc-loader-autorelease-pool.patch diagnostic
+loader_pool_patch="$project_dir/patches/kosmickrisp/0194-msc-loader-autorelease-pool.patch"
+loader_pool_patch_sha256=d916cb55882fafdf292deab50711a56caf212fe90a3df43a7d6ba845aa7c9220
 # Runtime batching only; the tessellation shaders and their keys are unchanged.
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
@@ -1278,6 +1288,12 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$future_msl_cache_patch" | awk '{print $1}')" = "$future_msl_cache_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$future_msl_cache_patch"
     git -C "$build_source_dir" apply "$future_msl_cache_patch"
+    test "$(shasum -a 256 "$lazy_descriptor_patch" | awk '{print $1}')" = "$lazy_descriptor_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$lazy_descriptor_patch"
+    git -C "$build_source_dir" apply "$lazy_descriptor_patch"
+    test "$(shasum -a 256 "$loader_pool_patch" | awk '{print $1}')" = "$loader_pool_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$loader_pool_patch"
+    git -C "$build_source_dir" apply "$loader_pool_patch"
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_event.c | LC_ALL=C sort -u)
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/libkk/kk_tessellation.cl | LC_ALL=C sort -u)
     if test "$gpu_trigger_test" = 1; then
@@ -1661,6 +1677,8 @@ test -z "$msc_sdk" || printf 'address_share_patch_sha256=%s\n' "$address_share_p
 test -z "$msc_sdk" || printf 'coherent_patch_sha256=%s\n' "$coherent_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'metal_async_patch_sha256=%s\n' "$metal_async_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'future_msl_cache_patch_sha256=%s\n' "$future_msl_cache_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'lazy_descriptor_patch_sha256=%s\n' "$lazy_descriptor_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'loader_pool_patch_sha256=%s\n' "$loader_pool_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$gpu_trigger_test" = 1 || printf 'tess_batch64_patch_sha256=%s\n' "$tess_batch64_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"
