@@ -27,6 +27,43 @@ loader.exec_module(policy)
 
 
 class SteamPolicyTests(unittest.TestCase):
+    def test_replay_from_the_system_copy_keeps_proton_runs_own_profile(self):
+        # Run with Limen replays recorded shaders through /usr/local/bin, which
+        # has no graphics-profile-env; the Steam tool directory has one.
+        source = Path(policy.__file__).read_bytes()
+        original_read_text = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if str(path) == '/proc/cmdline':
+                return 'limen.vulkan_lane=kosmickrisp'
+            return original_read_text(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            for steam_tool in (False, True):
+                tool = Path(directory) / ('steam-compat' if steam_tool else 'bin')
+                tool.mkdir()
+                (tool / 'limen-steam-policy').write_bytes(source)
+                (tool / 'steam-runtime-packages.json').write_bytes(
+                    (Path(policy.__file__).resolve().parents[2] / 'config/steam-runtime-packages.json').read_bytes())
+                (tool / 'limen-game-diagnostics').write_bytes(
+                    Path(policy.__file__).with_name('limen-game-diagnostics').read_bytes())
+                if steam_tool:
+                    (tool / 'graphics-profile-env').write_text('')
+                copy_loader = SourceFileLoader('steam_policy_copy', str(tool / 'limen-steam-policy'))
+                copy = importlib.util.module_from_spec(importlib.util.spec_from_loader(copy_loader.name, copy_loader))
+                copy_loader.exec_module(copy)
+                with patch.object(copy.os, 'execve') as execve, \
+                        patch.object(copy.sys, 'argv', ['limen-steam-policy', 'replay', 'exe-1', 'replayer']), \
+                        patch.dict(copy.os.environ, {'LIMEN_STEAM_TOOL_ROOT': '/usr/local/bin'}), \
+                        patch.object(Path, 'read_text', read_text):
+                    copy.main()
+                environment = execve.call_args.args[2]
+                if steam_tool:
+                    self.assertEqual(environment['LIMEN_STEAM_TOOL_ROOT'], str(tool.resolve()))
+                else:
+                    self.assertFalse('LIMEN_STEAM_TOOL_ROOT' in environment,
+                                     environment.get('LIMEN_STEAM_TOOL_ROOT'))
+
     def test_linux_choice_honors_required_container_and_remove_returns_to_windows(self):
         from tools.tests.test_steam_builds import metadata
         with tempfile.TemporaryDirectory() as temporary:

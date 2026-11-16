@@ -111,7 +111,7 @@ pub fn take_changed() -> bool {
     CHANGED.swap(false, Ordering::AcqRel)
 }
 fn cache(root: &Path) -> PathBuf {
-    root.join("cache/prepared-shaders")
+    root.join("cache").join("prepared-shaders")
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

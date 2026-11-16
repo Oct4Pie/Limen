@@ -4,9 +4,8 @@
 //! the shared disk lease; `runtime_migration` owns in-place runtime-file writes.
 
 use crate::{
-    archive_tool::tar_command,
-    setup_control::SetupControl,
-    storage_capacity::{MACHINE_MARGIN_BYTES, require_available_bytes},
+    archive_tool::tar_command, setup_control::SetupControl,
+    storage_capacity::require_available_bytes,
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -18,6 +17,10 @@ use std::{
 use tempfile::NamedTempFile;
 
 const MACHINE_RECORD_FORMAT_VERSION: u32 = 1;
+/// Free space left after the seed is unpacked. The VM pauses Linux writes
+/// near `DISK_SPACE_RESERVE_BYTES` and resumes above this level, so a new
+/// machine can start and run instead of pausing on its first boot.
+const SETUP_HEADROOM_BYTES: u64 = limen_core::DISK_SPACE_RETRY_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -286,8 +289,11 @@ impl DiskStore {
             .parent()
             .context("the app-owned default disk path has no parent")?;
         let machine_size = guest_seed_logical_size(archive, control)?;
-        let required = machine_size
-            .checked_add(MACHINE_MARGIN_BYTES)
+        // The seed is a mostly empty 32 GiB image that unpacks with holes, so
+        // reserve what its filesystem holds, not its logical size.
+        let estimate = guest_seed_space_estimate(archive, machine_size, parent, control)?;
+        let required = estimate
+            .checked_add(SETUP_HEADROOM_BYTES)
             .context("personal machine size exceeded the supported range")?;
         require_available_bytes(parent, required, "set up Limen")?;
         let temporary = tempfile::Builder::new()
@@ -302,39 +308,27 @@ impl DiskStore {
         fs::write(temporary.path().join(".limen-seed-staging"), b"1\n")?;
         control.phase("Unpacking files", machine_size, true);
         let extracted = temporary.path().join("runtime-root.ext4");
-        let output = control
-            .run_tracking_file(
-                tar_command()?
-                    .arg("-S")
-                    .arg("-xf")
-                    .arg(archive)
-                    .arg("-C")
-                    .arg(temporary.path())
-                    .arg("runtime-root.ext4"),
-                &extracted,
-                machine_size,
-            )
-            .context("could not run the macOS guest-seed extractor")?;
-        if !output.status.success() {
-            bail!(
-                "could not extract immutable guest seed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        let extracted = temporary.path().join("runtime-root.ext4");
-        let metadata = fs::symlink_metadata(&extracted)
-            .context("guest-seed archive did not contain runtime-root.ext4")?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            bail!("guest-seed archive member runtime-root.ext4 is not a regular file");
-        }
+        // The published hard link shares this inode, so the personal disk is
+        // 0600 from the start.
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&extracted)
+                .context("could not create the personal environment")?
+        };
+        let mut extractor = tar_command()?;
+        extractor.arg("-xOf").arg(archive).arg("runtime-root.ext4");
+        control.stream_stdout(&mut extractor, |stream| {
+            write_sparse_seed(stream, &file, machine_size, parent, estimate, control)
+        })?;
         validate_disk(&extracted, "extracted guest seed")?;
-        // tar applies the member mode and umask; the published hard link
-        // shares this inode, so the personal disk is 0600 from the start.
         crate::private_storage::private_file(&extracted)?;
-        compact_seed_zero_extents(&extracted, control)?;
-        fs::File::open(&extracted)?
-            .sync_all()
+        file.sync_all()
             .context("could not sync the prepared personal environment")?;
+        drop(file);
         control.check_cancelled()?;
         // Publish the synced generation record first, so an interrupted
         // transaction cannot leave a bootable disk with unknown provenance.
@@ -744,54 +738,97 @@ impl DiskStore {
     }
 }
 
-// APFS may allocate gaps between small writes even when tar skips zero blocks.
-// Reclaim only complete, verified-zero 16 KiB blocks in this unpublished file.
-// Never run this on an existing personal disk.
-#[cfg(target_os = "macos")]
-fn compact_seed_zero_extents(path: &Path, control: &SetupControl) -> Result<()> {
-    use std::io::Read;
-    let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
-    let length = file.metadata()?.len();
+/// Unpack the seed stream into a new, unpublished `file`, writing only the
+/// 4 KiB blocks that hold data. APFS zero-fills a short hole in front of a
+/// write, so the gap back to the previous data is punched after each write;
+/// the file never holds much more than its data. Free space is rechecked as
+/// it grows. Never run this on an existing personal disk.
+fn write_sparse_seed(
+    mut input: impl std::io::Read,
+    file: &fs::File,
+    logical: u64,
+    parent: &Path,
+    estimate: u64,
+    control: &SetupControl,
+) -> Result<()> {
+    use std::os::unix::fs::FileExt;
+    const BLOCK: usize = 4096;
+    const RECHECK_BYTES: u64 = 256 * 1024 * 1024;
+    // Writes past the end of file can allocate the gap before them too.
+    file.set_len(logical)
+        .context("could not size the personal environment")?;
     let mut buffer = vec![0_u8; 1024 * 1024];
-    let zeros = [0_u8; 16 * 1024];
-    let mut position = 0;
-    let mut zero_start = None;
-    control.phase("Preparing files", length, true);
+    let mut position = 0_u64;
+    let mut data_end = 0_u64;
+    let mut written = 0_u64;
+    let mut next_check = RECHECK_BYTES;
     loop {
         control.check_cancelled()?;
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
+        let filled = fill_buffer(&mut input, &mut buffer)?;
+        if filled == 0 {
             break;
         }
-        // File reads need not fill the buffer. Align the next scan position
-        // without ever treating a partial block as safe to discard.
-        let count = if count < buffer.len() {
-            let mut count = count;
-            while count < buffer.len() {
-                let read = file.read(&mut buffer[count..])?;
-                if read == 0 {
-                    break;
-                }
-                count += read;
-            }
-            count
-        } else {
-            count
+        let chunk = &buffer[..filled];
+        let end = position
+            .checked_add(filled as u64)
+            .filter(|end| *end <= logical)
+            .context("guest seed was larger than its archive listing")?;
+        let is_data = |at: usize| {
+            chunk[at..(at + BLOCK).min(filled)]
+                .iter()
+                .any(|&byte| byte != 0)
         };
-        for block in buffer[..count].chunks(zeros.len()) {
-            if block == zeros {
-                zero_start.get_or_insert(position);
-            } else if let Some(start) = zero_start.take() {
-                punch_seed_hole(&file, start, position - start)?;
+        let mut start = 0;
+        while start < filled {
+            let data = is_data(start);
+            let mut stop = (start + BLOCK).min(filled);
+            while stop < filled && is_data(stop) == data {
+                stop = (stop + BLOCK).min(filled);
             }
-            position += block.len() as u64;
+            if data {
+                let offset = position + start as u64;
+                file.write_all_at(&chunk[start..stop], offset)
+                    .context("could not write the personal environment")?;
+                if offset > data_end {
+                    punch_seed_hole(file, data_end, offset - data_end)?;
+                }
+                data_end = position + stop as u64;
+                written += (stop - start) as u64;
+            }
+            start = stop;
         }
+        position = end;
         control.advance(position);
+        if written >= next_check {
+            // The estimate bounds a sealed seed's data. This stops a seed or
+            // drive that behaves otherwise before it fills the Mac.
+            require_available_bytes(
+                parent,
+                estimate
+                    .saturating_sub(written)
+                    .saturating_add(SETUP_HEADROOM_BYTES),
+                "set up Limen",
+            )?;
+            next_check = written.saturating_add(RECHECK_BYTES);
+        }
     }
-    if let Some(start) = zero_start {
-        punch_seed_hole(&file, start, position - start)?;
+    if position != logical {
+        bail!("guest seed ended before its archive listing size");
     }
     Ok(())
+}
+
+fn fill_buffer(input: &mut impl std::io::Read, buffer: &mut [u8]) -> Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match input.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error).context("could not read the guest seed"),
+        }
+    }
+    Ok(filled)
 }
 
 #[cfg(target_os = "macos")]
@@ -818,7 +855,7 @@ fn punch_seed_hole(file: &fs::File, offset: u64, length: u64) -> Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn compact_seed_zero_extents(_path: &Path, _control: &SetupControl) -> Result<()> {
+fn punch_seed_hole(_file: &fs::File, _offset: u64, _length: u64) -> Result<()> {
     Ok(())
 }
 
@@ -980,6 +1017,85 @@ pub(crate) fn guest_seed_logical_size(archive: &Path, control: &SetupControl) ->
         bail!("guest-seed archive listed runtime-root.ext4 more than once");
     }
     parse_verbose_tar_size(line)
+}
+
+/// Space unpacking the seed takes: the blocks its ext4 filesystem uses, read
+/// from the archive's first 4 KiB. A sealed seed's free blocks are zero, so
+/// this bounds its data. It is the full logical size on a drive without
+/// sparse files, or for a seed without a readable ext4 summary.
+pub(crate) fn guest_seed_space_estimate(
+    archive: &Path,
+    logical: u64,
+    destination: &Path,
+    control: &SetupControl,
+) -> Result<u64> {
+    if !supports_holes(destination) {
+        control.log("Seed space: the drive has no sparse files; reserving the full size");
+        return Ok(logical);
+    }
+    let mut command = crate::archive_tool::tool_command("/bin/sh")?;
+    // Positional parameters keep the path out of shell source. head closes the
+    // pipe after the tar header and the ext4 superblock; -f passes an
+    // uncompressed archive through.
+    command
+        .args(["-c", "zstd -qdcf -- \"$1\" | head -c 4096", "limen-seed"])
+        .arg(archive);
+    let output = control.run(&mut command, None)?;
+    if let Some(used) = seed_used_bytes(&output.stdout, logical) {
+        control.log(&format!("Seed space: {used} of {logical} bytes in use"));
+        Ok(used)
+    } else {
+        control.log("Seed space: no ext4 summary in the seed; reserving the full size");
+        Ok(logical)
+    }
+}
+
+/// The ext4 used bytes in a seed archive's decompressed first 4 KiB: a tar
+/// header for `runtime-root.ext4`, then the image, superblock at byte 1024.
+fn seed_used_bytes(head: &[u8], logical: u64) -> Option<u64> {
+    if !head.starts_with(b"runtime-root.ext4\0") {
+        return None;
+    }
+    let superblock = head.get(512 + 1024..512 + 2048)?;
+    let word = |at: usize| {
+        u64::from(u32::from_le_bytes([
+            superblock[at],
+            superblock[at + 1],
+            superblock[at + 2],
+            superblock[at + 3],
+        ]))
+    };
+    if superblock[0x38..0x3a] != [0x53, 0xef] || word(0x18) > 6 {
+        return None;
+    }
+    let block = 1024_u64 << word(0x18);
+    // INCOMPAT_64BIT adds the high halves of the block counts.
+    let wide = word(0x60) & 0x80 != 0;
+    let count = |low: usize, high: usize| word(low) | if wide { word(high) << 32 } else { 0 };
+    let blocks = count(0x04, 0x150);
+    let free = count(0x0c, 0x158);
+    if blocks.checked_mul(block)? != logical || free > blocks {
+        return None;
+    }
+    (blocks - free).checked_mul(block)
+}
+
+#[cfg(target_os = "macos")]
+fn supports_holes(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(existing) = path.ancestors().find(|candidate| candidate.exists()) else {
+        return false;
+    };
+    let Ok(name) = std::ffi::CString::new(existing.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `name` is a valid NUL-terminated path for the duration of the call.
+    unsafe { libc::pathconf(name.as_ptr(), libc::_PC_MIN_HOLE_SIZE) > 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn supports_holes(_path: &Path) -> bool {
+    false
 }
 
 fn parse_verbose_tar_size(line: &str) -> Result<u64> {
@@ -1177,6 +1293,77 @@ mod tests {
         );
         assert_eq!(fs::read(&disk).unwrap(), vec![9; 512]);
         assert_eq!(fs::read(seed).unwrap(), vec![7; 512]);
+    }
+
+    fn ext4_head(logical: u64, free_blocks: u64) -> Vec<u8> {
+        let mut head = vec![0_u8; 4096];
+        head[..17].copy_from_slice(b"runtime-root.ext4");
+        let superblock = &mut head[512 + 1024..512 + 2048];
+        let blocks = logical / 4096;
+        superblock[0x04..0x08]
+            .copy_from_slice(&u32::try_from(blocks & 0xffff_ffff).unwrap().to_le_bytes());
+        superblock[0x0c..0x10].copy_from_slice(
+            &u32::try_from(free_blocks & 0xffff_ffff)
+                .unwrap()
+                .to_le_bytes(),
+        );
+        superblock[0x18..0x1c].copy_from_slice(&2_u32.to_le_bytes());
+        superblock[0x38..0x3a].copy_from_slice(&0xef53_u16.to_le_bytes());
+        superblock[0x60..0x64].copy_from_slice(&0x80_u32.to_le_bytes());
+        superblock[0x150..0x154].copy_from_slice(&((blocks >> 32) as u32).to_le_bytes());
+        superblock[0x158..0x15c].copy_from_slice(&((free_blocks >> 32) as u32).to_le_bytes());
+        head
+    }
+
+    #[test]
+    fn seed_space_estimate_counts_the_blocks_ext4_uses() {
+        // The shipped seed: 32 GiB logical, 4.57 GiB in use.
+        let logical = 32 * 1024 * 1024 * 1024;
+        let head = ext4_head(logical, 7_189_938);
+        assert_eq!(seed_used_bytes(&head, logical), Some(1_198_670 * 4096));
+        // A seed whose size disagrees with its listing, or that isn't the
+        // ext4 member, gets no estimate and reserves the full size.
+        assert_eq!(seed_used_bytes(&head, logical + 4096), None);
+        assert_eq!(seed_used_bytes(&head[..2048], logical), None);
+        let mut other = head.clone();
+        other[..4].copy_from_slice(b"boot");
+        assert_eq!(seed_used_bytes(&other, logical), None);
+        let mut corrupt = head;
+        corrupt[512 + 1024 + 0x38] = 0;
+        assert_eq!(seed_used_bytes(&corrupt, logical), None);
+    }
+
+    #[test]
+    fn seed_space_estimate_reads_only_the_archive_head() {
+        let directory = tempdir().unwrap();
+        let source_directory = tempdir().unwrap();
+        let logical = 64 * 1024 * 1024;
+        let mut bytes = vec![0_u8; usize::try_from(logical).unwrap()];
+        bytes[1024..2048].copy_from_slice(&ext4_head(logical, 15_000)[512 + 1024..512 + 2048]);
+        fs::write(source_directory.path().join("runtime-root.ext4"), &bytes).unwrap();
+        let archive = directory.path().join("seed.tar");
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("--format=ustar")
+                .arg("-cf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(source_directory.path())
+                .arg("runtime-root.ext4")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let control = SetupControl::default();
+        let expected = if cfg!(target_os = "macos") {
+            (16_384 - 15_000) * 4096
+        } else {
+            logical
+        };
+        assert_eq!(
+            guest_seed_space_estimate(&archive, logical, directory.path(), &control).unwrap(),
+            expected
+        );
     }
 
     #[test]

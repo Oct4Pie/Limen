@@ -206,7 +206,14 @@ int limen_xpc_test_clear_retirement(int pending, int delivered,
 static PresentationState presentation = {0};
 
 static IOSurfaceRef create_bgra_surface(uint32_t width, uint32_t height) {
-    if (width == 0 || height == 0 || width > INT32_MAX / 4 || height > INT32_MAX) {
+    if (width == 0 || height == 0 || width > INT32_MAX / 8 || height > INT32_MAX) {
+        return NULL;
+    }
+    // Metal wraps these surfaces as textures and rejects rows its GPU can't
+    // address: 1470 px (a 13.6-inch Air at standard scale) gives 5880 bytes,
+    // which aborts on an M2. Let IOSurface pick the row alignment.
+    size_t row = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)width * 4);
+    if (row < (size_t)width * 4 || row > INT32_MAX) {
         return NULL;
     }
     int32_t values[] = {
@@ -214,7 +221,7 @@ static IOSurfaceRef create_bgra_surface(uint32_t width, uint32_t height) {
         (int32_t)height,
         0x42475241, // 'BGRA'
         4,
-        (int32_t)(width * 4),
+        (int32_t)row,
     };
     const CFStringRef keys[] = {
         kIOSurfaceWidth,

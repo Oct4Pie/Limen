@@ -495,7 +495,6 @@ impl SetupControl {
             download.map(|(path, total)| (path, total, 0)),
             ignore_stderr,
             None,
-            None,
         )
     }
 
@@ -511,7 +510,6 @@ impl SetupControl {
             command,
             Some((path, total, completed)),
             |_| false,
-            None,
             (!parts.is_empty()).then_some(ParallelDownloadProgress {
                 parts,
                 completed,
@@ -520,21 +518,11 @@ impl SetupControl {
         )
     }
 
-    pub(crate) fn run_tracking_file(
-        &self,
-        command: &mut Command,
-        path: &Path,
-        total: u64,
-    ) -> Result<Output> {
-        self.run_monitored(command, None, |_| false, Some((path, total)), None)
-    }
-
     fn run_monitored(
         &self,
         command: &mut Command,
         download: Option<(&Path, u64, u64)>,
         ignore_stderr: fn(&str) -> bool,
-        file_progress: Option<(&Path, u64)>,
         parallel_progress: Option<ParallelDownloadProgress<'_>>,
     ) -> Result<Output> {
         use std::os::unix::process::CommandExt;
@@ -565,13 +553,6 @@ impl SetupControl {
             // that limit rather than after the child finishes.
             check_produced(&stdout, MAX_CAPTURE_BYTES)?;
             check_produced(&stderr, MAX_PRODUCED_DIAGNOSTIC_BYTES)?;
-            if let Some((path, total)) = file_progress {
-                self.advance(
-                    fs::metadata(path)
-                        .map_or(0, |metadata| metadata.len())
-                        .min(total),
-                );
-            }
             if let Some(ParallelDownloadProgress {
                 parts,
                 completed,
@@ -785,41 +766,6 @@ mod tests {
         control.cancel();
         control.phase("Switch to checked disk", 1, false);
         assert_eq!(control.progress(), SetupProgress::Cancelling);
-    }
-
-    #[test]
-    fn extractor_progress_tracks_the_output_file_while_the_child_runs() {
-        let work = tempfile::tempdir().unwrap();
-        let path = work.path().join("extracted");
-        let control = SetupControl::default();
-        control.phase("Extract runtime seed", 512, true);
-        let worker = control.clone();
-        let handle = thread::spawn(move || {
-            worker.run_tracking_file(
-                Command::new("/bin/sh")
-                    .args([
-                        "-c",
-                        "dd if=/dev/zero of=\"$1\" bs=512 count=1 2>/dev/null; sleep 1",
-                        "extract-test",
-                    ])
-                    .arg(&path),
-                &path,
-                512,
-            )
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if matches!(
-                control.progress(),
-                SetupProgress::UpdatingMachine { completed: 512, .. }
-            ) {
-                assert!(!handle.is_finished());
-                break;
-            }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(handle.join().unwrap().unwrap().status.success());
     }
 
     #[test]

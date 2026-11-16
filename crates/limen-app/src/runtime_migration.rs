@@ -1318,7 +1318,10 @@ fn update_runtime5(
     if refresh_seed.is_some_and(|hash| hash != seed_archive_sha256) {
         bail!("refresh seed changed during preparation");
     }
-    let seed_size = crate::disk_store::guest_seed_logical_size(archive, control)?;
+    let seed_logical = crate::disk_store::guest_seed_logical_size(archive, control)?;
+    // The seed unpacks with holes; stage what its filesystem holds.
+    let seed_size =
+        crate::disk_store::guest_seed_space_estimate(archive, seed_logical, &original, control)?;
     let backup_size = crate::machine_storage::new_backup_budget(disks, &original)?;
     // Peak phases, not their sum: seed + two inspected trees; later, one
     // payload + metadata preimage + disk writes + verification tree. Seed

@@ -27,7 +27,7 @@ struct Improvement {
     since_version: String,
 }
 fn read(root: &Path) -> Option<Catalogue> {
-    let b = std::fs::read(root.join("cache/community.json")).ok()?;
+    let b = std::fs::read(root.join("cache").join("community.json")).ok()?;
     if b.len() > 4 * 1024 * 1024 {
         return None;
     }

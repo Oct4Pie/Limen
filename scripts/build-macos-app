@@ -51,6 +51,13 @@ e2image="$ext4_tools/bin/e2image"
 debugfs="$ext4_tools/dev-bin/debugfs"
 e2fsprogs_notice="$ext4_tools/licenses/e2fsprogs-NOTICE"
 ext4_tools_provenance="$ext4_tools/provenance.json"
+# Homebrew's GLib targets the build Mac's macOS; on macOS 27 it calls pipe2,
+# which macOS 26 lacks, so the VMM could not load there. Bundle the pinned
+# build for the oldest supported macOS in its place (scripts/build-glib-host).
+glib_host_library="$project_dir/build/runtime/glib-host/lib/libglib-2.0.0.dylib"
+test -f "$glib_host_library" || {
+    echo "missing $glib_host_library; run scripts/build-glib-host" >&2; exit 1;
+}
 zstd_host_binary=${LIMEN_ZSTD_HOST_BINARY:-/opt/homebrew/opt/zstd/bin/zstd}
 zstd_host_license=${LIMEN_ZSTD_HOST_LICENSE:-/opt/homebrew/opt/zstd/LICENSE}
 # Homebrew zstd 1.5.7_1, ARM64 bottle. A different local binary must be
@@ -398,6 +405,7 @@ copy_library() {
     fi
 }
 for source in \
+    "$glib_host_library" \
     /opt/homebrew/opt/zstd/lib/libzstd.1.dylib \
     "$virgl_dir/src/libvirglrenderer.1.dylib" \
     "$project_dir/build/runtime/epoxy-angle/lib/libepoxy.0.dylib" \
@@ -419,6 +427,11 @@ while test "$changed" = 1; do
         dependencies=$(/usr/bin/otool -L "$inspected" | /usr/bin/sed '1d' | /usr/bin/awk '{print $1}')
         for dependency in $dependencies; do
             case "$dependency" in
+                /opt/homebrew/opt/glib/lib/libglib-2.0.0.dylib|/opt/homebrew/Cellar/glib/*/lib/libglib-2.0.0.dylib)
+                    # Relink Homebrew's GLib references to the pinned copy.
+                    grep -Fqx "$dependency|@rpath/libglib-2.0.0.dylib" "$aliases" ||
+                        printf '%s|@rpath/libglib-2.0.0.dylib\n' "$dependency" >> "$aliases"
+                    ;;
                 /opt/homebrew/*)
                     name=$(basename -- "$dependency")
                     if test ! -e "$frameworks/$name"; then

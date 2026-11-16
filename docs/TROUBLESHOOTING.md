@@ -66,6 +66,12 @@ Open Limen again: it continues a partly downloaded **Linux Games** package by
 itself. A damaged download is rejected before anything is installed, and a
 version that is already installed keeps working.
 
+### Nothing inside Limen can reach the internet
+
+If Steam won't sign in and pages won't load in the browser, check your Mac's
+firewall app, such as LuLu or Little Snitch. It may be waiting for you to
+allow **limen-vmm**. Allow it, then try again.
+
 ## Games
 
 ### A game doesn't start or draws incorrectly

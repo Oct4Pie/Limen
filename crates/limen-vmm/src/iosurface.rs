@@ -40,7 +40,11 @@ fn bgra_properties(
 ) -> Option<CFRetained<CFDictionary<CFString, CFNumber>>> {
     let width_i32 = i32::try_from(width).ok()?;
     let height_i32 = i32::try_from(height).ok()?;
-    let bytes_per_row_i32 = i32::try_from(width.checked_mul(4)?).ok()?;
+    // Metal rejects IOSurface textures whose rows its GPU can't address (5880
+    // bytes for a 1470 px row aborts on an M2), so let IOSurface align them.
+    let tight = usize::try_from(width.checked_mul(4)?).ok()?;
+    let aligned = ObjcIOSurfaceRef::align_property(unsafe { kIOSurfaceBytesPerRow }, tight);
+    let bytes_per_row_i32 = i32::try_from(aligned.max(tight)).ok()?;
 
     let width = cf_i32(width_i32)?;
     let height = cf_i32(height_i32)?;
@@ -222,5 +226,16 @@ mod tests {
         let imported = capability.lookup(64, 32).expect("import from capability");
         assert_eq!(imported.width(), 64);
         assert_eq!(imported.height(), 32);
+    }
+
+    #[test]
+    fn rows_are_aligned_for_metal_at_widths_that_are_not_multiples_of_four() {
+        // 1470 and 1710 px: 13.6- and 15-inch Airs at standard scale.
+        for width in [1470, 1710, 1366] {
+            let surface = ScopedIOSurface::new_bgra(width, 8).expect("surface");
+            let row = surface.as_objc_ref().bytes_per_row();
+            assert!(row >= width as usize * 4, "{width}: {row}");
+            assert_eq!(row % 16, 0, "{width}: {row}");
+        }
     }
 }

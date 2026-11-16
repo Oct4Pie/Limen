@@ -2097,6 +2097,29 @@ pub fn round_trip_test_surface() -> Result<(), String> {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod surface_tests {
+    use super::PresentationSurface;
+
+    #[link(name = "IOSurface", kind = "framework")]
+    unsafe extern "C" {
+        fn IOSurfaceGetBytesPerRow(surface: *mut std::ffi::c_void) -> usize;
+    }
+
+    #[test]
+    fn presentation_rows_are_aligned_for_metal() {
+        // 1470 px at standard scale gave 5880-byte rows, which Metal rejects
+        // on an M2 when Home wraps the surface as a texture.
+        for width in [1470, 1710, 1366] {
+            let surface = PresentationSurface::new_bgra(width, 8).unwrap();
+            // SAFETY: the surface is retained by `surface` for the call.
+            let row = unsafe { IOSurfaceGetBytesPerRow(surface.as_ptr()) };
+            assert!(row >= width as usize * 4, "{width}: {row}");
+            assert_eq!(row % 16, 0, "{width}: {row}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod status_tests {
     use super::status_result;

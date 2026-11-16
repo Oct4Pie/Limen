@@ -625,7 +625,14 @@ def main():
                 print(f'LIMEN_ROUTE_NOTIFICATION_UNAVAILABLE:{notice_error}', file=sys.stderr)
         environment['PATH'] = '/usr/local/bin:/usr/bin:/bin'
         tool = Path(__file__).resolve().parent
-        environment['LIMEN_STEAM_TOOL_ROOT'] = str(tool)
+        if (tool / 'graphics-profile-env').is_file():
+            environment['LIMEN_STEAM_TOOL_ROOT'] = str(tool)
+        else:
+            # The system copy in /usr/local/bin serves Run with Limen. It has
+            # no Steam tool layout, so proton-run must use its own defaults; a
+            # tool root here broke every second launch of such a program, when
+            # the recorded shaders were replayed first.
+            environment.pop('LIMEN_STEAM_TOOL_ROOT', None)
         # Recover boot policy from a trusted source, then proton-run applies
         # live host Settings unconditionally for Steam launches.
         cmdline = Path('/proc/cmdline').read_text().split()

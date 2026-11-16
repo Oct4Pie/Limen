@@ -51,8 +51,11 @@ points are:
 - `scripts/build-linux-4k` and `scripts/build-runtime-guest`: the kernel and
   the Linux system, including the desktop and guest control programs.
 - `scripts/build-runtime-package`: the versioned, signed Linux package.
+- `scripts/build-glib-host`: the GLib the app bundles for networking, built
+  for macOS 26. Homebrew's copy targets the macOS it was built on and can
+  call functions older macOS versions lack.
 - `scripts/build-macos-app`: the ARM64-only app bundle, which can embed a
-  runtime package.
+  runtime package. Run `scripts/build-glib-host` first.
 - `scripts/build-dmg`: the installation disk image.
 
 Read each recipe's input checks; some need separately prepared dependencies.

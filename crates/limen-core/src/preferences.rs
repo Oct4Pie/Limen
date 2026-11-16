@@ -264,10 +264,13 @@ impl SharedFolder {
         } else {
             return None;
         };
+        // Stop where Linux disk writes pause and Limen says the Mac is almost
+        // out of space. A larger reserve failed game launches (their route log
+        // is written here) on a Mac with 9 GB free while the disk still ran.
         Some(SharedFolderStorageLimits {
             bytes,
             entries,
-            reserve: 10 << 30,
+            reserve: crate::DISK_SPACE_RESERVE_BYTES,
         })
     }
 
@@ -1471,6 +1474,17 @@ mod tests {
             name: name.to_owned(),
             path: PathBuf::from(path),
             read_only: false,
+        }
+    }
+
+    #[test]
+    fn internal_shares_stop_writing_where_linux_disk_writes_pause() {
+        for name in [GAME_LOGS_SHARE, CONTROL_SHARE, DEPENDENCIES_SHARE] {
+            assert_eq!(
+                SharedFolder::storage_limits(name).unwrap().reserve,
+                crate::DISK_SPACE_RESERVE_BYTES,
+                "{name}"
+            );
         }
     }
 
