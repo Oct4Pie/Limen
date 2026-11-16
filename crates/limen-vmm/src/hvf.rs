@@ -457,6 +457,11 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     memory.write(kernel_start, &kernel)?;
     memory.write(INITRD_START, &initrd)?;
     memory.write(DTB_START, &dtb)?;
+    if request.disk.is_some() {
+        // The app clears its unclean-disk marker after a failed start only if
+        // this line never appeared; print it before the first open.
+        eprintln!("{}", limen_core::DISK_OPENING_MARKER);
+    }
     let mut block = request.disk.as_deref().map(BlockDevice::open).transpose()?;
     let mut console = if let Some(path) = &request.console_socket {
         Some(ConsoleDevice::with_recovery(path)?)

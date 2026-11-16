@@ -292,6 +292,14 @@ impl VmmProcess {
             .unwrap_or_default()
     }
 
+    /// The VMM exited without ever opening its disk (see
+    /// [`VmOutputIngress::vmm_never_opened_disk`]). Call after the final drain.
+    pub(crate) fn vmm_never_opened_disk(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(VmOutputIngress::vmm_never_opened_disk)
+    }
+
     pub(crate) fn has_disk_session(&self) -> bool {
         self.disk_session.is_some()
     }

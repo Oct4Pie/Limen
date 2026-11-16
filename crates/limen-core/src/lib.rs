@@ -31,9 +31,10 @@ pub use shader_activity::{
 };
 
 pub use app_state::{
-    CLEAN_GUEST_POWEROFF_MARKER, FailureStage, GRAPHICS_CONTEXT_FAILURE_PREFIX,
-    GRAPHICS_FAILURE_PREFIX, GUEST_FAILURE_PREFIX, GraphicsContextFailure, GraphicsSessionFailure,
-    GuestSessionFailure, LifecycleError, VmLifecycle, VmLifecycleEvent, VmLifecycleState,
+    CLEAN_GUEST_POWEROFF_MARKER, DISK_OPENING_MARKER, FailureStage,
+    GRAPHICS_CONTEXT_FAILURE_PREFIX, GRAPHICS_FAILURE_PREFIX, GUEST_FAILURE_PREFIX,
+    GraphicsContextFailure, GraphicsSessionFailure, GuestSessionFailure, LifecycleError,
+    VmLifecycle, VmLifecycleEvent, VmLifecycleState,
 };
 pub use capabilities::{
     BackendCapabilities, FexCapabilities, GuestCapabilities, RuntimeCapabilities,

@@ -1369,6 +1369,14 @@ impl VmController {
             if let Err(error) = process.finish_clean() {
                 return Err(self.fail(FailureStage::Disk, &error));
             }
+        } else if process.vmm_never_opened_disk() {
+            // Failed before opening the disk (for example a missing system
+            // library on an older macOS): nothing wrote to it, so don't ask
+            // the person to repair it.
+            eprintln!("Limen VMM exited before opening its disk; the disk is unchanged");
+            if let Err(error) = process.finish_clean() {
+                return Err(self.fail(FailureStage::Disk, &error));
+            }
         } else {
             process.finish_uncertain();
         }
@@ -2845,6 +2853,12 @@ mod tests {
     };
     use tempfile::tempdir;
 
+    /// A fake VMM that announces its disk open on stderr, as the real one
+    /// does before `BlockDevice::open`, then runs `script`.
+    fn opened_disk_then(script: &str) -> String {
+        format!("echo '{}' >&2; {script}", limen_core::DISK_OPENING_MARKER)
+    }
+
     fn shell_plan(script: &str) -> VmLaunchPlan {
         VmLaunchPlan {
             executable: PathBuf::from("/bin/sh"),
@@ -3687,12 +3701,58 @@ while True:
     }
 
     #[test]
+    fn a_vmm_that_fails_before_opening_its_disk_leaves_it_reusable() {
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let mut controller = booting_controller();
+        controller
+            .start_plan_with_disk_session(
+                &shell_plan("echo 'dyld: Symbol not found' >&2; exit 134"),
+                writable_session(&disk),
+                None,
+            )
+            .unwrap();
+
+        let _ = poll_until_exit(&mut controller);
+
+        assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn an_unfinished_vmm_stderr_keeps_quarantine() {
+        // A descendant still holds stderr, so the marker's absence isn't proven.
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let mut controller = booting_controller();
+        controller
+            .start_plan_with_disk_session(
+                &shell_plan("sleep 5 >&2 & exit 17"),
+                writable_session(&disk),
+                None,
+            )
+            .unwrap();
+        let _ = poll_until_exit(&mut controller);
+        assert_eq!(
+            disk_reuse_state(&disk).unwrap(),
+            DiskReuseState::Quarantined
+        );
+    }
+
+    #[test]
     fn failed_child_exit_keeps_its_disk_quarantined() {
         let directory = tempdir().unwrap();
         let disk = directory.path().join("runtime.ext4");
         let mut controller = booting_controller();
         controller
-            .start_plan_with_disk_session(&shell_plan("exit 17"), writable_session(&disk), None)
+            .start_plan_with_disk_session(
+                &shell_plan(&opened_disk_then("exit 17")),
+                writable_session(&disk),
+                None,
+            )
             .unwrap();
 
         let _ = poll_until_exit(&mut controller);
@@ -3733,10 +3793,10 @@ while True:
         controller.clean_guest_poweroff = true; // Previous session's observation.
         controller
             .start_plan_with_disk_session(
-                &shell_plan(&format!(
+                &shell_plan(&opened_disk_then(&format!(
                     "echo '{}'; exit 1",
                     limen_core::CLEAN_GUEST_POWEROFF_MARKER
-                )),
+                ))),
                 writable_session(&disk),
                 None,
             )
@@ -3796,7 +3856,11 @@ while True:
         let disk = directory.path().join("runtime.ext4");
         let mut controller = booting_controller();
         controller
-            .start_plan_with_disk_session(&shell_plan("exit 0"), writable_session(&disk), None)
+            .start_plan_with_disk_session(
+                &shell_plan(&opened_disk_then("exit 0")),
+                writable_session(&disk),
+                None,
+            )
             .unwrap();
         controller
             .lifecycle

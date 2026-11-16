@@ -120,6 +120,18 @@ struct ReliableOutput {
     activity: crate::shader_activity::ShaderActivity,
     activity_dirty: bool,
     closed: bool,
+    // Recorded by the stderr pump itself, so a full queue can't lose it.
+    disk_open: DiskOpenSignal,
+}
+
+/// What the VMM's stderr has shown about its disk (`DISK_OPENING_MARKER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum DiskOpenSignal {
+    #[default]
+    Pending,
+    Announced,
+    /// Stderr reached end of file without a read error or the marker.
+    NeverAnnounced,
 }
 
 impl Default for ReliableOutput {
@@ -132,6 +144,7 @@ impl Default for ReliableOutput {
             activity: crate::shader_activity::ShaderActivity::default(),
             activity_dirty: false,
             closed: false,
+            disk_open: DiskOpenSignal::Pending,
         }
     }
 }
@@ -188,6 +201,10 @@ impl OutputSender {
             return false;
         }
         let mut activity_only = false;
+        if line.stream == VmLogStream::StandardError && line.line == limen_core::DISK_OPENING_MARKER
+        {
+            state.disk_open = DiskOpenSignal::Announced;
+        }
         if line.stream == VmLogStream::StandardError {
             let now = Instant::now();
             if let Some(event) = limen_core::PipelineEvent::from_log_line(&line.line) {
@@ -366,6 +383,17 @@ impl VmOutputIngress {
         batch
     }
 
+    /// True only after the VMM's stderr reached end of file without a read
+    /// error and never carried the disk-opening marker: that VMM never
+    /// opened its disk.
+    pub(crate) fn vmm_never_opened_disk(&self) -> bool {
+        let state = self
+            .reliable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.disk_open == DiskOpenSignal::NeverAnnounced
+    }
+
     fn pumps_finished(&self) -> bool {
         self.workers.iter().all(thread::JoinHandle::is_finished)
     }
@@ -406,9 +434,13 @@ fn pump_log_stream(
         let mut chunk = [0_u8; 4096];
         let mut pending = Vec::new();
         let mut discarding_oversized_line = false;
+        let mut ended = false;
         loop {
             let read = match stream.read(&mut chunk) {
-                Ok(0) => break,
+                Ok(0) => {
+                    ended = true;
+                    break;
+                }
                 Ok(read) => read,
                 Err(error) => {
                     let _ = sender.send(VmLogLine {
@@ -477,6 +509,15 @@ fn pump_log_stream(
                     .trim_end_matches('\r')
                     .to_owned(),
             });
+        }
+        if ended && log_stream == VmLogStream::StandardError {
+            let mut state = sender
+                .reliable
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.disk_open == DiskOpenSignal::Pending {
+                state.disk_open = DiskOpenSignal::NeverAnnounced;
+            }
         }
     })
 }

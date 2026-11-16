@@ -13,6 +13,11 @@ pub const GRAPHICS_FAILURE_PREFIX: &str = "LIMEN_GRAPHICS_SESSION_FAILED:";
 /// Host stderr only, after confirmed guest poweroff and disk-lease cleanup.
 pub const CLEAN_GUEST_POWEROFF_MARKER: &str = "LIMEN_GUEST_CLEAN_POWEROFF";
 
+/// Host stderr only, printed by the VMM immediately before it first opens its
+/// disk image. A VMM that exits with a cleanly ended stderr without this line
+/// never opened the disk, so nothing can have written to it.
+pub const DISK_OPENING_MARKER: &str = "LIMEN_VMM_DISK_OPENING";
+
 pub const GRAPHICS_CONTEXT_FAILURE_PREFIX: &str = "LIMEN_GRAPHICS_CONTEXT_LOST:";
 
 /// One program's renderer failed while the VM and desktop remain alive.
