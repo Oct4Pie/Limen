@@ -19,13 +19,55 @@ import runpy
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD = runpy.run_path(str(ROOT / 'guest/runtime/limen-memory-guard'))
 
 
 class MemoryTests(unittest.TestCase):
+    def test_full_notice_storage_does_not_end_memory_protection(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as output:
+            root = Path(directory)
+            # Opening a directory as a log fails; putting the queue under a
+            # regular file fails independently. Neither may hide the serial notice.
+            blocker = root / 'file'
+            blocker.touch()
+            GUARD['record_notice'](42, 'game.exe', 'stopped', notices=blocker / 'queue', log_path=root)
+        self.assertIn('LIMEN_MEMORY_NOTICE:', output.getvalue())
+        self.assertIn('LIMEN_MEMORY_GUARD_DEGRADED:notice-log:', output.getvalue())
+        self.assertIn('LIMEN_MEMORY_GUARD_DEGRADED:notice-file:', output.getvalue())
+
+    def test_guard_retries_earlyoom_and_caps_backoff(self):
+        run = Mock(side_effect=[RuntimeError('earlyoom exited with status -9')] * 8 + [SystemExit(0)])
+        with (patch.dict(GUARD['serve'].__globals__, run_guard=run),
+              patch.object(GUARD['signal'], 'signal'),
+              patch.object(GUARD['time'], 'monotonic', return_value=0),
+              patch.object(GUARD['time'], 'sleep') as sleep,
+              contextlib.redirect_stdout(io.StringIO()) as output,
+              self.assertRaises(SystemExit)):
+            GUARD['serve']()
+        self.assertEqual(run.call_count, 9)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4, 8, 16, 30, 30, 30])
+        self.assertEqual(output.getvalue().count('LIMEN_MEMORY_GUARD_DEGRADED:'), 8)
+
+    def test_earlyoom_exit_reaps_child_before_restart(self):
+        child = Mock()
+        child.poll.return_value = -9
+        child.returncode = -9
+        with (patch.object(Path, 'write_text'),
+              patch.dict(GUARD['run_guard'].__globals__, protect_processes=Mock()),
+              patch.object(GUARD['os'], 'open', return_value=42),
+              patch.object(GUARD['os'], 'lseek'),
+              patch.object(GUARD['os'], 'close') as close,
+              patch.object(GUARD['subprocess'], 'Popen', return_value=child),
+              contextlib.redirect_stdout(io.StringIO()),
+              self.assertRaisesRegex(RuntimeError, 'earlyoom exited with status -9')):
+            GUARD['run_guard']()
+        close.assert_called_once_with(42)
+        child.wait.assert_called_once_with(timeout=2)
+        child.terminate.assert_not_called()
+
     def test_kill_snapshot_keeps_parent_and_pressure_even_with_complex_comm(self):
         with tempfile.TemporaryDirectory() as directory:
             proc = Path(directory)

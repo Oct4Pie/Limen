@@ -6128,6 +6128,11 @@ impl AppDelegate {
     }
 
     fn running_shader_notice(&self, owns_process: bool) -> Option<String> {
+        if owns_process
+            && let Some(notice) = self.ivars().controller.borrow().desktop_restart_notice()
+        {
+            return Some(notice.to_owned());
+        }
         (owns_process && graphics_preparation_notices())
             .then(|| {
                 self.ivars()

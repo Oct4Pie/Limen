@@ -75,39 +75,60 @@ def wait_pipewire_core(child: subprocess.Popen, stopping) -> None:
         time.sleep(0.05)
 
 
-def serve(runtime: Path) -> None:
+def run_audio_stack(runtime: Path, stopping=lambda: False) -> None:
     logs = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "limen/log"
     logs.mkdir(parents=True, exist_ok=True)
-    children: list[subprocess.Popen] = []
+    children: list[subprocess.Popen | None] = []
     handles = []
-    stopping = False
-
-    def stop(_signum, _frame):
-        nonlocal stopping
-        stopping = True
-
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(signum, stop)
     try:
         pipewire_env, sink_name = pipewire_environment(runtime)
         for name in ("pipewire", "wireplumber", "pipewire-pulse"):
-            handle = (logs / f"{name}.log").open("w")
+            handle = (logs / f"{name}.log").open("a")
             handles.append(handle)
             children.append(subprocess.Popen([f"/usr/bin/{name}"], stdout=handle, stderr=handle,
                                              env=pipewire_env if name == "pipewire" else dict(os.environ)))
             if name == "pipewire":
-                wait_pipewire_core(children[-1], lambda: stopping)
-            if stopping:
+                wait_pipewire_core(children[-1], stopping)
+            if stopping():
                 return
         deadline = time.monotonic() + 10
         ready = False
-        while not stopping:
-            for name, child in zip(("pipewire", "wireplumber", "pipewire-pulse"), children):
-                if child.poll() is not None:
-                    raise RuntimeError(f"{name}:exit={child.returncode}")
+        names = ("pipewire", "wireplumber", "pipewire-pulse")
+        retries = {name: 0.0 for name in names}
+        delays = {name: 1 for name in names}
+        started = {name: time.monotonic() for name in names}
+        while not stopping():
+            now = time.monotonic()
+            healthy = True
+            for index, name in enumerate(names):
+                child = children[index]
+                if child is None:
+                    if now >= retries[name]:
+                        try:
+                            children[index] = subprocess.Popen(
+                                [f"/usr/bin/{name}"], stdout=handles[index], stderr=handles[index],
+                                env=pipewire_env if name == "pipewire" else dict(os.environ))
+                            started[name] = now
+                        except OSError as error:
+                            print(f"LIMEN_AUDIO_SERVER_DEGRADED:{name}:{error}", flush=True)
+                            retries[name] = now + delays[name]
+                            delays[name] = min(delays[name] * 2, 30)
+                    healthy = False
+                elif child.poll() is not None:
+                    child.wait()
+                    if now - started[name] >= 60:
+                        delays[name] = 1
+                    print(f"LIMEN_AUDIO_SERVER_DEGRADED:{name}:exit={child.returncode}:retry={delays[name]}", flush=True)
+                    retries[name] = now + delays[name]
+                    delays[name] = min(delays[name] * 2, 30)
+                    children[index] = None
+                    healthy = False
+            if not healthy:
+                ready = False
+                (runtime / "limen-audio.ready").unlink(missing_ok=True)
             if not ready:
                 try:
-                    ready = (query("/usr/bin/pactl", "get-default-sink") == sink_name
+                    ready = (healthy and query("/usr/bin/pactl", "get-default-sink") == sink_name
                              and f'node.name = "{sink_name}"' in query(
                                  "/usr/bin/wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"))
                 except subprocess.TimeoutExpired:
@@ -117,14 +138,20 @@ def serve(runtime: Path) -> None:
                         "silent\n" if sink_name == "limen-silent" else "ready\n")
                     print(f"LIMEN_AUDIO_SERVER_READY:pipewire,pulse,wireplumber:{sink_name}", flush=True)
                 elif time.monotonic() >= deadline:
-                    raise RuntimeError("sink-or-pulse-unavailable")
+                    print("LIMEN_AUDIO_SERVER_DEGRADED:sink-or-pulse-unavailable", flush=True)
+                    deadline = time.monotonic() + 10
             time.sleep(0.2)
     finally:
-        (runtime / "limen-audio.ready").unlink(missing_ok=True)
+        try:
+            (runtime / "limen-audio.ready").unlink(missing_ok=True)
+        except OSError:
+            pass
         for child in reversed(children):
-            if child.poll() is None:
+            if child is not None and child.poll() is None:
                 child.terminate()
         for child in reversed(children):
+            if child is None:
+                continue
             try:
                 child.wait(timeout=2)
             except subprocess.TimeoutExpired:
@@ -132,6 +159,33 @@ def serve(runtime: Path) -> None:
                 child.wait()
         for handle in handles:
             handle.close()
+
+
+def serve(runtime: Path) -> None:
+    stopping = False
+
+    def stop(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, stop)
+    delay = 1
+    while not stopping:
+        started = time.monotonic()
+        try:
+            run_audio_stack(runtime, lambda: stopping)
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"LIMEN_AUDIO_SERVER_DEGRADED:{error}:retry={delay}", file=sys.stderr, flush=True)
+        if stopping:
+            break
+        if time.monotonic() - started >= 60:
+            delay = 1
+        # Keep shutdown responsive even at the thirty-second retry cap.
+        deadline = time.monotonic() + delay
+        while not stopping and time.monotonic() < deadline:
+            time.sleep(0.2)
+        delay = min(delay * 2, 30)
 
 
 def main() -> None:

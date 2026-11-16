@@ -681,9 +681,26 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
     else
         SEATD_VTBOUND=0 seatd -g video > /var/log/limen/seatd.log 2>&1 &
         seatd_pid=$!
-        for _attempt in $(seq 1 30); do
-            test -S /run/seatd.sock && break
-            kill -0 "$seatd_pid" 2>/dev/null || break
+        ensure_desktop_seat() {
+            if ! kill -0 "$seatd_pid" 2>/dev/null ||
+               ps -p "$seatd_pid" -o stat= 2>/dev/null | grep -q Z; then
+                wait "$seatd_pid" 2>/dev/null || true
+                echo LIMEN_DESKTOP_RESTARTING:seat-service
+                sleep 5
+                SEATD_VTBOUND=0 seatd -g video >> /var/log/limen/seatd.log 2>&1 &
+                seatd_pid=$!
+            fi
+        }
+        _attempt=0
+        while test ! -S /run/seatd.sock; do
+            if test -e /run/limen/control.shutdown; then runtime_poweroff; exit 0; fi
+            _attempt=$((_attempt + 1))
+            if grep -qw limen.linux_shell_test=1 /proc/cmdline; then
+                test "$_attempt" -lt 30 || break
+            else
+                ensure_desktop_seat
+                if test "$_attempt" = 30; then echo LIMEN_DESKTOP_RESTARTING:waiting-for-seat; fi
+            fi
             sleep 0.1
         done
         if test ! -S /run/seatd.sock; then
@@ -700,6 +717,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
     # BusyBox prefers its own su applet for an unqualified command. That
     # bypasses PAM and loses the audio group's realtime limit, stalling the
     # shared sound clock. Use Debian's PAM-aware su for every user session.
+    start_desktop_session() {
     /bin/busybox setsid /usr/bin/su -s /bin/sh "$desktop_user" -c '
         export TERM=xterm-256color
         export HOME=/home/limen
@@ -713,22 +731,45 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
         exec /usr/local/bin/limen-desktop-session
     ' </dev/null &
     desktop_session_pid=$!
+    }
+    restart_desktop_session() {
+        echo LIMEN_DESKTOP_RESTARTING:session-exited
+        rm -f /run/user/1000/limen-desktop.ready
+        # At most one new session every five seconds, even if su or D-Bus
+        # fails immediately. Never kill the whole account on this path.
+        sleep 5
+        start_desktop_session
+    }
+    start_desktop_session
     controlled_shutdown=0
     control_shutdown_request=/run/limen/control.shutdown
 
     # The app's ready marker follows the actual unprivileged WM/dock startup,
     # not merely a successful fork or an X server answering xdpyinfo.
     desktop_ready=0
-    for _attempt in $(seq 1 200); do
+    _attempt=0
+    while :; do
         if test -e "$control_shutdown_request"; then
             controlled_shutdown=1
             break
         fi
+        if test "$desktop_backend" = labwc; then ensure_desktop_seat; fi
         if test -f /run/user/1000/limen-desktop.ready; then
             desktop_ready=1
             break
         fi
-        kill -0 "$desktop_session_pid" 2>/dev/null || break
+        if ! kill -0 "$desktop_session_pid" 2>/dev/null ||
+           ps -p "$desktop_session_pid" -o stat= 2>/dev/null | grep -q Z; then
+            if grep -qw limen.linux_shell_test=1 /proc/cmdline; then break; fi
+            wait "$desktop_session_pid" 2>/dev/null || true
+            restart_desktop_session
+        fi
+        _attempt=$((_attempt + 1))
+        if test "$_attempt" -ge 200; then
+            if grep -qw limen.linux_shell_test=1 /proc/cmdline; then break; fi
+            echo LIMEN_DESKTOP_RESTARTING:waiting-for-output
+            _attempt=0
+        fi
         sleep 0.1
     done
     if test "$desktop_ready" != 1; then
@@ -757,6 +798,13 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
         exit "$status"
     fi
     echo LIMEN_LINUX_SHELL_READY
+    # Boot setup needs errexit; a running desktop must not power Linux off
+    # because a child command fails (for example a fork under memory pressure).
+    # Shutdown's sync/remount checks below remain explicit. Diagnostic smokes
+    # retain their strict failure behavior.
+    if ! grep -qw limen.linux_shell_test=1 /proc/cmdline; then
+        set +e
+    fi
     echo "Interactive Linux userspace is open in the Limen window."
 
     status=0
@@ -887,20 +935,33 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
             ' </dev/null > "$desktop_home/".cache"/limen/browser.log" 2>&1 &
             browser_pid=$!
         fi
-        # The session lives as long as the unprivileged desktop. An explicit
-        # user shutdown ends it; an unexpected exit is a desktop failure.
+        # Only an explicit shutdown ends Linux. Restart an exited desktop
+        # wrapper, including a failed session bus, without stopping the account.
         # Poll a guest-local, tmpfs-backed control request rather than relying
         # on shell signal delivery while wait(1) is blocked. PID 1 alone owns
         # stopping the desktop and the durable root remount.
-        while kill -0 "$desktop_session_pid" 2>/dev/null; do
+        desktop_restarting=0
+        while :; do
             if test -e "$control_shutdown_request"; then
                 controlled_shutdown=1
                 echo LIMEN_CONTROL_SHUTDOWN_REQUESTED
                 stop_desktop_account
                 break
             fi
-            if ps -p "$desktop_session_pid" -o stat= 2>/dev/null | grep -q Z; then
-                break
+            if test "$desktop_backend" = labwc; then ensure_desktop_seat; fi
+            if ! kill -0 "$desktop_session_pid" 2>/dev/null ||
+               ps -p "$desktop_session_pid" -o stat= 2>/dev/null | grep -q Z; then
+                wait "$desktop_session_pid" 2>/dev/null || true
+                if test -e /run/user/1000/limen-desktop.shutdown; then break; fi
+                restart_desktop_session
+                desktop_restarting=1
+            fi
+            if test "$desktop_restarting" = 1 && test -f /run/user/1000/limen-desktop.ready; then
+                echo LIMEN_DESKTOP_RECOVERED
+                desktop_restarting=0
+            elif test "$desktop_restarting" = 0 && test ! -f /run/user/1000/limen-desktop.ready; then
+                echo LIMEN_DESKTOP_RESTARTING:waiting-for-output
+                desktop_restarting=1
             fi
             sleep 0.2
         done

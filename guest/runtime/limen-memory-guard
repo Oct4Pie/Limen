@@ -89,17 +89,24 @@ def record_notice(pid, name, action, actor='Limen', notices=NOTICES,
     message = f'{actor} {action} {name} (PID {pid}). {reason}'
     marker = 'LIMEN_MEMORY_NOTICE:' + json.dumps(event, ensure_ascii=True)
     print(marker, flush=True)
-    with log_path.open('a') as log:
-        log.write(marker + '\n')
-    notices.mkdir(parents=True, exist_ok=True)
-    notice = notices / f"{event['id']}-{pid}.json"
-    temporary = notice.with_suffix('.tmp')
-    temporary.write_text(json.dumps(event))
-    temporary.chmod(0o644)
-    temporary.replace(notice)
-    # Keep a small boot-local queue, rather than overwriting concurrent kills.
-    for old in sorted(notices.glob('*.json'))[:-64]:
-        old.unlink(missing_ok=True)
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open('a') as log:
+            log.write(marker + '\n')
+    except OSError as error:
+        print(f'LIMEN_MEMORY_GUARD_DEGRADED:notice-log:{error}', flush=True)
+    try:
+        notices.mkdir(parents=True, exist_ok=True)
+        notice = notices / f"{event['id']}-{pid}.json"
+        temporary = notice.with_suffix('.tmp')
+        temporary.write_text(json.dumps(event))
+        temporary.chmod(0o644)
+        temporary.replace(notice)
+        # Keep a small boot-local queue, rather than overwriting concurrent kills.
+        for old in sorted(notices.glob('*.json'))[:-64]:
+            old.unlink(missing_ok=True)
+    except OSError as error:
+        print(f'LIMEN_MEMORY_GUARD_DEGRADED:notice-file:{error}', flush=True)
     print(message, flush=True)
 
 
@@ -137,40 +144,72 @@ def read_kernel_notices(fd):
         kernel_notice(record.decode('utf-8', errors='replace'))
 
 
-def serve():
-    Path('/proc/self/oom_score_adj').write_text('-1000')
-    NOTICES.mkdir(parents=True, exist_ok=True)
-    Path('/var/log/limen').mkdir(parents=True, exist_ok=True)
+def run_guard():
+    try:
+        Path('/proc/self/oom_score_adj').write_text('-1000')
+    except OSError as error:
+        print(f'LIMEN_MEMORY_GUARD_DEGRADED:self-protection:{error}', flush=True)
     protect_processes()
-    kernel_log = os.open('/dev/kmsg', os.O_RDONLY | os.O_NONBLOCK)
-    os.lseek(kernel_log, 0, os.SEEK_END)
+    kernel_log = None
+    try:
+        kernel_log = os.open('/dev/kmsg', os.O_RDONLY | os.O_NONBLOCK)
+        os.lseek(kernel_log, 0, os.SEEK_END)
+    except OSError as error:
+        if kernel_log is not None:
+            os.close(kernel_log)
+        kernel_log = None
+        print(f'LIMEN_MEMORY_GUARD_DEGRADED:kernel-notices:{error}', flush=True)
     env = dict(os.environ, LIMEN_EARLYOOM_PSI='1', LIMEN_EARLYOOM_NO_CMDLINE='1',
                LIMEN_EARLYOOM_SAFE_DESKTOP='1')
-    child = subprocess.Popen(['/usr/local/bin/earlyoom', '-m', '3,1', '-s', '100,100',
+    child = None
+    try:
+        child = subprocess.Popen(['/usr/local/bin/earlyoom', '-m', '3,1', '-s', '100,100',
                               '-r', '30', '--sort-by-rss', '--ignore-root-user',
                               '--ignore', PROTECTED.pattern, '--prefer', PREFERRED.pattern,
                               # -N runs after kill_wait, when identity/RSS are
                               # usually gone. v1.9.0's -P waits up to 200 ms.
-                              '-P', '/usr/local/sbin/limen-memory-notify'], env=env)
+                                  '-P', '/usr/local/sbin/limen-memory-notify'], env=env)
+        print('LIMEN_MEMORY_GUARD_READY:earlyoom=1.9.0:mem_term=3:mem_kill=1:psi_full_term=10:psi_full_kill=25:psi_headroom=20', flush=True)
+        while child.poll() is None:
+            protect_processes()
+            if kernel_log is not None:
+                try:
+                    read_kernel_notices(kernel_log)
+                except OSError as error:
+                    print(f'LIMEN_MEMORY_GUARD_DEGRADED:kernel-notices:{error}', flush=True)
+                    os.close(kernel_log)
+                    kernel_log = None
+            time.sleep(0.25)
+        raise RuntimeError(f'earlyoom exited with status {child.returncode}')
+    finally:
+        if kernel_log is not None:
+            os.close(kernel_log)
+        if child is not None:
+            if child.poll() is None:
+                child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+def serve():
     def stop(_sig, _frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    print('LIMEN_MEMORY_GUARD_READY:earlyoom=1.9.0:mem_term=3:mem_kill=1:psi_full_term=10:psi_full_kill=25:psi_headroom=20', flush=True)
-    try:
-        while child.poll() is None:
-            protect_processes()
-            read_kernel_notices(kernel_log)
-            time.sleep(0.25)
-        raise RuntimeError(f'earlyoom exited with status {child.returncode}')
-    finally:
-        os.close(kernel_log)
-        child.terminate()
+    delay = 1
+    while True:
+        started = time.monotonic()
         try:
-            child.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
+            run_guard()
+        except Exception as error:
+            print(f'LIMEN_MEMORY_GUARD_DEGRADED:{error}:retry={delay}', flush=True)
+        if time.monotonic() - started >= 60:
+            delay = 1
+        time.sleep(delay)
+        delay = min(delay * 2, 30)
 
 
 if __name__ == '__main__':
@@ -180,5 +219,4 @@ if __name__ == '__main__':
         else:
             serve()
     except Exception as error:
-        print(f'LIMEN_MEMORY_GUARD_FAILED:{error}', flush=True)
-        raise
+        print(f'LIMEN_MEMORY_GUARD_DEGRADED:{error}', flush=True)

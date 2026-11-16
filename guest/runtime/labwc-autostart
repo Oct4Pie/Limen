@@ -47,7 +47,7 @@ display_follow_pid=$!
 if test "${LIMEN_DESKTOP_SCALE:-1}" = 2; then
     wlr-randr | awk '/^[^[:space:]]/ { print $1 }' | while IFS= read -r output; do
         wlr-randr --output "$output" --scale 2 || exit 1
-    done
+    done || echo LIMEN_DESKTOP_DEGRADED:output-scale >&2
 fi
 
 ready=0
@@ -60,12 +60,17 @@ for _attempt in $(seq 1 50); do
     sleep 0.1
 done
 if test "$ready" != 1 || ! kill -0 "$desktop_pid" "$dimmer_pid" "$display_follow_pid" 2>/dev/null; then
-    echo LIMEN_DESKTOP_FAILED:labwc-components >&2
-    labwc -e
-    exit 1
+    # Missing decorations or a slow helper must not take every client down.
+    echo LIMEN_DESKTOP_DEGRADED:labwc-components >&2
 fi
+# Readiness means that the compositor answers, independent of optional panels.
+# A loaded host can take longer than five seconds to finish output setup.
+until wlr-randr > "$log_dir/display-wayland.log" 2>&1 &&
+      grep -q '^[^[:space:]]' "$log_dir/display-wayland.log"; do
+    test ! -e /run/limen/control.shutdown || exit 0
+    sleep 1
+done
 printf '%s\n' ready > "$XDG_RUNTIME_DIR/limen-desktop.ready"
-wlr-randr > "$log_dir/display-wayland.log" 2>&1
 printf 'LIMEN_DESKTOP_READY:labwc,xwayland,waybar,dock,desktop-icons,dimmer\n'
 
 if grep -qw limen.linux_shell_test=1 /proc/cmdline; then
@@ -91,7 +96,11 @@ if grep -qw limen.linux_shell_test=1 /proc/cmdline; then
     ' \
         > "$log_dir/foot-smoke.log" 2>&1 &
 fi
-if grep -qw limen.launch_steam=1 /proc/cmdline; then
+if test -e "$XDG_RUNTIME_DIR/limen-desktop.restore-steam"; then
+    # Restore the client, never the last game's startup URL after a crash.
+    rm -f "$XDG_RUNTIME_DIR/limen-desktop.restore-steam"
+    /usr/local/bin/limen-steam > "$log_dir/steam-autostart.log" 2>&1 &
+elif grep -qw limen.launch_steam=1 /proc/cmdline; then
     /usr/local/bin/limen-steam-autostart > "$log_dir/steam-autostart.log" 2>&1 &
 fi
 if grep -qw limen.linux_browser=1 /proc/cmdline; then

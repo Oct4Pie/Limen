@@ -545,7 +545,10 @@ pub(crate) fn is_desktop_ready_line(line: &str) -> bool {
 /// Control lines that record how the VM or a renderer started or ended.
 /// They outlive ordinary control lines when the pending queue is full.
 fn is_lifecycle_evidence(line: &str) -> bool {
+    let line = line.trim_start_matches("\u{1b}[0m");
     is_desktop_ready_line(line)
+        || line.starts_with("LIMEN_DESKTOP_RESTARTING:")
+        || line == "LIMEN_DESKTOP_RECOVERED"
         || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
         || line.starts_with("LIMEN_LINUX_SHELL_FAILED:")
         || line.starts_with("direct guest backend unavailable:")
@@ -559,7 +562,10 @@ fn is_lifecycle_evidence(line: &str) -> bool {
 }
 
 fn is_control_log_line(line: &str) -> bool {
+    let line = line.trim_start_matches("\u{1b}[0m");
     is_desktop_ready_line(line)
+        || line.starts_with("LIMEN_DESKTOP_RESTARTING:")
+        || line == "LIMEN_DESKTOP_RECOVERED"
         || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
         || line.starts_with(limen_core::DISK_SPACE_PREFIX)
         || line.starts_with("LIMEN_LINUX_SHELL_FAILED:")

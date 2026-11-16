@@ -72,6 +72,7 @@ pub struct VmController {
     force_stop_offered: bool,
     clean_guest_poweroff: bool,
     program_renderer_failure: Option<limen_core::GraphicsContextFailure>,
+    desktop_restarting: bool,
     shader_activity: crate::shader_activity::ShaderActivity,
     last_shader_notice: Option<String>,
     disk_space: Option<limen_core::DiskSpaceReport>,
@@ -541,12 +542,20 @@ impl VmController {
     /// A contained program failure must not replace the desktop lifecycle.
     #[must_use]
     pub fn program_renderer_failure_notice(&self) -> Option<String> {
+        if let Some(notice) = self.desktop_restart_notice() {
+            return Some(notice.into());
+        }
         self.program_renderer_failure.as_ref().map(|failure| {
             format!(
                 "A program’s graphics stopped working (context {}). The desktop is still running.",
                 failure.context
             )
         })
+    }
+
+    #[must_use]
+    pub fn desktop_restart_notice(&self) -> Option<&'static str> {
+        self.desktop_restarting.then_some("Desktop is restarting")
     }
 
     #[must_use]
@@ -1250,6 +1259,7 @@ impl VmController {
         self.quit_requested_at = None;
         self.clean_guest_poweroff = false;
         self.program_renderer_failure = None;
+        self.desktop_restarting = false;
         self.shader_activity = crate::shader_activity::ShaderActivity::default();
         self.last_shader_notice = None;
         self.disk_space = None;
@@ -1798,12 +1808,26 @@ impl VmController {
         true
     }
 
+    fn observe_desktop_recovery(&mut self, line: &str) -> bool {
+        let line = line.trim_start_matches("\u{1b}[0m");
+        if line.starts_with("LIMEN_DESKTOP_RESTARTING:") {
+            self.desktop_restarting = true;
+        } else if line == "LIMEN_DESKTOP_RECOVERED" || crate::vm_output::is_desktop_ready_line(line)
+        {
+            self.desktop_restarting = false;
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn apply_log_lines(&mut self, lines: Vec<VmLogLine>) -> Result<()> {
         for line in lines {
             if let Some(telemetry) = &mut self.session_telemetry {
                 telemetry.observe_log(&line.line);
             }
             let mut visible_change = self.observe_host_context_event(&line);
+            visible_change |= self.observe_desktop_recovery(&line.line);
             if line.line.starts_with("LIMEN_SSH_FAILED:")
                 || line.line.starts_with("LIMEN_CONSOLE_FAILED:")
             {
@@ -3371,6 +3395,32 @@ while True:
                 .unwrap();
             assert_ne!(controller.lifecycle(), &VmLifecycleState::DesktopReady);
         }
+    }
+
+    #[test]
+    fn desktop_restart_notice_keeps_lifecycle_and_clears_when_recovered() {
+        let mut controller = booting_controller();
+        for marker in ["LIMEN_LINUX_SHELL_READY", "LIMEN_DESKTOP_RESTARTING:labwc"] {
+            controller
+                .apply_log_lines(vec![VmLogLine {
+                    stream: VmLogStream::StandardOutput,
+                    line: marker.into(),
+                }])
+                .unwrap();
+        }
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::DesktopReady);
+        assert_eq!(
+            controller.program_renderer_failure_notice().as_deref(),
+            Some("Desktop is restarting")
+        );
+        controller
+            .apply_log_lines(vec![VmLogLine {
+                stream: VmLogStream::StandardOutput,
+                line: "LIMEN_DESKTOP_RECOVERED".into(),
+            }])
+            .unwrap();
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::DesktopReady);
+        assert!(controller.program_renderer_failure_notice().is_none());
     }
 
     #[test]
