@@ -724,11 +724,75 @@ fn inspect_ancestors(
 }
 
 #[allow(clippy::too_many_lines)] // One breadth-first walk keeps path validation beside inode decoding.
+/// Whether an inspection keeps the files it extracts. Only the replacement
+/// payload is installed later; the other inspections need only hashes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    Payload,
+    HashesOnly,
+}
+
+/// Free space every staging step leaves on the Mac: the level where Linux
+/// disk writes pause, so an update never takes the Mac below it.
+const STAGING_FLOOR_BYTES: u64 = limen_core::DISK_SPACE_RESERVE_BYTES;
+
+/// Files extracted per debugfs run, so free space is checked against what
+/// one run writes rather than a whole directory level.
+const DUMP_GROUP: usize = 256;
+
+/// Extract regular files in groups, checking free space against each group's
+/// real size, and record their hashes. `Keep::HashesOnly` deletes each file
+/// once it is hashed.
+fn dump_and_hash(
+    tools: &MigrationTools,
+    disk: &Path,
+    tree: &Path,
+    control: &SetupControl,
+    keep: Keep,
+    files: &[(String, u32, u64)],
+    entries: &mut BTreeMap<String, Entry>,
+) -> Result<()> {
+    for group in files.chunks(DUMP_GROUP) {
+        let bytes = group.iter().map(|(_, _, size)| *size).sum::<u64>();
+        crate::storage_capacity::require_available_bytes(
+            tree,
+            bytes.saturating_add(STAGING_FLOOR_BYTES),
+            "update Limen",
+        )?;
+        let requests = group
+            .iter()
+            .map(|(name, _, _)| {
+                Ok(format!(
+                    "dump {} {}",
+                    quote(Path::new(name))?,
+                    quote(&payload(tree, name))?
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        inspect_batch(tools, disk, &requests, tree, control)?;
+        for (name, mode, _) in group {
+            let path = payload(tree, name);
+            entries.insert(
+                name.clone(),
+                Entry::File {
+                    sha256: digest(&path, control)?,
+                    mode: *mode,
+                },
+            );
+            if keep == Keep::HashesOnly {
+                fs::remove_file(&path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn inspect(
     tools: &MigrationTools,
     disk: &Path,
     tree: &Path,
     control: &SetupControl,
+    keep: Keep,
 ) -> Result<Inspection> {
     fs::create_dir_all(tree)?;
     let mut output = inspect_ancestors(tools, disk, tree, control)?;
@@ -778,7 +842,7 @@ fn inspect(
                     if payload_bytes > MAX_PAYLOAD_BYTES {
                         bail!("runtime files exceed the 8 GiB staging limit; no update can start");
                     }
-                    files.push((name.clone(), stat.mode));
+                    files.push((name.clone(), stat.mode, stat.size));
                     output.owners.insert(name.clone(), owner_of(&stat));
                     continue;
                 }
@@ -787,26 +851,15 @@ fn inspect(
             output.owners.insert(name.clone(), owner_of(&stat));
             output.entries.insert(name.clone(), entry);
         }
-        let requests = files
-            .iter()
-            .map(|(name, _)| {
-                Ok(format!(
-                    "dump {} {}",
-                    quote(Path::new(name))?,
-                    quote(&payload(tree, name))?
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        inspect_batch(tools, disk, &requests, tree, control)?;
-        for (name, mode) in files {
-            output.entries.insert(
-                name.clone(),
-                Entry::File {
-                    sha256: digest(&payload(tree, &name), control)?,
-                    mode,
-                },
-            );
-        }
+        dump_and_hash(
+            tools,
+            disk,
+            tree,
+            control,
+            keep,
+            &files,
+            &mut output.entries,
+        )?;
         let requests = directories
             .iter()
             .map(|name| Ok(format!("ls -p {}", quote(Path::new(name))?)))
@@ -1323,17 +1376,16 @@ fn update_runtime5(
     let seed_size =
         crate::disk_store::guest_seed_space_estimate(archive, seed_logical, &original, control)?;
     let backup_size = crate::machine_storage::new_backup_budget(disks, &original)?;
-    // Peak phases, not their sum: seed + two inspected trees; later, one
-    // payload + metadata preimage + disk writes + verification tree. Seed
-    // and old payload are removed before the latter phase starts.
-    let staging_peak = seed_size
-        .checked_add(2 * MAX_PAYLOAD_BYTES)
-        .context("staging estimate overflow")?;
+    // The seed must fit up front. Each later extraction checks its own real
+    // size before writing, and only the replacement payload is kept: the old
+    // runtime and the verification passes keep hashes, and the seed is
+    // removed once the payload is out. A fixed 2 x 8 GiB payload bound here
+    // asked an 8 GB Air for 22.6 GB.
     crate::storage_capacity::require_available_bytes(
         &original,
-        staging_peak
+        seed_size
             .checked_add(backup_size)
-            .and_then(|n| n.checked_add(crate::storage_capacity::MACHINE_MARGIN_BYTES))
+            .and_then(|n| n.checked_add(STAGING_FLOOR_BYTES))
             .context("runtime update storage estimate overflow")?,
         "update Limen",
     )?;
@@ -1359,8 +1411,10 @@ fn update_runtime5(
         control.phase("Checking the update", 0, false);
         check(tools, &seed, control)?;
         control.phase("Reading the update", 0, false);
-        let replacement = inspect(tools, &seed, &stage.join("new"), control)?;
+        let replacement = inspect(tools, &seed, &stage.join("new"), control, Keep::Payload)?;
         control.checkpoint("replacement payload extracted")?;
+        // The seed's job is done; the installed runtime is read from the disk.
+        crate::storage_retention::clear_seed(&stage.join("seed"))?;
         if !replacement
             .entries
             .contains_key("/usr/sbin/limen-runtime-init")
@@ -1370,11 +1424,16 @@ fn update_runtime5(
         }
         // Fail unsafe paths/type transitions before publishing intent or writing.
         control.phase("Reading installed files", 0, false);
-        let old = inspect(tools, &original, &stage.join("old"), control)?;
+        let old = inspect(
+            tools,
+            &original,
+            &stage.join("old"),
+            control,
+            Keep::HashesOnly,
+        )?;
         validate_types(&old.entries, &replacement.entries)?;
         control.checkpoint("existing runtime inspected")?;
         crate::storage_retention::clear_inspection(&stage.join("old"))?;
-        crate::storage_retention::clear_seed(&stage.join("seed"))?;
         for entry in fs::read_dir(stage.join("new"))? {
             fs::File::open(entry?.path())?.sync_all()?;
         }
@@ -1395,7 +1454,13 @@ fn update_runtime5(
         )?;
         control.checkpoint("runtime block writes staged")?;
         control.phase("Checking prepared changes", 0, false);
-        let verified = inspect(tools, &overlay, &stage.join("verified"), control)?;
+        let verified = inspect(
+            tools,
+            &overlay,
+            &stage.join("verified"),
+            control,
+            Keep::HashesOnly,
+        )?;
         verify_replacement(&replacement.entries, &verified.entries)?;
         verify_owners(&replacement.owners, &verified.owners)?;
         crate::storage_retention::clear_inspection(&stage.join("verified"))?;
@@ -1406,10 +1471,7 @@ fn update_runtime5(
             crate::metadata_undo::seal_blocks(&writes, &preimage, &original, control)?;
         crate::storage_capacity::require_available_bytes(
             &original,
-            changed_bytes
-                + MAX_PAYLOAD_BYTES
-                + backup_size
-                + crate::storage_capacity::MACHINE_MARGIN_BYTES,
+            changed_bytes + backup_size + STAGING_FLOOR_BYTES,
             "finish updating Limen",
         )?;
         control.log(&format!("Update write set: {changed_bytes} bytes; before-images: {} bytes; staged writes: {} bytes", fs::metadata(&preimage)?.len(), fs::metadata(&writes)?.len()));
@@ -1577,7 +1639,7 @@ fn complete_update(
     }
     crate::storage_capacity::require_available_bytes(
         disk,
-        MAX_PAYLOAD_BYTES + changed_bytes + crate::storage_capacity::MACHINE_MARGIN_BYTES,
+        changed_bytes + STAGING_FLOOR_BYTES,
         "finish the interrupted update",
     )?;
     control.checkpoint("saved payload checked")?;
@@ -1632,7 +1694,13 @@ fn complete_update(
     check(tools, disk, control)?;
     control.checkpoint("updated filesystem checked")?;
     control.phase("Verifying installed files", 0, false);
-    let verified = inspect(tools, disk, &stage.join("verified"), control)?;
+    let verified = inspect(
+        tools,
+        disk,
+        &stage.join("verified"),
+        control,
+        Keep::HashesOnly,
+    )?;
     verify_replacement(&intent.replacement, &verified.entries)?;
     verify_owners(&intent.replacement_owners, &verified.owners)?;
     lease.validate()?;
@@ -1928,6 +1996,15 @@ mod tests {
             .unwrap()
     }
 
+    fn inspect_kept(
+        tools: &MigrationTools,
+        disk: &Path,
+        tree: &Path,
+        control: &SetupControl,
+    ) -> Inspection {
+        inspect(tools, disk, tree, control, Keep::Payload).unwrap()
+    }
+
     #[test]
     fn refresh_repairs_ownership_without_rewriting_unchanged_files() {
         let bin = Path::new("/opt/homebrew/opt/e2fsprogs/sbin");
@@ -1973,7 +2050,7 @@ mod tests {
         )
         .unwrap();
 
-        let stale = inspect(&tools, &disk, &work.path().join("old"), &control).unwrap();
+        let stale = inspect_kept(&tools, &disk, &work.path().join("old"), &control);
         assert_eq!(stale.owners[owned_file], Owner { uid: 501, gid: 20 });
         let inode_before = inode_of(&tools, &disk, owned_file);
 
@@ -1994,7 +2071,7 @@ mod tests {
         .unwrap();
 
         assert!(changed.contains(&owned_file.to_owned()));
-        let repaired = inspect(&tools, &disk, &work.path().join("new"), &control).unwrap();
+        let repaired = inspect_kept(&tools, &disk, &work.path().join("new"), &control);
         assert_eq!(repaired.owners[owned_file], Owner { uid: 0, gid: 0 });
         assert_eq!(repaired.owners["/opt/limen"], Owner { uid: 0, gid: 0 });
         // Unchanged content keeps its inode: ownership alone must never cause
@@ -2087,7 +2164,7 @@ mod tests {
             &control,
         )
         .unwrap();
-        let old = inspect(&tools, &disk, &old_tree, &control).unwrap();
+        let old = inspect_kept(&tools, &disk, &old_tree, &control);
         assert!(old.entries.contains_key("/opt/limen/DriverStore/old"));
         assert!(old.entries.contains_key("/opt/limen/driverstore/current"));
         let mut new = old.clone();
@@ -2111,7 +2188,7 @@ mod tests {
             &control,
         )
         .unwrap();
-        let old = inspect(&tools, &disk, &work.path().join("before"), &control).unwrap();
+        let old = inspect_kept(&tools, &disk, &work.path().join("before"), &control);
         let renamed_entry = old.entries[renamed].clone();
         fs::copy(
             payload(&work.path().join("before"), renamed),
@@ -2131,7 +2208,24 @@ mod tests {
         fs::write(payload(&old_tree, "/opt/limen/to-file"), b"payload").unwrap();
         let changed = apply(&tools, &disk, &old_tree, &old, &new, &control).unwrap();
         assert!(changed.contains(&"/opt/limen/DriverStore".to_owned()));
-        let verified = inspect(&tools, &disk, &work.path().join("verified"), &control).unwrap();
+        let verified = inspect_kept(&tools, &disk, &work.path().join("verified"), &control);
+        // A hashes-only pass records the same hashes and keeps no file
+        // payloads (long symlink targets are read through tiny dumps).
+        let hashed = inspect(
+            &tools,
+            &disk,
+            &work.path().join("hashed"),
+            &control,
+            Keep::HashesOnly,
+        )
+        .unwrap();
+        assert_eq!(hashed.entries, verified.entries);
+        let kept = fs::read_dir(work.path().join("hashed"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.metadata().unwrap().len())
+            .sum::<u64>();
+        assert!(kept <= debugfs::MAX_LINK_BYTES, "{kept} bytes kept");
         assert_eq!(new.entries, verified.entries);
         let output = Command::new(&tools.debugfs)
             .args(["-R", concat!("stat /home", "/keep")])
@@ -2141,7 +2235,14 @@ mod tests {
         assert!(String::from_utf8_lossy(&output.stdout).contains("Inode:"));
         check(&tools, &disk, &control).unwrap();
         write_batch(&tools, &disk, &old_tree, "symlink /usr /home\n", &control).unwrap();
-        let error = inspect(&tools, &disk, &work.path().join("unsafe"), &control).unwrap_err();
+        let error = inspect(
+            &tools,
+            &disk,
+            &work.path().join("unsafe"),
+            &control,
+            Keep::Payload,
+        )
+        .unwrap_err();
         assert!(
             error
                 .to_string()
