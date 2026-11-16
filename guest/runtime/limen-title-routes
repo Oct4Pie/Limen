@@ -176,11 +176,12 @@ def selection(path, app_id):
         if policy.get('present_wait', False) or policy.get('d3d12_overlap', False):
             exports['VKD3D_SWAPCHAIN_LATENCY_FRAMES'] = '2'
     # Settings > Frame rate: the display's refresh rate, or 0 for unlimited.
+    frame_limit = 0
     if 'frame_rate_limit_hz' in snapshot:
-        limit = snapshot['frame_rate_limit_hz']
-        if type(limit) is not int or not 0 <= limit <= 480:
+        frame_limit = snapshot['frame_rate_limit_hz']
+        if type(frame_limit) is not int or not 0 <= frame_limit <= 480:
             raise ValueError('invalid frame rate limit')
-        exports['LIMEN_FRAME_RATE_LIMIT'] = str(limit)
+        exports['LIMEN_FRAME_RATE_LIMIT'] = str(frame_limit)
     # Detroit overlaps native submissions to one VkQueue under Proton/FEX. Keep
     # its scratch/sequence transaction together; don't affect other titles.
     if app_id == '1224230':
@@ -199,6 +200,11 @@ def selection(path, app_id):
         exports['LIMEN_SHADER_PRECOMPILE'] = 'recorded' if faster else 'off'
         exports['LIMEN_SHADER_PRECOMPILE_EXACT_ONLY'] = '1'
     dxvk_defaults = {}
+    if frame_limit:
+        # DXVK's own limiter spaces frames without vsync's queueing delay.
+        # This DXVK reads it only from config, not DXVK_FRAME_RATE.
+        dxvk_defaults['dxgi.maxFrameRate'] = str(frame_limit)
+        dxvk_defaults['d3d9.maxFrameRate'] = str(frame_limit)
     compute = None if title is None else title.get('compute_at_load')
     if defaults or (title is not None and 'faster_shader_preparation' in title):
         compute = faster

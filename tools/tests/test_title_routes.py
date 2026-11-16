@@ -61,7 +61,21 @@ class TitleRoutes(unittest.TestCase):
             for limit in (60, 120, 0):
                 snapshot['frame_rate_limit_hz'] = limit
                 path.write_text(json.dumps(snapshot))
-                self.assertEqual(MODULE['selection'](path, '7')['LIMEN_FRAME_RATE_LIMIT'], str(limit))
+                exports = MODULE['selection'](path, '7')
+                self.assertEqual(exports['LIMEN_FRAME_RATE_LIMIT'], str(limit))
+                config = exports.get('DXVK_CONFIG', '')
+                if limit:
+                    self.assertIn(f'dxgi.maxFrameRate = {limit}', config)
+                    self.assertIn(f'd3d9.maxFrameRate = {limit}', config)
+                else:
+                    self.assertNotIn('maxFrameRate', config)
+            # A player's own DXVK key wins over the setting.
+            snapshot['frame_rate_limit_hz'] = 60
+            path.write_text(json.dumps(snapshot))
+            with mock.patch.dict(os.environ, {'DXVK_CONFIG': 'dxgi.maxFrameRate = 144'}):
+                config = MODULE['selection'](path, '7')['DXVK_CONFIG']
+            self.assertIn('dxgi.maxFrameRate = 144', config)
+            self.assertNotIn('dxgi.maxFrameRate = 60', config)
             for invalid in (-1, 481, 60.0, '60', True):
                 snapshot['frame_rate_limit_hz'] = invalid
                 path.write_text(json.dumps(snapshot))

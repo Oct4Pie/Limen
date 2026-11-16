@@ -261,13 +261,16 @@ if test "${VKD3D_FEATURE_LEVEL+x}" != x; then
 fi
 unset LIMEN_TITLE_REPORTED_GPU LIMEN_TITLE_D3D12_SHADER_MODEL LIMEN_TITLE_D3D12_FEATURE_LEVEL
 # Settings > Frame rate. Drawing faster than the display only wastes power
-# and heat. Every API presents through the guest's Mesa Vulkan WSI (DXVK,
-# VKD3D-Proton, native Vulkan on Venus, OpenGL on Zink), so pacing that one
-# swapchain to the display caps them all. A player's own setting wins.
+# and heat. DXVK (dxgi/d3d9.maxFrameRate, merged into DXVK_CONFIG by the title
+# routes) and VKD3D-Proton space frames with their own limiters, which add no
+# input delay. Forcing vsync (MESA_VK_WSI_PRESENT_MODE=fifo) caps every API
+# but queues frames behind the display path, so it isn't used; native Vulkan
+# and OpenGL stay uncapped until a frame-limiter layer covers them. A
+# player's own VKD3D_FRAME_RATE or DXVK_CONFIG keys win.
 case "${LIMEN_FRAME_RATE_LIMIT:-0}" in
     ''|*[!0-9]*|0) ;;
     *)
-        test "${MESA_VK_WSI_PRESENT_MODE+x}" = x || export MESA_VK_WSI_PRESENT_MODE=fifo
+        test "${VKD3D_FRAME_RATE+x}" = x || export VKD3D_FRAME_RATE="$LIMEN_FRAME_RATE_LIMIT"
         route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=frame-rate-limit:value=$LIMEN_FRAME_RATE_LIMIT" ;;
 esac
 unset LIMEN_FRAME_RATE_LIMIT
