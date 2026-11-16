@@ -630,8 +630,16 @@ struct HomeSession {
     last_requested_size: (u32, u32),
     awaiting_mode_since: Option<std::time::Instant>,
     async_error: Arc<Mutex<Option<String>>>,
+    /// Consecutive presentation command buffers that ended in error.
+    failed_frames: Arc<AtomicU64>,
     visibility: DisplayEpoch,
 }
+
+/// A game's GPU timeout also fails other processes' in-flight Metal work,
+/// including this presentation copy, but the queue keeps working. Drop such
+/// frames; end the display only if presentation keeps failing (about half a
+/// second at 60 Hz).
+const MAX_CONSECUTIVE_FAILED_FRAMES: u64 = 30;
 
 struct DisplayEpoch {
     current: u64,
@@ -1339,6 +1347,7 @@ impl HomePresentationHost {
             last_requested_size: (u32::from(display.width), u32::from(display.height)),
             awaiting_mode_since: None,
             async_error: Arc::new(Mutex::new(None)),
+            failed_frames: Arc::new(AtomicU64::new(0)),
             visibility: DisplayEpoch::new(),
         });
         self.host_visible.set(true);
@@ -1626,18 +1635,32 @@ impl HomePresentationHost {
             let slot_id = frame.slot;
             let generation = frame.generation;
             let async_error = Arc::clone(&session.async_error);
+            let failed_frames = Arc::clone(&session.failed_frames);
             let completed_epoch = Arc::clone(&session.visibility.completed);
             let display_epoch = session.visibility.current;
             let block = RcBlock::new(
                 move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                     let buffer = unsafe { buffer.as_ref() };
-                    let result = if buffer.status() == MTLCommandBufferStatus::Completed {
+                    let status = buffer.status();
+                    let result = if status == MTLCommandBufferStatus::Completed {
+                        failed_frames.store(0, Ordering::Release);
                         completed_epoch.fetch_max(display_epoch, Ordering::Release);
+                        client.frame_consumed(&session_id, slot_id, generation)
+                    } else if status == MTLCommandBufferStatus::Error
+                        && failed_frames.fetch_add(1, Ordering::AcqRel) + 1
+                            < MAX_CONSECUTIVE_FAILED_FRAMES
+                    {
+                        // Drop this frame but return its slot so the guest
+                        // keeps drawing; the next copy normally succeeds.
+                        let reason = buffer.error().map_or_else(String::new, |error| {
+                            error.localizedDescription().to_string()
+                        });
+                        eprintln!("Home frame dropped after a Metal error: {reason}");
                         client.frame_consumed(&session_id, slot_id, generation)
                     } else {
                         Err(format!(
-                            "Home Metal presentation ended with {:?}",
-                            buffer.status()
+                            "Home Metal presentation ended with {status:?} after {} failed frames",
+                            failed_frames.load(Ordering::Acquire)
                         ))
                     };
                     if trace {
