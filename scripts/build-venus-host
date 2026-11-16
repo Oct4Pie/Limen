@@ -101,7 +101,7 @@ bgra_patch="$project_dir/patches/virglrenderer/0023-neptune-bgra-present-exports
 bgra_patch_sha256=34d80e988c17890931103f0c99c9f047409ba7d23600811cb7198ce48f0a7e82
 device_loss_header="$project_dir/tools/limen_device_loss.h"
 device_loss_header_sha256=f6c184b03f2f680007abc074d84de1b41a67bb53becc87db578a66b3cf630e0d
-# Upstream hardening backports, one per upstream commit in upstream order.
+# Upstream hardening backports, then local invalid-import recovery (0055).
 # They apply after every Limen patch; docs/RENDERER_BOUNDARY.md lists them.
 hardening_patches='
 0041-upstream-vkr-cs-fatal-on-decoder-blob-storage-failure.patch|ee99842950fe7729710dd791a344f20b783b159e8e03855ad80151282b85e2b7
@@ -116,6 +116,7 @@ hardening_patches='
 0050-upstream-vrend-check-iov-bounds-size-truncation.patch|5d0dec969ce0f23beada0b43ea1a8fa1a9a31576ff2fe01ec462f5197888d88b
 0051-upstream-proxy-lock-old-busy-mask.patch|d6a40c124f8f8d530a398b984d6b2766807bf96bb5f00d561b1ed2eda1eba64f
 0052-upstream-vkr-close-imported-shm-fd.patch|da1f1590e09b7992d86270785bb2fc18165a482a16e11eb309c9b9c37ee78ed1
+0055-reject-invalid-import-without-context-loss.patch|4ed152bb77f6ebfc95c811ee3868be638459e63fb7e046385018ff53d0e76ddb
 '
 hardening_reversed=
 for record in $hardening_patches; do

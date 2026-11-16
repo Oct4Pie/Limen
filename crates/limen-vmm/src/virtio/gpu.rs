@@ -1180,16 +1180,18 @@ impl GpuDevice {
         Ok(())
     }
 
-    /// A worker exit loses one guest context, not the session, unless that
-    /// context belongs to the compositor named by the launcher. The guest sees the ring's
-    /// fatal bit as device loss; its pending fences fail on the next service.
+    /// A worker exit loses one guest context, including a compositor context.
+    /// Pending fences and future submits fail for that context. A renderer
+    /// command-stream failure also sets the shared ring's fatal bit; an
+    /// externally killed worker is detected through its disconnected socket.
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn contain_lost_context(&mut self, context_id: u32) -> Result<()> {
         let graphics = self.graphics.as_mut().context("graphics state")?;
-        if graphics.context_policy.lost_desktop(context_id) {
-            bail!("renderer worker disconnected for context {context_id}");
-        }
         graphics.lost_contexts.insert(context_id);
+        // Join the dead worker's local callback thread and release its native
+        // context now. Keep guest resource IDs/backing until normal unref:
+        // another context or a pending scanout copy may still be reading them.
+        graphics.renderer.destroy_context(context_id);
         self.fail_context_responses(context_id);
         let failure = limen_core::GraphicsContextFailure {
             context: context_id,
@@ -5577,6 +5579,10 @@ mod tests {
             .read
             .started = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
         gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.check_graphics_health().is_ok()); // Three seconds only warns.
+        gpu.pending_presenter_completions.get_mut(&11).unwrap()[0]
+            .read
+            .started = Instant::now().checked_sub(Duration::from_secs(21)).unwrap();
         assert!(gpu.check_graphics_health().is_err());
         assert!(!gpu.pending_presenter_completions.is_empty());
         assert_eq!(completion.result(), None);
@@ -5591,6 +5597,9 @@ mod tests {
         gpu.cancel_presenter_response();
         gpu.cancelled_source_reads[0].started =
             Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+        assert!(gpu.check_graphics_health().is_ok());
+        gpu.cancelled_source_reads[0].started =
+            Instant::now().checked_sub(Duration::from_secs(21)).unwrap();
         assert!(gpu.check_graphics_health().is_err());
         assert_eq!(gpu.cancelled_source_reads.len(), 1);
         assert_eq!(completion.result(), None);
