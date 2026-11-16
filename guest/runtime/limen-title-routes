@@ -175,6 +175,12 @@ def selection(path, app_id):
         exports['LIMEN_VKD3D_OVERLAP'] = '1' if policy.get('d3d12_overlap', False) else '0'
         if policy.get('present_wait', False) or policy.get('d3d12_overlap', False):
             exports['VKD3D_SWAPCHAIN_LATENCY_FRAMES'] = '2'
+    # Settings > Frame rate: the display's refresh rate, or 0 for unlimited.
+    if 'frame_rate_limit_hz' in snapshot:
+        limit = snapshot['frame_rate_limit_hz']
+        if type(limit) is not int or not 0 <= limit <= 480:
+            raise ValueError('invalid frame rate limit')
+        exports['LIMEN_FRAME_RATE_LIMIT'] = str(limit)
     # Detroit overlaps native submissions to one VkQueue under Proton/FEX. Keep
     # its scratch/sequence transaction together; don't affect other titles.
     if app_id == '1224230':

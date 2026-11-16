@@ -29,6 +29,14 @@ values = [2, 3]
 default = 3
 restart_required = true
 
+[options.frame-rate-limit]
+label = "Frame rate"
+description = "Matching the display saves power and heat · Unlimited draws as fast as it can"
+kind = "choice"
+values = ["display", "unlimited"]
+default = "display"
+restart_required = false
+
 [options.graphics-debug]
 label = "Graphics debug logs"
 description = "Collects graphics logs to help fix problems"
@@ -396,7 +404,7 @@ graphics_profile = "dxvk-moltenvk"
 api_blockers = { d3d8 = "Direct3D 8 drawing is unavailable with MoltenVK.", d3d9 = "Direct3D 9 drawing is unavailable with MoltenVK.", d3d10 = "Direct3D 10 drawing is unavailable with MoltenVK." }
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d8", "d3d9", "d3d10", "d3d11"]
@@ -477,7 +485,7 @@ host_driver = "KosmicKrisp"
 graphics_profile = "dxvk-kosmickrisp"
 host_vulkan_lane = "kosmickrisp"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d8", "d3d9", "d3d10", "d3d11"]
@@ -558,7 +566,7 @@ host_driver = "patched MoltenVK"
 graphics_profile = "wine-vkd3d-moltenvk"
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d12"]
@@ -588,7 +596,7 @@ host_driver = "KosmicKrisp"
 graphics_profile = "wine-vkd3d-kosmickrisp"
 host_vulkan_lane = "kosmickrisp"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d12"]
@@ -619,7 +627,7 @@ host_driver = "native ARM64 DXMT"
 graphics_profile = "dxmt"
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d10", "d3d11"]
@@ -644,7 +652,7 @@ host_driver = "ANGLE Metal"
 graphics_profile = "wined3d-gl"
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d8", "d3d9", "d3d10", "d3d11", "open-gl"]
@@ -668,7 +676,7 @@ host_driver = "KosmicKrisp"
 graphics_profile = "wined3d-zink-kosmickrisp"
 host_vulkan_lane = "kosmickrisp"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d8", "d3d9", "d3d10", "d3d11", "open-gl"]
@@ -798,7 +806,7 @@ host_driver = "Apple OpenGL.framework"
 graphics_profile = "wined3d-gl"
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d8", "d3d9", "d3d10", "d3d11", "open-gl"]
@@ -824,7 +832,7 @@ host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
 launchable = false
 unavailable_reason = "gfxstream color-buffer export and zero-copy Metal presentation gates have not passed; no Venus fallback"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d8", "d3d9", "d3d10", "d3d11"]
@@ -851,7 +859,7 @@ host_vulkan_lane = "kosmickrisp"
 launcher_contract = "proton-graphics-v1"
 launchable = false
 unavailable_reason = "gfxstream color-buffer export and zero-copy Metal presentation gates have not passed; no Venus fallback"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d8", "d3d9", "d3d10", "d3d11"]
@@ -876,7 +884,7 @@ host_driver = "KosmicKrisp"
 graphics_profile = "venus-kosmickrisp"
 host_vulkan_lane = "kosmickrisp"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["vulkan"]
@@ -1075,7 +1083,7 @@ host_driver = "MoltenVK"
 graphics_profile = "vkd3d-proton-moltenvk"
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d12"]
@@ -1191,7 +1199,7 @@ host_driver = "KosmicKrisp"
 graphics_profile = "vkd3d-proton-kosmickrisp"
 host_vulkan_lane = "kosmickrisp"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d12"]
@@ -1307,7 +1315,7 @@ host_driver = "MoltenVK"
 graphics_profile = "venus-moltenvk"
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["vulkan"]
@@ -1334,7 +1342,7 @@ host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
 launchable = false
 unavailable_reason = "Production guest has no gfxstream ICD; D3D12 feature/limit and compositor export/presentation gates are unqualified; no Venus fallback"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d12"]
@@ -1361,7 +1369,7 @@ host_vulkan_lane = "kosmickrisp"
 launcher_contract = "proton-graphics-v1"
 launchable = false
 unavailable_reason = "Production guest has no gfxstream ICD; D3D12 feature/limit and compositor export/presentation gates are unqualified; no Venus fallback"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d12"]
@@ -1418,7 +1426,7 @@ host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
 launchable = false
 unavailable_reason = "Production guest has no gfxstream ICD; D3D12 feature/limit and compositor export/presentation gates are unqualified; no Venus fallback"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d12"]
@@ -1445,7 +1453,7 @@ host_vulkan_lane = "kosmickrisp"
 launcher_contract = "proton-graphics-v1"
 launchable = false
 unavailable_reason = "Production guest has no gfxstream ICD; D3D12 feature/limit and compositor export/presentation gates are unqualified; no Venus fallback"
-options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
+options = ["drawable-count", "frame-rate-limit", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
 
 [stacks.requirements]
 api_families = ["d3d12"]

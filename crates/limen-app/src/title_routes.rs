@@ -23,6 +23,9 @@ struct Snapshot {
     profiles: BTreeMap<String, String>,
     route_states: BTreeMap<String, crate::vm_service::ApiRouteState>,
     compatibility_options: BTreeMap<String, GraphicsOptionValue>,
+    /// Frame limit for DXVK and VKD3D-Proton games: the display's refresh
+    /// rate, or 0 for unlimited (Settings > Frame rate).
+    frame_rate_limit_hz: u16,
     presentation_defaults: limen_core::PresentationPolicy,
     presentation_apps: BTreeMap<String, limen_core::PresentationPolicy>,
     titles: BTreeMap<String, TitleRoute>,
@@ -101,6 +104,15 @@ fn load_title_preferences(
         return Ok(None);
     }
     Ok(Some(title))
+}
+
+/// Games that draw faster than the display only waste power and heat: a
+/// 60 Hz Air showed `TrackMania` at 100-150 fps.
+fn frame_rate_limit_hz(options: &BTreeMap<String, GraphicsOptionValue>, refresh_hz: u16) -> u16 {
+    match options.get("frame-rate-limit") {
+        Some(GraphicsOptionValue::Choice(choice)) if choice == "unlimited" => 0,
+        _ => refresh_hz,
+    }
 }
 
 fn title_route(
@@ -478,6 +490,7 @@ pub fn publish_with_capabilities(
             GraphicsOptionValue::Choice("actual".into()),
         ),
     ]);
+    let frame_rate_limit_hz = frame_rate_limit_hz(&resolved.option_values, app.display.refresh_hz);
     compatibility_options.extend(resolved.option_values.into_iter().filter(|(id, _)| {
         matches!(
             id.as_str(),
@@ -492,6 +505,7 @@ pub fn publish_with_capabilities(
         profiles: profiles(catalogue, &app, lane),
         route_states: crate::vm_service::api_route_states(catalogue, &app, lane),
         compatibility_options,
+        frame_rate_limit_hz,
         presentation_defaults: catalogue.presentation_defaults.clone(),
         presentation_apps: catalogue.presentation_apps.clone(),
         titles: BTreeMap::new(),
@@ -1064,5 +1078,21 @@ mod tests {
             publish_selected(root.path(), &disk, "steam-8").unwrap(),
             LiveRoutes::Unchanged
         );
+    }
+
+    #[test]
+    fn frame_rate_limit_matches_the_display_unless_unlimited() {
+        let mut options = BTreeMap::new();
+        assert_eq!(frame_rate_limit_hz(&options, 60), 60);
+        options.insert(
+            "frame-rate-limit".to_owned(),
+            GraphicsOptionValue::Choice("display".into()),
+        );
+        assert_eq!(frame_rate_limit_hz(&options, 120), 120);
+        options.insert(
+            "frame-rate-limit".to_owned(),
+            GraphicsOptionValue::Choice("unlimited".into()),
+        );
+        assert_eq!(frame_rate_limit_hz(&options, 60), 0);
     }
 }

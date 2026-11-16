@@ -2134,6 +2134,8 @@ pub(crate) fn option_values(id: &str, option: &GraphicsOption) -> Vec<String> {
                     "amd-rx-6800" => "AMD Radeon RX 6800",
                     "nvidia-rtx-3070" => "NVIDIA GeForce RTX 3070",
                     "intel-arc-a770" => "Intel Arc A770",
+                    "display" => "Match display",
+                    "unlimited" => "Unlimited",
                     _ => value,
                 }
                 .to_owned()
@@ -3962,6 +3964,7 @@ mod tests {
                 "d3d12-feature-level-12",
                 "d3d12-shader-model-66",
                 "drawable-count",
+                "frame-rate-limit",
                 "graphics-debug",
                 "reported-gpu",
                 "download-prepared-shaders",
@@ -3980,10 +3983,13 @@ mod tests {
             ["2 frames (more responsive)", "3 frames (smoother)"]
         );
         assert_eq!(options[3].selected_index, 1);
+        // Games are capped at the display's refresh rate unless asked not to.
+        assert_eq!(options[4].values, ["Match display", "Unlimited"]);
+        assert_eq!(options[4].selected_index, 0);
         // A named choice renders a readable label, defaulting to the
         // real adapter rather than any substituted identity.
         assert_eq!(
-            options[5].values,
+            options[6].values,
             [
                 "This Mac",
                 "AMD Radeon RX 6800",
@@ -3991,10 +3997,11 @@ mod tests {
                 "Intel Arc A770"
             ]
         );
-        assert_eq!(options[5].selected_index, 0);
+        assert_eq!(options[6].selected_index, 0);
         model.select_graphics_option("drawable-count", 0).unwrap();
         model.select_graphics_option("graphics-debug", 1).unwrap();
         model.select_graphics_option("reported-gpu", 1).unwrap();
+        model.select_graphics_option("frame-rate-limit", 1).unwrap();
         model
             .select_graphics_option("d3d12-claimed-feature-level", 2)
             .unwrap();
@@ -4003,6 +4010,7 @@ mod tests {
         assert_eq!(selected[3].selected_index, 0);
         assert_eq!(selected[4].selected_index, 1);
         assert_eq!(selected[5].selected_index, 1);
+        assert_eq!(selected[6].selected_index, 1);
         assert!(model.select_graphics_option("missing", 0).is_err());
         assert!(model.select_graphics_option("reported-gpu", 9).is_err());
         assert!(

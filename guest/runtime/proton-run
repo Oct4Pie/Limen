@@ -119,7 +119,7 @@ boot_cmdline=$(cat /proc/cmdline 2>/dev/null || true)
 settings_reported_gpu= settings_shader_model= settings_feature_level=
 # These are outputs from this launch's validated title snapshot, never inputs
 # inherited from a different launcher or game process.
-unset LIMEN_TITLE_REPORTED_GPU LIMEN_TITLE_D3D12_SHADER_MODEL LIMEN_TITLE_D3D12_FEATURE_LEVEL
+unset LIMEN_TITLE_REPORTED_GPU LIMEN_TITLE_D3D12_SHADER_MODEL LIMEN_TITLE_D3D12_FEATURE_LEVEL LIMEN_FRAME_RATE_LIMIT
 unset LIMEN_GRAPHICS_POLICY_GENERATION
 unset LIMEN_ROUTE_TITLE_ID LIMEN_ROUTE_LAUNCH_TOKEN LIMEN_ROUTE_KEEP_DXMT LIMEN_ROUTE_KEEP_D3D10 LIMEN_ROUTE_KEEP_D3D11
 for api in VULKAN OPENGL D3D8 D3D9 D3D10 D3D11 D3D12; do
@@ -260,6 +260,17 @@ if test "${VKD3D_FEATURE_LEVEL+x}" != x; then
     fi
 fi
 unset LIMEN_TITLE_REPORTED_GPU LIMEN_TITLE_D3D12_SHADER_MODEL LIMEN_TITLE_D3D12_FEATURE_LEVEL
+# Settings > Frame rate. Drawing faster than the display only wastes power
+# and heat. Every API presents through the guest's Mesa Vulkan WSI (DXVK,
+# VKD3D-Proton, native Vulkan on Venus, OpenGL on Zink), so pacing that one
+# swapchain to the display caps them all. A player's own setting wins.
+case "${LIMEN_FRAME_RATE_LIMIT:-0}" in
+    ''|*[!0-9]*|0) ;;
+    *)
+        test "${MESA_VK_WSI_PRESENT_MODE+x}" = x || export MESA_VK_WSI_PRESENT_MODE=fifo
+        route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=frame-rate-limit:value=$LIMEN_FRAME_RATE_LIMIT" ;;
+esac
+unset LIMEN_FRAME_RATE_LIMIT
 # A compatibility option must never be invisible in a bug report or an A/B.
 test -z "$notice_reported_gpu" || \
     route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=reported-gpu:value=$notice_reported_gpu"

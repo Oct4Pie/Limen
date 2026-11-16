@@ -4370,6 +4370,7 @@ impl AppDelegate {
         row_order.sort_by_key(|id| {
             [
                 "drawable-count",
+                "frame-rate-limit",
                 "reported-gpu",
                 "d3d12-feature-level-12",
                 "d3d12-shader-model-66",

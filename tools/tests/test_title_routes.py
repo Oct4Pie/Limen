@@ -51,6 +51,23 @@ class TitleRoutes(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     MODULE['selection'](path, '7')
 
+    def test_frame_rate_limit_exports_the_display_rate_or_unlimited(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'routes.json'
+            snapshot = snapshot_v3(dict.fromkeys(MODULE['KEYS'], ''))
+            path.write_text(json.dumps(snapshot))
+            # Older hosts send no limit; nothing is exported.
+            self.assertNotIn('LIMEN_FRAME_RATE_LIMIT', MODULE['selection'](path, '7'))
+            for limit in (60, 120, 0):
+                snapshot['frame_rate_limit_hz'] = limit
+                path.write_text(json.dumps(snapshot))
+                self.assertEqual(MODULE['selection'](path, '7')['LIMEN_FRAME_RATE_LIMIT'], str(limit))
+            for invalid in (-1, 481, 60.0, '60', True):
+                snapshot['frame_rate_limit_hz'] = invalid
+                path.write_text(json.dumps(snapshot))
+                with self.assertRaises(ValueError):
+                    MODULE['selection'](path, '7')
+
     def test_presentation_policy_is_per_title_typed_and_clears_other_titles(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'routes.json'
