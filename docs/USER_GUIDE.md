@@ -561,9 +561,10 @@ saved automatically. Most hardware and display settings apply the next time
 Limen starts (shut it down and open it again). Graphics settings apply to
 programs you open next.
 
-When Limen first starts, it picks CPU cores and memory from your Mac: all but
-two cores (at most 8), and about half of your memory (between 8 and 16 GB),
-always leaving enough for macOS. You can change both. Limen never changes your
+When Limen first starts, it picks CPU cores and memory from your Mac: 4 cores
+on M1–M5 Macs with up to 10 cores, otherwise all but two (at most 8), and
+about half of your memory (between 8 and 16 GB), always leaving enough for
+macOS. You can change both. Limen never changes your
 saved settings by itself, even after an update.
 
 ### General

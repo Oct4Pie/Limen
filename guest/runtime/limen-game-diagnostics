@@ -1520,8 +1520,41 @@ class CrashWatch:
         print(f'LIMEN_WINDOWS_CRASH:saved={destination.name}', flush=True)
 
 
+# Section names only Borland/Embarcadero linkers (Delphi, C++Builder) emit.
+BORLAND_SECTIONS = {b'.itext', b'CODE'}
+
+
+def x87_precision(path):
+    """'full' for a 32-bit Delphi/C++Builder program, otherwise 'reduced'.
+
+    Proton runs FEX's x87 with 64-bit doubles. Their runtime's Move copies
+    memory 8 bytes at a time with fild/fistp, which a double rounds: Inno
+    Setup installers (GOG's too) failed with corrupted paths. 64-bit
+    builds copy with SSE and are unaffected.
+    """
+    try:
+        with open(path, 'rb') as stream:
+            head = stream.read(4096)
+    except OSError:
+        return 'reduced'
+    if len(head) < 0x40 or head[:2] != b'MZ':
+        return 'reduced'
+    pe = int.from_bytes(head[0x3c:0x40], 'little')
+    if pe + 24 > len(head) or head[pe:pe + 4] != b'PE\0\0':
+        return 'reduced'
+    if int.from_bytes(head[pe + 4:pe + 6], 'little') != 0x14c:
+        return 'reduced'
+    count = int.from_bytes(head[pe + 6:pe + 8], 'little')
+    table = pe + 24 + int.from_bytes(head[pe + 20:pe + 22], 'little')
+    names = {head[table + 40 * index:table + 40 * index + 8].rstrip(b'\0')
+             for index in range(count) if table + 40 * index + 8 <= len(head)}
+    return 'full' if names & BORLAND_SECTIONS else 'reduced'
+
+
 def main():
-    if sys.argv[1] == 'serve-retries':
+    if sys.argv[1] == 'x87-precision':
+        print(x87_precision(sys.argv[2]))
+    elif sys.argv[1] == 'serve-retries':
         while True:
             retry_crash()
             time.sleep(1)

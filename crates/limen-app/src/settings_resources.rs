@@ -8,6 +8,10 @@ pub(crate) struct HostResources {
     pub memory_mib: u64,
 }
 
+/// Base Apple chips have 8 (4 fast + 4 efficiency) or 10 (4 + 6) cores; Pro
+/// and Max chips have more.
+const BASE_CHIP_MAX_CORES: usize = 10;
+
 impl HostResources {
     /// Physical inventory, never current free RAM or a performance recommendation.
     /// Inventory failures are errors; no guessed host capacity is substituted.
@@ -60,9 +64,17 @@ impl HostResources {
 
     /// First-launch vCPUs: the limit above, capped at 8. Apple's core tiers
     /// differ by generation (M5 Pro/Max have no efficiency tier), so count
-    /// all cores rather than one performance level.
+    /// all cores rather than one performance level. Base chips (M1-M5, at
+    /// most 10 cores) have four fast cores: 4 vCPUs used about 35% less Mac
+    /// CPU than 8 at nearly the same DX12 frame rate, leaving the fast
+    /// cores to macOS and the renderer.
     pub fn default_cpus(self) -> u8 {
-        u8::try_from(self.max_cpus().min(8)).expect("at most 8")
+        let cap = if self.cores <= BASE_CHIP_MAX_CORES {
+            4
+        } else {
+            8
+        };
+        u8::try_from(self.max_cpus().min(cap)).expect("at most 8")
     }
 
     /// First-launch memory: half of physical RAM in whole GiB, kept within
@@ -122,10 +134,13 @@ mod tests {
 
     #[test]
     fn first_launch_defaults_scale_with_the_mac_within_its_limits() {
+        // 8 GB M1 Air, 16 GB M2, 24 GB M3, 16 GB M4/M5, 36 GB M3 Pro,
+        // 128 GB M5 Max.
         for (cores, memory_mib, cpus, memory) in [
-            (8, 8192, 6, 4096),
-            (8, 16_384, 6, 8192),
-            (8, 24_576, 6, 12_288),
+            (8, 8192, 4, 4096),
+            (8, 16_384, 4, 8192),
+            (8, 24_576, 4, 12_288),
+            (10, 16_384, 4, 8192),
             (12, 36_864, 8, 16_384),
             (18, 131_072, 8, 16_384),
         ] {

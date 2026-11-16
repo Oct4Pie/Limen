@@ -386,6 +386,15 @@ fi
 # let the process exit; the launcher still reports its failure and log.
 diagnostic_env=$(python3 -I "$launcher_dir/limen-game-diagnostics" environment)
 eval "$diagnostic_env"
+# Proton runs FEX's x87 at 64-bit precision. Delphi/C++Builder programs (Inno
+# Setup and GOG installers among them) copy memory through the x87 stack and
+# need the full 80-bit model. Children such as the installer's setup engine
+# inherit it. An explicit setting wins.
+if test -z "${FEX_X87REDUCEDPRECISION:-}" && test -f "$program" &&
+    test "$(python3 -I "$launcher_dir/limen-game-diagnostics" x87-precision "$program")" = full; then
+    export FEX_X87REDUCEDPRECISION=0
+    printf '%s\n' 'LIMEN_FEX_X87:precision=full:reason=borland-runtime' >&2
+fi
 test -z "${PROTON_LOG_DIR:-}" || mkdir -p "$PROTON_LOG_DIR" || true
 # Heaven.exe does not match Mesa's lowercase, case-sensitive drirc entry.
 # Select the existing upstream application profile, rather than relaxing GLSL

@@ -29,6 +29,43 @@ SCRIPT = ROOT / 'guest/runtime/limen-game-diagnostics'
 D = runpy.run_path(str(SCRIPT))
 
 
+def _pe(machine, sections):
+    """A minimal PE header with the given machine and section names."""
+    head = bytearray(0x200)
+    head[:2] = b'MZ'
+    head[0x3c:0x40] = (0x80).to_bytes(4, 'little')
+    head[0x80:0x84] = b'PE\0\0'
+    head[0x84:0x86] = machine.to_bytes(2, 'little')
+    head[0x86:0x88] = len(sections).to_bytes(2, 'little')
+    head[0x94:0x96] = (0xe0).to_bytes(2, 'little')
+    for index, name in enumerate(sections):
+        offset = 0x98 + 0xe0 + 40 * index
+        head[offset:offset + len(name)] = name
+    return bytes(head)
+
+
+class X87PrecisionTests(unittest.TestCase):
+    def check(self, data, expected):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'program.exe'
+            path.write_bytes(data)
+            self.assertEqual(D['x87_precision'](str(path)), expected)
+
+    def test_32_bit_delphi_programs_get_full_precision(self):
+        # Inno Setup 6 (Delphi 10) and older Delphi/C++Builder layouts.
+        self.check(_pe(0x14c, [b'.text', b'.itext', b'.data', b'.idata']), 'full')
+        self.check(_pe(0x14c, [b'CODE', b'DATA', b'BSS', b'.idata']), 'full')
+
+    def test_other_programs_keep_reduced_precision(self):
+        self.check(_pe(0x14c, [b'.text', b'.rdata', b'.data', b'.rsrc']), 'reduced')
+        # 64-bit Delphi copies with SSE.
+        self.check(_pe(0x8664, [b'.text', b'.itext', b'.data']), 'reduced')
+        self.check(b'not a program', 'reduced')
+
+    def test_a_missing_program_keeps_reduced_precision(self):
+        self.assertEqual(D['x87_precision']('/nonexistent/program.exe'), 'reduced')
+
+
 class GameDiagnosticsTests(unittest.TestCase):
     def test_route_notices_reach_stderr_share_and_later_proton_log(self):
         with tempfile.TemporaryDirectory() as directory:
