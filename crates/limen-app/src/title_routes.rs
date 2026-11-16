@@ -340,8 +340,11 @@ fn compilation_lines(
 fn linux_title_compilation(
     defaults: &limen_core::CompilationDefaults,
     titles: &BTreeMap<String, TitleRoute>,
+    frame_rate_limit_hz: u16,
 ) -> String {
-    let mut out = String::new();
+    // Native Steam tools run inside containers with only a shell guaranteed.
+    // Carry the same display limit as the JSON consumed by proton-run.
+    let mut out = format!("default LIMEN_FRAME_RATE_LIMIT={frame_rate_limit_hz}\n");
     let off = limen_core::BackgroundShaderMode::Off;
     compilation_lines(
         &mut out,
@@ -402,7 +405,11 @@ fn publish_file(dir: &Path, name: &str, source: &[u8]) -> Result<()> {
 }
 
 fn publish_linux_title_compilation(dir: &Path, snapshot: &Snapshot) -> Result<()> {
-    let source = linux_title_compilation(&snapshot.compilation_defaults, &snapshot.titles);
+    let source = linux_title_compilation(
+        &snapshot.compilation_defaults,
+        &snapshot.titles,
+        snapshot.frame_rate_limit_hz,
+    );
     publish_file(dir, LINUX_TITLE_COMPILATION_FILE, source.as_bytes())
 }
 
@@ -835,6 +842,10 @@ mod tests {
             .unwrap();
         publish(root.path(), &disk).unwrap();
         let flat = fs::read_to_string(share.join(LINUX_TITLE_COMPILATION_FILE)).unwrap();
+        assert!(flat.contains(&format!(
+            "default LIMEN_FRAME_RATE_LIMIT={}\n",
+            app.display.refresh_hz
+        )));
         let routes =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/runtime/limen-title-routes");
         for id in ["440", "380840", "230410"] {
@@ -876,6 +887,14 @@ mod tests {
         }
         assert!(flat.contains("440 LIMEN_COLD_DRAW_MODE=bounded\n"));
         assert!(flat.contains("default LIMEN_COLD_DRAW_MODE=skip-until-ready\n"));
+        app.graphics.option_values.insert(
+            "frame-rate-limit".to_owned(),
+            GraphicsOptionValue::Choice("unlimited".to_owned()),
+        );
+        store.save_app(&app).unwrap();
+        publish(root.path(), &disk).unwrap();
+        let flat = fs::read_to_string(share.join(LINUX_TITLE_COMPILATION_FILE)).unwrap();
+        assert!(flat.contains("default LIMEN_FRAME_RATE_LIMIT=0\n"));
     }
 
     #[test]
