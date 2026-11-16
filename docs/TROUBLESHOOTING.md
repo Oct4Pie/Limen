@@ -391,9 +391,9 @@ choose a direction, then copy the text again. Only plain text is shared. See
 
 ### "Your Mac is almost out of space"
 
-When your Mac gets down to about 5 GB free, Limen pauses before your Mac's
+When your Mac gets down to about 1 GB free, Limen pauses before your Mac's
 storage fills up, without losing data. Free some space, then choose **Resume**
-(Limen also resumes by itself once about 6 GB is free). See
+(Limen also resumes by itself once about 1.5 GB is free). See
 [Disk space](USER_GUIDE.md#disk-space).
 
 ### The game disk is full

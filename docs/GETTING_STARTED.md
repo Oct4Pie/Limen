@@ -9,7 +9,7 @@ This page takes you from download to your first game in about five steps.
   Limen doesn't need Rosetta.
 - macOS 26 or later.
 - An internet connection for setup, Steam and game downloads.
-- Free storage. Setup needs about 12 GB free: Limen itself takes about 6 GB,
+- Free storage. Setup needs about 7 GB free: Limen itself takes about 5 GB,
   and the rest keeps room for your Mac. The game disk starts at about 34 GB,
   which fits Steam and a small game, but it only uses the Mac space that's
   actually filled. You can make it bigger in Settings before installing

@@ -509,8 +509,8 @@ it once the updated disk has started and shut down cleanly. There is no
   your Mac's drive. Growing it needs just 1 GB free on your Mac. Space freed
   inside the desktop is returned to your Mac over time.
 - The disk can **only grow**; it can't be made smaller.
-- Limen warns you when less than about 20 GB is free on your Mac. At about
-  5 GB free it pauses and says "Your Mac is almost out of space," so your Mac
+- Limen warns you when less than about 2 GB is free on your Mac. At about
+  1 GB free it pauses and says "Your Mac is almost out of space," so your Mac
   keeps room to work. Free up space and choose **Resume**.
 
 ## Where Limen keeps its data

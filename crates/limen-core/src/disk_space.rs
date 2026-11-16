@@ -3,14 +3,17 @@
 use serde::{Deserialize, Serialize};
 
 pub const DISK_SPACE_PREFIX: &str = "LIMEN_DISK_SPACE:";
-pub const DISK_SPACE_WARNING_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+/// Limen warns below this, shortly before Linux writes would pause. A
+/// 20 GiB warning was shown constantly on an 8 GB Air with 12 GB
+/// free, so it now sits just above the pause level.
+pub const DISK_SPACE_WARNING_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Linux disk writes pause while the Mac has less than this free, so the
-/// Linux disk can grow until the Mac is nearly full but never fills it:
-/// macOS needs room for swap, caches and updates to keep working.
-pub const DISK_SPACE_RESERVE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+/// Linux disk can use nearly all free space but never fills the Mac: macOS
+/// still needs some room for swap and caches.
+pub const DISK_SPACE_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 /// Paused writes continue on their own once this much is free; Resume
 /// retries sooner, but still never writes into the reserve.
-pub const DISK_SPACE_RETRY_BYTES: u64 = DISK_SPACE_RESERVE_BYTES + 1024 * 1024 * 1024;
+pub const DISK_SPACE_RETRY_BYTES: u64 = DISK_SPACE_RESERVE_BYTES + 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskSpaceReport {
