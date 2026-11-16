@@ -632,7 +632,28 @@ struct HomeSession {
     async_error: Arc<Mutex<Option<String>>>,
     /// Consecutive presentation command buffers that ended in error.
     failed_frames: Arc<AtomicU64>,
+    /// When broker calls started failing, if they are failing now.
+    broker_failing_since: Option<std::time::Instant>,
     visibility: DisplayEpoch,
+}
+
+/// A broker call can miss its deadline once under load; only a broker that
+/// keeps failing this long ends the display.
+const BROKER_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn broker_hiccup(failing_since: &mut Option<std::time::Instant>, error: &str) -> Result<()> {
+    let first = failing_since.is_none();
+    let since = *failing_since.get_or_insert_with(std::time::Instant::now);
+    if since.elapsed() >= BROKER_GRACE {
+        bail!(
+            "{error} (presentation broker failing for {} s)",
+            since.elapsed().as_secs()
+        );
+    }
+    if first {
+        eprintln!("Home presentation broker call failed, retrying: {error}");
+    }
+    Ok(())
 }
 
 /// A game's GPU timeout also fails other processes' in-flight Metal work,
@@ -920,12 +941,9 @@ impl HomePresentationHost {
         if ((old.width - frame.size.width).abs() > f64::EPSILON
             || (old.height - frame.size.height).abs() > f64::EPSILON)
             && let Err(error) = self.prepare_for_resize()
-            && let Some(session) = self.session.borrow().as_ref()
-            && let Ok(mut slot) = session.async_error.lock()
         {
-            *slot = Some(format!(
-                "could not keep guest image during resize: {error:#}"
-            ));
+            // The snapshot only hides a flash while resizing.
+            eprintln!("could not keep guest image during resize: {error:#}");
         }
         self.view.setFrame(frame);
         self.layout_viewport();
@@ -1080,6 +1098,8 @@ impl HomePresentationHost {
         )
     }
 
+    // Infallible since broker hiccups retry; callers keep `?`.
+    #[allow(clippy::unnecessary_wraps)]
     fn sync_guest_resize(&self) -> Result<()> {
         if self.resize_policy.get() != ResizePolicy::FollowWindow
             || self.display_mode_owned.get() != Some(false)
@@ -1108,10 +1128,17 @@ impl HomePresentationHost {
         // Keep presenting the last scanout during a native drag. Sending every
         // intermediate size makes Xorg repeatedly recreate scanout resources
         // and can race the RandR preferred-mode query in the desktop session.
-        session
+        if let Err(error) = session
             .client
             .send_resize(&session.session_id, desired.0, desired.1)
-            .map_err(anyhow::Error::msg)?;
+        {
+            // A full event queue during a stall; the next layout retries.
+            eprintln!(
+                "could not request guest size {}x{}: {error}",
+                desired.0, desired.1
+            );
+            return Ok(());
+        }
         session.last_requested_size = desired;
         session.awaiting_mode_since = Some(std::time::Instant::now());
         self.mode_warning.borrow_mut().take();
@@ -1240,6 +1267,8 @@ impl HomePresentationHost {
 
     /// Publish only visibility transitions. The guest continues running while
     /// minimized/hidden; the VMM merely skips presentation-only copies.
+    // Infallible since a failed send retries; callers keep `?`.
+    #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn sync_host_visibility(&self) -> Result<bool> {
         let visible = !self.host_suspended.get()
             && self.view.window().is_some_and(|window| {
@@ -1255,10 +1284,11 @@ impl HomePresentationHost {
             if trace_enabled("LIMEN_PRESENTATION_TRACE") {
                 eprintln!("Home visibility changed: visible={visible}");
             }
-            session
-                .client
-                .send_visibility(&session.session_id, visible)
-                .map_err(anyhow::Error::msg)?;
+            if let Err(error) = session.client.send_visibility(&session.session_id, visible) {
+                // Forget the change so the next check sends it again.
+                self.host_visible.set(!visible);
+                eprintln!("could not report window visibility: {error}");
+            }
         }
         Ok(visible)
     }
@@ -1348,6 +1378,7 @@ impl HomePresentationHost {
             awaiting_mode_since: None,
             async_error: Arc::new(Mutex::new(None)),
             failed_frames: Arc::new(AtomicU64::new(0)),
+            broker_failing_since: None,
             visibility: DisplayEpoch::new(),
         });
         self.host_visible.set(true);
@@ -1514,10 +1545,17 @@ impl HomePresentationHost {
             session.awaiting_mode_since = None;
         }
 
-        let (mut next_frame, cursor, cleared) = session
-            .client
-            .poll_home_updates(&session.session_id)
-            .map_err(anyhow::Error::msg)?;
+        let (mut next_frame, cursor, cleared) =
+            match session.client.poll_home_updates(&session.session_id) {
+                Ok(updates) => {
+                    session.broker_failing_since = None;
+                    updates
+                }
+                Err(error) => {
+                    broker_hiccup(&mut session.broker_failing_since, &error)?;
+                    return Ok(());
+                }
+            };
         if cleared {
             session.visibility.invalidate()?;
             self.layer.as_super().setHidden(true);
@@ -1530,25 +1568,30 @@ impl HomePresentationHost {
             let frame = if index == 0 {
                 next_frame.take()
             } else {
-                session
-                    .client
-                    .poll_frame(&session.session_id)
-                    .map_err(anyhow::Error::msg)?
+                match session.client.poll_frame(&session.session_id) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        broker_hiccup(&mut session.broker_failing_since, &error)?;
+                        break;
+                    }
+                }
             };
             let Some(frame) = frame else {
                 break;
             };
             if frame.configuration_id != session.configuration_id {
+                // A frame from before a resize or mode change can still be
+                // in flight; release it and keep going.
                 let _ = session.client.frame_consumed(
                     &session.session_id,
                     frame.slot,
                     frame.generation,
                 );
-                bail!(
+                eprintln!(
                     "discarded stale frame for configuration {} (current {})",
-                    frame.configuration_id,
-                    session.configuration_id
+                    frame.configuration_id, session.configuration_id
                 );
+                continue;
             }
             let Some(slot) = session.slots.get(usize::from(frame.slot)) else {
                 bail!("presentation broker returned unknown slot {}", frame.slot);
@@ -1575,18 +1618,24 @@ impl HomePresentationHost {
             if !host_visible {
                 // A hidden window has no useful drawable. Release completed
                 // slots without blocking the guest on nextDrawable's timeout.
-                session
-                    .client
-                    .frame_consumed(&session.session_id, frame.slot, frame.generation)
-                    .map_err(anyhow::Error::msg)?;
+                if let Err(error) =
+                    session
+                        .client
+                        .frame_consumed(&session.session_id, frame.slot, frame.generation)
+                {
+                    broker_hiccup(&mut session.broker_failing_since, &error)?;
+                }
                 continue;
             }
             let Some(drawable) = self.layer.nextDrawable() else {
                 self.stats.borrow_mut().skipped();
-                session
-                    .client
-                    .frame_consumed(&session.session_id, frame.slot, frame.generation)
-                    .map_err(anyhow::Error::msg)?;
+                if let Err(error) =
+                    session
+                        .client
+                        .frame_consumed(&session.session_id, frame.slot, frame.generation)
+                {
+                    broker_hiccup(&mut session.broker_failing_since, &error)?;
+                }
                 continue;
             };
             let destination = drawable.texture();
@@ -1594,10 +1643,13 @@ impl HomePresentationHost {
                 || destination.height() != frame.frame.source_height as usize
             {
                 self.stats.borrow_mut().skipped();
-                session
-                    .client
-                    .frame_consumed(&session.session_id, frame.slot, frame.generation)
-                    .map_err(anyhow::Error::msg)?;
+                if let Err(error) =
+                    session
+                        .client
+                        .frame_consumed(&session.session_id, frame.slot, frame.generation)
+                {
+                    broker_hiccup(&mut session.broker_failing_since, &error)?;
+                }
                 continue;
             }
             let command_buffer = self
@@ -1645,7 +1697,12 @@ impl HomePresentationHost {
                     let result = if status == MTLCommandBufferStatus::Completed {
                         failed_frames.store(0, Ordering::Release);
                         completed_epoch.fetch_max(display_epoch, Ordering::Release);
-                        client.frame_consumed(&session_id, slot_id, generation)
+                        if let Err(error) = client.frame_consumed(&session_id, slot_id, generation)
+                        {
+                            // The broker reclaims the slot with the next frame.
+                            eprintln!("Home frame release failed: {error}");
+                        }
+                        Ok(())
                     } else if status == MTLCommandBufferStatus::Error
                         && failed_frames.fetch_add(1, Ordering::AcqRel) + 1
                             < MAX_CONSECUTIVE_FAILED_FRAMES
@@ -1722,14 +1779,16 @@ impl HomePresentationHost {
                 // through that handoff.
                 if self.snapshot_ready_since.get().is_none() {
                     command_buffer.waitUntilCompleted();
-                    if command_buffer.status() != MTLCommandBufferStatus::Completed {
-                        bail!(
-                            "Metal resize presentation ended with {:?}",
+                    if command_buffer.status() == MTLCommandBufferStatus::Completed {
+                        self.snapshot_ready_since
+                            .set(Some(std::time::Instant::now()));
+                    } else {
+                        // Keep the snapshot; the next frame tries again.
+                        eprintln!(
+                            "Metal resize presentation ended with {:?}; retrying",
                             command_buffer.status()
                         );
                     }
-                    self.snapshot_ready_since
-                        .set(Some(std::time::Instant::now()));
                 }
             }
         }
