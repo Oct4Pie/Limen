@@ -563,8 +563,9 @@ programs you open next.
 
 When Limen first starts, it picks CPU cores and memory from your Mac: 4 cores
 on M1–M5 Macs with up to 10 cores, otherwise all but two (at most 8), and
-about half of your memory (between 8 and 16 GB), always leaving enough for
-macOS. You can change both. Limen never changes your
+about half of your memory (between 8 and 16 GB; 3.5 GB on 8 GB Macs), always
+leaving enough for macOS. Games' graphics memory comes out of the same
+memory, so it's sized alongside it. You can change all three. Limen never changes your
 saved settings by itself, even after an update.
 
 ### General
@@ -576,6 +577,7 @@ Privacy. Hover over an unavailable control for a short explanation.
 | --- | --- | --- |
 | **CPU cores** | Processor cores Limen can use. Two always stay with macOS. | Lower it if macOS feels slow while playing; raise it for demanding games. |
 | **Memory** | Memory Limen can use. 4 GB or a quarter of your Mac's memory, whichever is more, always stays with macOS. | Raise it if games run out of memory; lower it if your Mac slows down. |
+| **Graphics memory** | How much memory games may use for graphics. Macs share one pool of memory between Limen and graphics, so **Automatic** uses what Memory and macOS leave (2 GB on an 8 GB Mac, 4 GB on 16 GB). Settings only offers sizes that leave macOS enough. Next start. | Lower it if your Mac slows down or swaps during games; raise it if a game's textures look blurry and your Mac has memory to spare. |
 | **Internet access** | Network access for games, downloads and the browser. On by default. Next start. | Turn off to play offline. |
 | **Sound** | Plays the desktop's sound through your Mac. On by default. Next start. | Turn off to rule out sound problems. |
 | **Clipboard** | Shares copied text; see [Shared folders and clipboard](#shared-folders-and-clipboard). **Off** by default. | To copy and paste between your Mac and the desktop. |

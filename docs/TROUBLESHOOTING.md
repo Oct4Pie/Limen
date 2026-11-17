@@ -344,6 +344,13 @@ closes it, and says which one. Close other apps before trying again, or give
 Limen more **Memory** in Settings → General (applies the next time Limen
 starts).
 
+### Games stutter and the Mac slows down on an 8 GB Mac
+
+Limen's memory and games' graphics memory share your Mac's memory. If both
+are set high, macOS swaps and games stutter. Keep **Graphics memory** on
+**Automatic** in Settings → General, or lower **Memory** or **Graphics
+memory** one step. Quit other large apps while playing.
+
 ### The pointer is stuck inside Limen
 
 Press **Command–Escape**, then use the Limen toolbar. If a game stops
