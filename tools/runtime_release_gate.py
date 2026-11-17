@@ -394,7 +394,9 @@ def pack_stage(stage: Path, output: Path) -> dict:
                 with path.open("rb") as stream:
                     archive.addfile(info, stream)
         completed = subprocess.run(
-            [zstd, "-q", "-19", "-T1", "-f", tar_name, "-o", zst_name],
+            # Any worker count >= 1 gives the same bytes; -T1 took 137 s for the
+            # 1.2 GB package and -T0 22 s with an identical hash.
+            [zstd, "-q", "-19", "-T0", "-f", tar_name, "-o", zst_name],
             capture_output=True,
             text=True,
             timeout=3600,

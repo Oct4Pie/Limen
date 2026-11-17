@@ -15,6 +15,7 @@ import tempfile
 # v2: the disk member is 0600 so a non-root extract is private under any umask.
 POLICY = "gnu-tar-zstd-9-long27-v2"
 ENCODER_VERSION = "1.5.7"
+THREADS = "-T0"
 
 
 def check_encoder():
@@ -48,7 +49,7 @@ def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
     os.close(fd)
     try:
         with open(temporary, "wb") as destination:
-            child = subprocess.Popen(["zstd", "-q", "-9", "--long=27", "-T1", "-c"],
+            child = subprocess.Popen(["zstd", "-q", "-9", "--long=27", THREADS, "-c"],
                                      stdin=subprocess.PIPE, stdout=destination)
             try:
                 with tarfile.open(fileobj=child.stdin, mode="w|", format=tarfile.GNU_FORMAT,
@@ -85,7 +86,7 @@ def pack_symbols(root: Path, output: Path) -> None:
     if output.exists() or root.is_symlink() or not root.is_dir():
         raise ValueError("need a symbols tree and a fresh output")
     with output.open("xb") as destination:
-        child = subprocess.Popen(["zstd", "-q", "-9", "-T1", "-c"],
+        child = subprocess.Popen(["zstd", "-q", "-9", THREADS, "-c"],
                                  stdin=subprocess.PIPE, stdout=destination)
         try:
             with tarfile.open(fileobj=child.stdin, mode="w|", format=tarfile.GNU_FORMAT) as archive:

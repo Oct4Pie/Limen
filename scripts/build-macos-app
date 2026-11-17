@@ -5,6 +5,8 @@
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+# Timestamped phase lines: a build log must show where its time went.
+phase() { printf '== %s %s\n' "$(date +%T)" "$1"; }
 python3 "$project_dir/tools/build_checkout.py" "$project_dir"
 destination=${1:-"$project_dir/build/bundles/Limen.app"}
 identity=${LIMEN_CODESIGN_IDENTITY:--}
@@ -145,6 +147,7 @@ trap 'rm -rf "$graphics_records"' EXIT HUP INT TERM
 set -- host --virgl "$virgl_dir" --moltenvk "$moltenvk_dir" \
     --kosmickrisp "$kosmickrisp_dir" --output "$graphics_records/host.json"
 if test "$bundle_cgl" = 1; then set -- "$@" --cgl "$cgl_runtime"; fi
+phase "checking graphics provenance"
 python3 "$project_dir/tools/graphics_provenance.py" "$@"
 # Reject old/partial MSC outputs instead of silently omitting their converter.
 bundle_msc=$(python3 "$project_dir/tools/msc_bundle.py" enabled --driver "$kosmickrisp_dir")
@@ -202,6 +205,7 @@ for key, path in (("sha256", "tools/build_ext4_tools.py"),
         sys.exit(f"ext4-tools are stale for {path}; run tools/build_ext4_tools.py")
 PY
 
+phase "compiling"
 if test "$bundle_cgl" = 1; then
     test -f "$cgl_runtime/build.lock" && test -f "$cgl_runtime/artifacts.sha256" || {
         echo 'Run scripts/build-virgl-cgl-host first, or set LIMEN_BUNDLE_CGL=0 to build without Apple OpenGL' >&2; exit 1;
@@ -214,6 +218,7 @@ if test "$bundle_cgl" = 1; then
 fi
 LIMEN_VIRGL_LIB_DIR="$virgl_dir/src" \
     cargo build --locked --release -p limen-app -p limen-vmm -p limen-xpc --features limen-vmm/venus
+phase "staging bundle"
 
 app_binary="$cargo_target_dir/release/Limen"
 vmm_binary="$cargo_target_dir/release/limen-vmm"
@@ -525,6 +530,7 @@ if test "$bundle_msc" = 1; then
     python3 "$project_dir/tools/msc_bundle.py" stage-app \
         --driver "$kosmickrisp_dir" --app "$bundle" >/dev/null
 fi
+phase "collecting notices"
 set -- python3 -B "$project_dir/tools/third_party_notices.py" \
     --project "$project_dir" --output "$resources/third-party/notices"
 case "${LIMEN_ALLOW_INCOMPLETE_NOTICES:-0}" in
@@ -560,7 +566,9 @@ find "$contents" -type f -print | while IFS= read -r artifact; do
     chmod u+w "$artifact"
     /usr/bin/strip -S "$artifact"
 done
+phase "privacy scan"
 python3 "$project_dir/tools/check_public_leaks.py" "$bundle"
+phase "host audit"
 cargo run --locked --release -p limen-cli -- host audit "$contents"
 sign_artifact() {
     artifact=$1
@@ -592,6 +600,7 @@ find "$frameworks" -type d -name '*.framework' -print | sort -r | while IFS= rea
 done
 sign_artifact "$vmm_service_bundle"
 sign_artifact "$bundle"
+phase "verifying signatures"
 codesign --verify --deep --strict --verbose=2 "$bundle"
 if test "$identity" != -; then
     python3 "$project_dir/tools/macos_distribution.py" audit "$bundle"
@@ -600,8 +609,11 @@ if test "$bundle_msc" = 1; then
     # Outer signing must leave Apple's bytes and signature unchanged.
     python3 "$project_dir/tools/msc_bundle.py" verify --layout app --root "$bundle" >/dev/null
 fi
+phase "bundle release gate"
 python3 "$project_dir/tools/runtime_release_gate.py" bundle "$bundle" >/dev/null
+phase "privacy scan"
 python3 "$project_dir/tools/check_public_leaks.py" "$bundle"
+phase "bundle complete"
 mv "$bundle" "$destination"
 trap - EXIT HUP INT TERM
 rm -rf "$temporary" "$graphics_records"

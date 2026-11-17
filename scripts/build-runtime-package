@@ -45,6 +45,8 @@ test ! -e "$output" || {
     exit 1
 }
 
+phase() { printf '== %s %s\n' "$(date +%T)" "$1"; }
+phase "verifying seed"
 python3 "$project_dir/tools/verify_desktop_seed.py" "$seed"
 # Scan the final package below: its recursive scan covers these exact inputs,
 # staged metadata, allocated files and raw ext4 bytes. Re-scanning the same
@@ -70,6 +72,7 @@ python3 -B "$project_dir/tools/third_party_notices.py" \
     kernel --build "$(dirname -- "$kernel")" --image "$stage/kernel/Image" \
     --config "$kernel_config" --source-archive "$kernel_source"
 
+phase "staging seed archive"
 seed_archive="$seed.tar.zst"
 if test "$(basename -- "$seed")" != runtime-root.ext4; then
     # DiskStore extracts this exact member. A developer image or renamed seed
@@ -139,10 +142,13 @@ manifest = {
 )
 PY
 
+phase "packing"
 python3 "$project_dir/tools/public_material.py" provenance "$stage/manifest.json" "$stage/manifest.json"
 python3 "$project_dir/tools/runtime_release_gate.py" pack-stage \
     --stage "$stage" --output "$output" >/dev/null
+phase "privacy scan"
 python3 "$project_dir/tools/check_public_leaks.py" "$output"
+phase "package complete"
 cp "$stage/manifest.json" "$output.manifest.json"
 if test -n "${LIMEN_RUNTIME_DELTA_BASE_PACKAGE:-}"; then
     set -- python3 "$project_dir/tools/runtime_delta.py" \

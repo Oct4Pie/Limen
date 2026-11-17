@@ -391,7 +391,16 @@ arm_meta=$(mktemp /tmp/limen-runtime-arm64-meta.XXXXXX)
 arm_dev_meta=$(mktemp /tmp/limen-runtime-arm64-dev-meta.XXXXXX)
 x86_meta=$(mktemp /tmp/limen-runtime-x86-meta.XXXXXX)
 disk_temporary=$(mktemp "$guest_dir/runtime-root.ext4.XXXXXX")
-dev_disk_temporary=$(mktemp "$guest_dir/runtime-dev.ext4.XXXXXX")
+# The developer harness image is a second full ext4 build that only the
+# repository's smoke scripts boot.
+build_dev_image=${LIMEN_RUNTIME_DEV_IMAGE:-1}
+case "$build_dev_image" in 0|1) ;; *) echo 'LIMEN_RUNTIME_DEV_IMAGE must be 0 or 1' >&2; exit 2 ;; esac
+dev_disk_temporary=
+if test "$build_dev_image" = 1; then
+    dev_disk_temporary=$(mktemp "$guest_dir/runtime-dev.ext4.XXXXXX")
+fi
+# Timestamped phase lines: a build log must show where its time went.
+phase() { printf '== %s %s\n' "$(date +%T)" "$1"; }
 arm_container=
 x86_container=
 dev_container=
@@ -1498,12 +1507,38 @@ cp -a "$project_dir/build/runtime/media-probes/"*.exe "$stage/opt/limen/media/"
 (cd "$project_dir/build/runtime/native-media-probes" && shasum -a 256 -c artifacts.sha256 >/dev/null)
 cp -a "$project_dir/build/runtime/native-media-probes/"native-reader-* "$stage/opt/limen/media/"
 cp -a "$project_dir/build/runtime/native-media-probes/native-output" "$stage/opt/limen/media/"
-# Always execute against this staged Proton, even when components came from
-# cache. Decoder availability is insufficient: verify original decoded bytes,
+# Execute against this staged Proton, even when components came from cache.
+# Decoder availability is insufficient: verify original decoded bytes,
 # geometry, duration and both Windows bitnesses before signing a new runtime.
+# Two CPUs made this the longest build step and its audio-duration checks
+# flaky beside other work; it now gets six.
+media_gate_cpus=${LIMEN_MEDIA_GATE_CPUS:-6}
+media_gate_memory=${LIMEN_MEDIA_GATE_MEMORY:-6g}
+# The gate only reads these inputs, so an unchanged set has an unchanged
+# answer: key the pass on their exact bytes (and the container image) and run
+# again only when one of them changed. Of the init script, the gate reads only
+# its desktop-user launch lines. Release builds always run it.
+media_key=$(python3 "$project_dir/tools/build_cache.py" digest \
+    --text "image=$(docker image inspect -f '{{.Id}}' "$arm_dev_image")" \
+    --text "limits=$media_gate_cpus cpus $media_gate_memory" \
+    --text "init=$(grep -o '/bin/busybox setsid [^ ]* -s /bin/sh "\$desktop_user" -c' "$stage/sbin/limen-runtime-init" | LC_ALL=C sort)" \
+    "$stage/etc/security/limits.d/90-limen-audio.conf" \
+    "$project_dir/tools/media_desktop_limits.py" \
+    "$stage/opt/limen/proton" "$stage/opt/limen/media" "$stage/opt/limen/x86-rootfs" \
+    "$stage/usr/bin/FEX" "$stage/usr/bin/FEXServer" "$stage/usr/share/fex-emu" \
+    "$project_dir/build/runtime/native-media-probes/scout-libs" \
+    "$stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so" \
+    "$stage/opt/limen/chromium" \
+    "$project_dir/build/runtime/steam-linuxarm64/1790380355" \
+    "$stage/usr/local/bin/limen-browser" \
+    "$project_dir/tools/media_container_session.sh" "$project_dir/tools/media_build_gate.sh")
+if python3 "$project_dir/tools/build_cache.py" passed media-regression "$media_key"; then
+    phase "media regression gate: inputs unchanged since a recorded pass ($media_key), not rerun"
+else
+phase "media regression gate: running ($media_key)"
 media_gate=$(mktemp -d "$runtime_dir/media-regression.XXXXXX")
 chmod 0777 "$media_gate"
-docker run --rm --platform linux/arm64 --network none --memory 3g --cpus 2 \
+docker run --rm --platform linux/arm64 --network none --memory "$media_gate_memory" --cpus "$media_gate_cpus" \
     --security-opt seccomp=unconfined --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_RESOURCE \
     -e LIMEN_MEDIA_INIT_SOURCE=/runtime-init-source \
     -v "$stage/sbin/limen-runtime-init:/runtime-init-source:ro" \
@@ -1531,6 +1566,10 @@ docker run --rm --platform linux/arm64 --network none --memory 3g --cpus 2 \
         exit 1
     }
 chmod 0755 "$media_gate"
+python3 "$project_dir/tools/build_cache.py" record media-regression "$media_key" \
+    --evidence "$media_gate/results.json"
+phase "media regression gate: passed"
+fi
 
 for dll in d3d11.dll dxgi.dll nptunix.dll; do
     install -m 0644 "$neptune_arm64ec/$dll" \
@@ -1551,6 +1590,7 @@ objcopy=${LIMEN_LLVM_OBJCOPY:-llvm-objcopy}
 if ! command -v "$objcopy" >/dev/null 2>&1 && test "$(uname -s)" = Darwin; then
     objcopy=/opt/homebrew/opt/llvm/bin/llvm-objcopy
 fi
+phase "splitting symbols"
 symbols_work=$(mktemp -d "$runtime_dir/.symbols.XXXXXX")
 python3 "$project_dir/tools/trim_runtime.py" --root "$stage" \
     --symbols "$symbols_work/player" --objcopy "$objcopy" \
@@ -1599,7 +1639,9 @@ case "${LIMEN_RUNTIME_ALLOW_INCOMPLETE_NOTICES:-0}" in
     *) echo 'LIMEN_RUNTIME_ALLOW_INCOMPLETE_NOTICES must be 0 or 1' >&2; exit 2 ;;
 esac
 "$@" guest --root "$stage" --source-cache "$runtime_dir/notice-sources" --fetch-sources
+phase "notices collected"
 python3 "$project_dir/tools/check_public_leaks.py" "$stage"
+phase "staged tree privacy scan done"
 # The staged tree is now exactly the player runtime. Seal it before any
 # developer payload is added, so contamination is impossible by construction
 # rather than by review.
@@ -1611,6 +1653,8 @@ set_guest_user_ownership "$disk_temporary"
 python3 "$project_dir/tools/ext4_image.py" "$disk_temporary" --e2fsck "$e2fs_prefix/sbin/e2fsck" --log "$disk_temporary.fsck.log"
 mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
 
+phase "user image sealed"
+if test "$build_dev_image" = 1; then
 # Everything below is developer-only and lands solely in the dev disk. The dev
 # package layer is extracted over the same tree, so the dev disk is the player
 # disk plus tools.
@@ -1683,20 +1727,29 @@ apply_container_metadata "$dev_disk_temporary" "$arm_meta" "$x86_meta" "$arm_dev
 set_guest_user_ownership "$dev_disk_temporary"
 python3 "$project_dir/tools/ext4_image.py" "$dev_disk_temporary" --e2fsck "$e2fs_prefix/sbin/e2fsck" --log "$dev_disk_temporary.fsck.log"
 mv "$dev_disk_temporary" "$guest_dir/runtime-dev.ext4"
+phase "developer image sealed"
+fi
 
 # Verify exactly what entered ext4, including symlink targets. A successful
 # signature alone is insufficient if a staged file was omitted or changed.
-"$project_dir/scripts/verify-runtime-manifest-image" \
-    "$guest_dir/runtime-root.ext4" "$guest_dir/runtime-dev.ext4"
+if test "$build_dev_image" = 1; then
+    "$project_dir/scripts/verify-runtime-manifest-image" \
+        "$guest_dir/runtime-root.ext4" "$guest_dir/runtime-dev.ext4"
+else
+    "$project_dir/scripts/verify-runtime-manifest-image" "$guest_dir/runtime-root.ext4"
+fi
+phase "image manifests verified"
 
 # Package the immutable sparse user seed once beside the canonical image.
 # Limen.app iterations can copy this archive instead of recompressing the
 # same multi-gigabyte ext4 file for every host-shell build.
+phase "compressing seed"
 seed_work=$(mktemp -d "$guest_dir/.seed.XXXXXX")
 python3 "$project_dir/tools/runtime_seed.py" "$guest_dir/runtime-root.ext4" "$seed_work/runtime-root.ext4.tar.zst" \
     --receipt "$seed_work/runtime-root.ext4.tar.zst.compression.json"
 mv "$seed_work/runtime-root.ext4.tar.zst" "$guest_dir/runtime-root.ext4.tar.zst"
 mv "$seed_work/runtime-root.ext4.tar.zst.compression.json" "$guest_dir/runtime-root.ext4.tar.zst.compression.json"
+phase "seed compressed"
 
 docker run --rm --platform linux/arm64 "$arm_user_image" \
     dpkg-query -W '-f=${Package}\t${Version}\n' \
@@ -1906,9 +1959,12 @@ fi
         "$proton_runtime/artifacts.lock"
 } >"$runtime_dir/artifacts.lock"
 
-shasum -a 256 "$guest_dir/runtime-root.ext4" "$guest_dir/runtime-dev.ext4"
+shasum -a 256 "$guest_dir/runtime-root.ext4"
 printf '%s\n' "built $guest_dir/runtime-root.ext4 (user)"
-printf '%s\n' "built $guest_dir/runtime-dev.ext4 (developer harness)"
+if test "$build_dev_image" = 1; then
+    shasum -a 256 "$guest_dir/runtime-dev.ext4"
+    printf '%s\n' "built $guest_dir/runtime-dev.ext4 (developer harness)"
+fi
 
 trap - EXIT HUP INT TERM
 build_complete=1
