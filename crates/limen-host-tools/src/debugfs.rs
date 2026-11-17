@@ -207,6 +207,74 @@ pub fn parse_stat(body: &str) -> Result<Option<Stat>> {
     }))
 }
 
+/// One run of a file's blocks: `blocks` filesystem blocks starting at file
+/// block `logical` are stored at image block `physical`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Extent {
+    pub logical: u64,
+    pub physical: u64,
+    pub blocks: u64,
+}
+
+/// Parse the data extents from one `stat` body, in file order.
+///
+/// A file block no extent covers is a hole and reads as zeros. Extent-tree
+/// blocks (`ETB`) hold no file data and are skipped.
+///
+/// # Errors
+/// Rejects anything but plain initialized extents: a block-mapped inode
+/// (`BLOCKS:`), an uninitialized extent, an unknown item, or runs that are
+/// empty, out of order or overlapping. A caller then has no map for the file
+/// rather than a wrong one.
+pub fn parse_extents(body: &str) -> Result<Vec<Extent>> {
+    let mut lines = body.lines();
+    if body.lines().any(|line| line.trim() == "BLOCKS:") {
+        bail!("runtime inode uses a block map, not extents");
+    }
+    if !lines.any(|line| line.trim() == "EXTENTS:") {
+        return Ok(Vec::new());
+    }
+    let runs = lines.next().unwrap_or_default().trim();
+    let mut extents: Vec<Extent> = Vec::new();
+    for item in runs.split(", ").filter(|item| !item.is_empty()) {
+        let (range, location) = item
+            .strip_prefix('(')
+            .and_then(|item| item.split_once("):"))
+            .with_context(|| format!("unsupported runtime extent: {}", printable(item)))?;
+        if range.starts_with("ETB") && range[3..].bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let pair = |text: &str| -> Result<(u64, u64)> {
+            let (from, to) = text.split_once('-').unwrap_or((text, text));
+            let parse = |value: &str| {
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|_| value.bytes().all(|b| b.is_ascii_digit()))
+                    .with_context(|| format!("unsupported runtime extent: {}", printable(item)))
+            };
+            Ok((parse(from)?, parse(to)?))
+        };
+        let (first, last) = pair(range)?;
+        let (start, end) = pair(location)?;
+        if last < first || end < start || last - first != end - start {
+            bail!("inconsistent runtime extent: {}", printable(item));
+        }
+        if extents
+            .last()
+            .is_some_and(|previous| first < previous.logical + previous.blocks)
+        {
+            bail!("runtime extents are out of order: {}", printable(item));
+        }
+        extents.push(Extent {
+            logical: first,
+            physical: start,
+            blocks: last - first + 1,
+        });
+    }
+    Ok(extents)
+}
+
 /// Validate a symlink target read from the image.
 ///
 /// A target is only compared here; writing one back goes through [`quote`],

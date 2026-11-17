@@ -24,6 +24,7 @@ pub mod qualification_persistence;
 pub mod rating_prompt;
 pub mod runtime_migration;
 pub mod runtime_store;
+mod seed_index;
 mod session_log;
 pub mod settings_model;
 mod settings_resources;

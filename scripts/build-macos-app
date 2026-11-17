@@ -321,6 +321,19 @@ if test -n "${LIMEN_PRERELEASE_SETTINGS_POLICY:-}"; then
     cp "$LIMEN_PRERELEASE_SETTINGS_POLICY" "$resources/config/prerelease-settings.json"
 fi
 printf '%s\n' "$runtime_requirement_json" > "$resources/config/runtime-requirement.json"
+# The seed's file index lets this app update an installed runtime in place
+# without unpacking the seed image (about 5 GB a small Mac may not have). It
+# is made once per seed and reused; a build with only a requirement record and
+# no local package ships without it and updates the old way.
+if test -f "$runtime_package"; then
+    phase "seed index"
+    python3 "$project_dir/tools/runtime_seed_index.py" --package "$runtime_package" \
+        --output "$resources/config/runtime-seed-index.json.zst" \
+        --tool "$cargo_target_dir/release/limen-seed-index" --zstd "$zstd_host_binary" \
+        --debugfs "$debugfs" --e2fsck "$e2fsck"
+else
+    printf '%s\n' 'No local runtime package: this app ships without a seed index' >&2
+fi
 if test "$embed_runtime" = 1; then
     cp "$runtime_package" "$resources/runtime-package.tar.zst"
 fi

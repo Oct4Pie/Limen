@@ -2,7 +2,9 @@
 
 use limen_app::{
     disk_store::DiskStore,
-    runtime_migration::{MigrationTools, migrate_4_to_5, refresh_5},
+    runtime_migration::{
+        MigrationTools, migrate_4_to_5, refresh_5, refresh_5_indexed, write_seed_index,
+    },
     setup_control::SetupControl,
 };
 use sha2::{Digest, Sha256};
@@ -210,6 +212,188 @@ fn same_version_refresh_preserves_steam_state_in_place_and_skips_warm_start() {
         fs::read(work.path().join("support/preferences.toml")).unwrap(),
         b"saved explicit settings"
     );
+}
+
+/// The seed as the product packs it (one plain ustar member), with its index.
+/// The app finds `zstd` beside its executable; give this test binary one.
+fn indexed_seed(work: &Path, tools: &MigrationTools) -> (PathBuf, PathBuf, String) {
+    let beside = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("zstd");
+    if fs::symlink_metadata(&beside).is_err() {
+        let zstd = std::env::var_os("LIMEN_MIGRATION_ZSTD").map_or_else(
+            || PathBuf::from("/opt/homebrew/opt/zstd/bin/zstd"),
+            PathBuf::from,
+        );
+        // Another test thread may create it first.
+        let _ = symlink(zstd, &beside);
+    }
+    let archive = work.join("seed-ustar.tar.zst");
+    let tar = work.join("seed-ustar.tar");
+    assert!(
+        Command::new("/usr/bin/tar")
+            .args(["--format=ustar", "--no-xattrs", "--no-mac-metadata", "-cf"])
+            .arg(&tar)
+            .arg("-C")
+            .arg(work)
+            .arg("runtime-root.ext4")
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new(&beside)
+            .args(["-q", "-f", "-o"])
+            .arg(&archive)
+            .arg(&tar)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let index = work.join("seed-index.json.zst");
+    let (entries, checked) = write_seed_index(
+        tools,
+        &work.join("runtime-root.ext4"),
+        &archive,
+        &index,
+        &SetupControl::default(),
+    )
+    .unwrap();
+    assert!(entries > 300 && checked > 0, "{entries} {checked}");
+    let hash = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+    (archive, index, hash)
+}
+
+/// Every runtime and personal path the refresh scenarios check, read back.
+fn observed(tools: &MigrationTools, disk: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut paths = vec![
+        "/home/limen/save".to_owned(),
+        "/home/limen/.settings".to_owned(),
+        "/var/lib/limen/proton-prefix/pfx/drive_c/users/steamuser/prefix-marker".to_owned(),
+        "/opt/limen/proton/proton".to_owned(),
+        "/opt/limen/zink/driver".to_owned(),
+        "/usr/sbin/limen-runtime-init".to_owned(),
+        "/usr/local/bin/limen-test".to_owned(),
+    ];
+    paths.extend((0..300).map(|index| format!("/opt/limen/batch/{index}")));
+    paths
+        .into_iter()
+        .map(|path| {
+            let bytes = cat(tools, disk, &path);
+            (path, bytes)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "requires pinned native ext4 tools and disposable build/results root"]
+fn indexed_refresh_never_unpacks_the_seed_and_gives_the_same_disk() {
+    // The unpacking path, as the reference result.
+    let (work, disks, archive, tools) = fixture();
+    fs::write(
+        disks.default_machine_record_path(),
+        b"{\"format_version\":1,\"source_runtime_version\":\"5\"}",
+    )
+    .unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+    let control = SetupControl::with_log(&work.path().join("setup-logs")).unwrap();
+    refresh_5(&disks, &archive, &hash, &tools, &control).unwrap();
+    let log = fs::read_to_string(control.log_path().unwrap().join("output.log")).unwrap();
+    assert!(log.contains("Phase: Unpacking files"), "{log}");
+    let reference = observed(&tools, &disks.default_disk_path());
+
+    // The indexed path on an identical fixture.
+    let (work, disks, _, tools) = fixture();
+    fs::write(
+        disks.default_machine_record_path(),
+        b"{\"format_version\":1,\"source_runtime_version\":\"5\"}",
+    )
+    .unwrap();
+    let (archive, index, hash) = indexed_seed(work.path(), &tools);
+    let control = SetupControl::with_log(&work.path().join("setup-logs")).unwrap();
+    refresh_5_indexed(&disks, &archive, &hash, Some(&index), &tools, &control).unwrap();
+    let log = fs::read_to_string(control.log_path().unwrap().join("output.log")).unwrap();
+    assert!(
+        log.contains("Update read from the compressed seed without unpacking it"),
+        "{log}"
+    );
+    assert!(!log.contains("Phase: Unpacking files"), "{log}");
+    assert!(!log.contains("Seed index not used"), "{log}");
+    assert!(log.contains("Runtime update completed"));
+    assert_eq!(observed(&tools, &disks.default_disk_path()), reference);
+    assert_eq!(
+        cat(
+            &tools,
+            &disks.default_disk_path(),
+            "/opt/limen/proton/proton"
+        ),
+        b"new"
+    );
+}
+
+#[test]
+#[ignore = "requires pinned native ext4 tools and disposable build/results root"]
+fn an_index_that_does_not_verify_falls_back_to_unpacking() {
+    for case in ["other seed", "wrong file hash"] {
+        let (work, disks, _, tools) = fixture();
+        fs::write(
+            disks.default_machine_record_path(),
+            b"{\"format_version\":1,\"source_runtime_version\":\"5\"}",
+        )
+        .unwrap();
+        let (archive, index, hash) = indexed_seed(work.path(), &tools);
+        let zstd = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("zstd");
+        let plain = Command::new(&zstd)
+            .arg("-qdc")
+            .arg(&index)
+            .output()
+            .unwrap();
+        assert!(plain.status.success());
+        let mut text = String::from_utf8(plain.stdout).unwrap();
+        if case == "other seed" {
+            text = text.replace(&hash, &"0".repeat(64));
+        } else {
+            // "new" is the content of /opt/limen/proton/proton in the seed.
+            let real = format!("{:x}", Sha256::digest(b"new"));
+            assert!(text.contains(&real));
+            text = text.replace(
+                &real,
+                &format!("{:x}", Sha256::digest(b"not the seed's bytes")),
+            );
+        }
+        let altered = work.path().join("altered.json");
+        fs::write(&altered, text).unwrap();
+        assert!(
+            Command::new(&zstd)
+                .args(["-q", "-f", "-o"])
+                .arg(&index)
+                .arg(&altered)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let control = SetupControl::with_log(&work.path().join("setup-logs")).unwrap();
+        refresh_5_indexed(&disks, &archive, &hash, Some(&index), &tools, &control).unwrap();
+        let log = fs::read_to_string(control.log_path().unwrap().join("output.log")).unwrap();
+        assert!(log.contains("Seed index not used"), "{case}: {log}");
+        assert!(log.contains("Phase: Unpacking files"), "{case}: {log}");
+        // The disk still gets the seed's real contents, never the index's claim.
+        assert_eq!(
+            cat(
+                &tools,
+                &disks.default_disk_path(),
+                "/opt/limen/proton/proton"
+            ),
+            b"new",
+            "{case}"
+        );
+    }
 }
 
 fn required(name: &str) -> PathBuf {

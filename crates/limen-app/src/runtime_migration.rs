@@ -1180,7 +1180,7 @@ pub fn migrate_4_to_5(
     tools: &MigrationTools,
     control: &SetupControl,
 ) -> Result<PreparedDisk> {
-    update_runtime5(disks, archive, tools, control, None)
+    update_runtime5(disks, archive, tools, control, None, None)
 }
 
 /// Refresh Runtime 5 from a verified seed on the same selected disk.
@@ -1193,6 +1193,27 @@ pub fn refresh_5(
     disks: &DiskStore,
     archive: &Path,
     expected_seed_sha256: &str,
+    tools: &MigrationTools,
+    control: &SetupControl,
+) -> Result<PreparedDisk> {
+    refresh_5_indexed(disks, archive, expected_seed_sha256, None, tools, control)
+}
+
+/// [`refresh_5`] with the seed's file index, when the app ships one.
+///
+/// With an index for exactly this seed the update never unpacks the image:
+/// it compares the installed runtime with the index and copies only the
+/// changed files out of the compressed seed. Without one, or if anything
+/// about it fails to verify before the disk is written, the seed is unpacked
+/// as before.
+///
+/// # Errors
+/// As [`refresh_5`].
+pub fn refresh_5_indexed(
+    disks: &DiskStore,
+    archive: &Path,
+    expected_seed_sha256: &str,
+    seed_index: Option<&Path>,
     tools: &MigrationTools,
     control: &SetupControl,
 ) -> Result<PreparedDisk> {
@@ -1224,7 +1245,14 @@ pub fn refresh_5(
     if hash_phase(archive, control, "Verifying the update")? != expected_seed_sha256 {
         bail!("runtime refresh seed doesn't match the verified package");
     }
-    update_runtime5(disks, archive, tools, control, Some(expected_seed_sha256))
+    update_runtime5(
+        disks,
+        archive,
+        tools,
+        control,
+        Some(expected_seed_sha256),
+        seed_index,
+    )
 }
 
 /// True while a durable update must finish before the machine may boot.
@@ -1345,12 +1373,344 @@ pub fn resume_pending_update(
 
 // One transaction owns the exclusive disk lease from inspection to publication.
 #[allow(clippy::too_many_lines)]
+/// The runtime contents an index records, as an inspection of its seed would
+/// report them.
+///
+/// # Errors
+/// Rejects a path outside the update's owned roots and their ancestors, an
+/// unsafe symlink target or an out-of-range mode, so an index can never make
+/// an update touch more than an inspection of the seed could.
+fn indexed_inspection(index: &crate::seed_index::SeedIndex) -> Result<Inspection> {
+    let ancestors: std::collections::BTreeSet<_> = ROOTS
+        .iter()
+        .flat_map(|root| Path::new(root).ancestors().skip(1))
+        .filter(|path| *path != Path::new("/"))
+        .collect();
+    let mut output = Inspection::default();
+    for entry in &index.entries {
+        let entry_path = Path::new(&entry.path);
+        quote(entry_path)?;
+        let entry_kind = match entry.kind.as_str() {
+            "d" => Entry::Directory,
+            "l" => Entry::Symlink(PathBuf::from(debugfs::link_target(
+                entry
+                    .target
+                    .as_deref()
+                    .context("runtime seed index symlink has no target")?
+                    .as_bytes(),
+            )?)),
+            _ => Entry::File {
+                sha256: entry
+                    .sha256
+                    .clone()
+                    .context("runtime seed index file has no hash")?,
+                mode: entry
+                    .mode
+                    .filter(|mode| *mode <= debugfs::MAX_MODE)
+                    .context("runtime seed index file mode is invalid")?,
+            },
+        };
+        let scaffolding = entry_kind == Entry::Directory && ancestors.contains(entry_path);
+        if !(owned(&entry.path) || scaffolding) {
+            bail!(
+                "runtime seed index names a path outside the runtime: {}",
+                entry.path
+            );
+        }
+        output.owners.insert(
+            entry.path.clone(),
+            Owner {
+                uid: entry.uid,
+                gid: entry.gid,
+            },
+        );
+        output.entries.insert(entry.path.clone(), entry_kind);
+    }
+    Ok(output)
+}
+
+/// The update's contents from the seed index, with the files that differ from
+/// the installed runtime copied out of the compressed seed into `tree`.
+#[allow(clippy::too_many_arguments)] // One call site; each argument is a distinct verified input.
+fn replacement_from_index(
+    archive: &Path,
+    index: &Path,
+    seed_archive_sha256: &str,
+    old: &Inspection,
+    tree: &Path,
+    disk: &Path,
+    backup_size: u64,
+    control: &SetupControl,
+) -> Result<Inspection> {
+    control.phase("Reading the update", 0, false);
+    let index = crate::seed_index::load(index, seed_archive_sha256)?;
+    let replacement = indexed_inspection(&index)?;
+    let changed: Vec<_> = index
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.kind == "f"
+                && old.entries.get(&entry.path) != replacement.entries.get(&entry.path)
+        })
+        .collect();
+    let mut bytes = 0_u64;
+    for entry in &changed {
+        bytes = bytes
+            .checked_add(entry.size.unwrap_or(0))
+            .and_then(|n| n.checked_add(ENTRY_OVERHEAD_BYTES))
+            .context("runtime size overflow")?;
+    }
+    if bytes > MAX_PAYLOAD_BYTES {
+        bail!("runtime files exceed the 8 GiB staging limit; no update can start");
+    }
+    crate::storage_capacity::require_available_bytes(
+        disk,
+        bytes
+            .saturating_add(backup_size)
+            .saturating_add(STAGING_FLOOR_BYTES),
+        "update Limen",
+    )?;
+    fs::create_dir_all(tree)?;
+    let wanted: Vec<_> = changed
+        .iter()
+        .map(|entry| (payload(tree, &entry.path), *entry))
+        .collect();
+    crate::seed_index::extract(archive, &index, &wanted, control)?;
+    for (path, entry) in &wanted {
+        if Some(digest(path, control)?) != entry.sha256 {
+            bail!(
+                "a file read from the seed doesn't match its index: {}",
+                entry.path
+            );
+        }
+    }
+    control.log(&format!(
+        "Update read from the compressed seed without unpacking it: {} changed files, {bytes} bytes staged",
+        wanted.len()
+    ));
+    Ok(replacement)
+}
+
+/// A file's size and its `[file block, image block, blocks]` runs.
+type FileMap = (u64, Vec<[u64; 3]>);
+
+/// Each regular file's size and extent map, checked against the hash the
+/// filesystem reader gave for it.
+fn extent_maps<'a>(
+    tools: &MigrationTools,
+    image: &Path,
+    handle: &fs::File,
+    (block_bytes, image_bytes): (u64, u64),
+    inspection: &'a Inspection,
+    work: &Path,
+    control: &SetupControl,
+) -> Result<BTreeMap<&'a String, FileMap>> {
+    let files: Vec<&String> = inspection
+        .entries
+        .iter()
+        .filter(|(_, entry)| matches!(entry, Entry::File { .. }))
+        .map(|(name, _)| name)
+        .collect();
+    let mut maps: BTreeMap<&String, FileMap> = BTreeMap::new();
+    for group in files.chunks(DUMP_GROUP) {
+        let requests = group
+            .iter()
+            .map(|name| Ok(format!("stat {}", quote(Path::new(name))?)))
+            .collect::<Result<Vec<_>>>()?;
+        for (name, reply) in group
+            .iter()
+            .zip(inspect_batch(tools, image, &requests, work, control)?)
+        {
+            let stat = debugfs::parse_stat(&reply)?
+                .with_context(|| format!("missing runtime inode {name}"))?;
+            if stat.kind != InodeKind::Regular {
+                bail!("runtime inode changed type during indexing: {name}");
+            }
+            let extents: Vec<[u64; 3]> = debugfs::parse_extents(&reply)
+                .with_context(|| format!("no extent map for {name}"))?
+                .into_iter()
+                .map(|extent| [extent.logical, extent.physical, extent.blocks])
+                .collect();
+            let through_map = crate::seed_index::hash_through_extents(
+                handle,
+                block_bytes,
+                stat.size,
+                &extents,
+                image_bytes,
+            )
+            .with_context(|| format!("extent map of {name}"))?;
+            let Some(Entry::File { sha256, .. }) = inspection.entries.get(*name) else {
+                bail!("runtime inode changed type during indexing: {name}");
+            };
+            if &through_map != sha256 {
+                bail!("extent map of {name} doesn't give the bytes the filesystem reader gives");
+            }
+            maps.insert(*name, (stat.size, extents));
+        }
+    }
+    Ok(maps)
+}
+
+/// Write the file index for a sealed seed image; see [`crate::seed_index`].
+///
+/// The image is inspected exactly as an update inspects a seed, so the index
+/// records what that inspection would report. Each file is then read a second
+/// time through its extent map from the raw image, and the two hashes must
+/// agree: the hash the index carries comes from the filesystem reader, never
+/// from the map it is later used to check.
+///
+/// Returns the number of entries, and how many files were then copied out
+/// of the compressed archive and verified.
+///
+/// # Errors
+/// Fails if the image cannot be inspected, a file has no plain extent map, or
+/// the two reads of any file differ.
+pub fn write_seed_index(
+    tools: &MigrationTools,
+    image: &Path,
+    seed_archive: &Path,
+    output: &Path,
+    control: &SetupControl,
+) -> Result<(usize, usize)> {
+    use std::os::unix::fs::FileExt;
+    let directory = output.parent().context("seed index has no directory")?;
+    let work = tempfile::tempdir_in(directory)?;
+    let inspection = inspect(
+        tools,
+        image,
+        &work.path().join("tree"),
+        control,
+        Keep::HashesOnly,
+    )?;
+    let handle = fs::File::open(image)?;
+    let image_bytes = handle.metadata()?.len();
+    let mut superblock = [0_u8; 64];
+    handle.read_exact_at(&mut superblock, 1024)?;
+    let log_block = u32::from_le_bytes([
+        superblock[24],
+        superblock[25],
+        superblock[26],
+        superblock[27],
+    ]);
+    if superblock[56..58] != [0x53, 0xef] || log_block > 6 {
+        bail!("seed image is not an ext4 filesystem");
+    }
+    let block_bytes = 1024_u64 << log_block;
+    let mut maps = extent_maps(
+        tools,
+        image,
+        &handle,
+        (block_bytes, image_bytes),
+        &inspection,
+        work.path(),
+        control,
+    )?;
+    let mut entries = Vec::with_capacity(inspection.entries.len());
+    for (name, entry) in &inspection.entries {
+        let owner = inspection
+            .owners
+            .get(name)
+            .with_context(|| format!("no owner recorded for {name}"))?;
+        let mut record = crate::seed_index::IndexEntry {
+            path: name.clone(),
+            uid: owner.uid,
+            gid: owner.gid,
+            kind: "d".into(),
+            target: None,
+            mode: None,
+            size: None,
+            sha256: None,
+            extents: Vec::new(),
+        };
+        match entry {
+            Entry::Directory => {}
+            Entry::Symlink(target) => {
+                record.kind = "l".into();
+                record.target = Some(target.to_string_lossy().into_owned());
+            }
+            Entry::File { sha256, mode } => {
+                let (size, extents) = maps.remove(name).context("file has no extent map")?;
+                record.kind = "f".into();
+                record.mode = Some(*mode);
+                record.size = Some(size);
+                record.sha256 = Some(sha256.clone());
+                record.extents = extents;
+            }
+        }
+        entries.push(record);
+    }
+    let seed_archive_sha256 = digest(seed_archive, control)?;
+    let index = crate::seed_index::SeedIndex {
+        format_version: crate::seed_index::FORMAT_VERSION,
+        seed_archive_sha256: seed_archive_sha256.clone(),
+        image_bytes,
+        block_bytes,
+        entries,
+    };
+    index.validate(&seed_archive_sha256)?;
+    // What an update will derive from this index must be what the inspection saw.
+    let derived = indexed_inspection(&index)?;
+    if derived.entries != inspection.entries || derived.owners != inspection.owners {
+        bail!("seed index doesn't reproduce the seed's inspection");
+    }
+    let checked = verify_extraction(seed_archive, &index, work.path(), control)?;
+    crate::seed_index::store(&index, output)?;
+    Ok((index.entries.len(), checked))
+}
+
+/// Prove on this seed what an update will do with its index: copy a spread of
+/// files (every 37th, and every file with a hole, up to 512 MiB) out of the
+/// compressed archive and compare each with its recorded hash. This reads the
+/// real archive framing, so a seed packed in a way the app cannot stream
+/// fails the build instead of an update.
+fn verify_extraction(
+    seed_archive: &Path,
+    index: &crate::seed_index::SeedIndex,
+    work: &Path,
+    control: &SetupControl,
+) -> Result<usize> {
+    let tree = work.join("extraction-check");
+    fs::create_dir_all(&tree)?;
+    let mut budget = 512_u64 * 1024 * 1024;
+    let mut wanted = Vec::new();
+    for (number, entry) in index
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == "f")
+        .enumerate()
+    {
+        let size = entry.size.unwrap_or(0);
+        let mut next = 0_u64;
+        let holes = entry.extents.iter().any(|[logical, _, blocks]| {
+            let gap = *logical != next;
+            next = logical + blocks;
+            gap
+        });
+        if (number % 37 == 0 || holes) && size <= budget {
+            budget -= size;
+            wanted.push((payload(&tree, &entry.path), entry));
+        }
+    }
+    crate::seed_index::extract(seed_archive, index, &wanted, control)?;
+    for (path, entry) in &wanted {
+        if Some(digest(path, control)?) != entry.sha256 {
+            bail!(
+                "{} read from the compressed seed doesn't match its index",
+                entry.path
+            );
+        }
+    }
+    Ok(wanted.len())
+}
+
+#[allow(clippy::too_many_lines)] // One ordered preparation: each step's checkpoint depends on the one before.
 fn update_runtime5(
     disks: &DiskStore,
     archive: &Path,
     tools: &MigrationTools,
     control: &SetupControl,
     refresh_seed: Option<&str>,
+    seed_index: Option<&Path>,
 ) -> Result<PreparedDisk> {
     resume_pending_update(disks, tools, control)?;
     let source_version = disks
@@ -1384,17 +1744,24 @@ fn update_runtime5(
     let seed_size =
         crate::disk_store::guest_seed_space_estimate(archive, seed_logical, &original, control)?;
     let backup_size = crate::machine_storage::new_backup_budget(disks, &original)?;
-    // The seed must fit up front. Each later extraction checks its own real
-    // size before writing, and only the replacement payload is kept: the old
-    // runtime and the verification passes keep hashes, and the seed is
-    // removed once the payload is out. A fixed 2 x 8 GiB payload bound here
-    // asked an 8 GB Air for 22.6 GB.
+    // Each later extraction checks its own real size before writing, and
+    // only the replacement payload is kept: the old runtime and the
+    // verification passes keep hashes. A fixed 2 x 8 GiB payload bound here
+    // asked an 8 GB Air for 22.6 GB. Without a seed index the unpacked seed
+    // must also fit; with one the seed is never unpacked, and the changed
+    // files are sized once they are known. Requiring the seed's 4.9 GB
+    // regardless stopped a 1 MB update at 5.7 GB free.
+    let seed_requirement = seed_size
+        .checked_add(backup_size)
+        .and_then(|n| n.checked_add(STAGING_FLOOR_BYTES))
+        .context("runtime update storage estimate overflow")?;
     crate::storage_capacity::require_available_bytes(
         &original,
-        seed_size
-            .checked_add(backup_size)
-            .and_then(|n| n.checked_add(STAGING_FLOOR_BYTES))
-            .context("runtime update storage estimate overflow")?,
+        if seed_index.is_some() {
+            backup_size.saturating_add(STAGING_FLOOR_BYTES)
+        } else {
+            seed_requirement
+        },
         "update Limen",
     )?;
     // An interrupted preparation has no intent and has never written the disk.
@@ -1412,12 +1779,6 @@ fn update_runtime5(
     crate::private_storage::private_dir(&stage)?;
     fs::write(stage.join(".limen-update-staging"), b"1\n")?;
     let preparation = (|| -> Result<UpdateIntent> {
-        let seed_store = DiskStore::new(stage.join("seed"))?;
-        let seed = match seed_store.prepare_default_disk_with_control(archive, "5", control)? {
-            PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path,
-        };
-        control.phase("Checking the update", 0, false);
-        check(tools, &seed, control)?;
         // Hash the installed runtime first, keeping no files; then keep only
         // the update's files that differ from it. Apply writes nothing else.
         control.phase("Reading installed files", 0, false);
@@ -1430,16 +1791,56 @@ fn update_runtime5(
         )?;
         control.checkpoint("existing runtime inspected")?;
         crate::storage_retention::clear_inspection(&stage.join("old"))?;
-        control.phase("Reading the update", 0, false);
-        let replacement = inspect(
-            tools,
-            &seed,
-            &stage.join("new"),
-            control,
-            Keep::ChangedFrom(&old.entries),
-        )?;
+        let indexed = match seed_index {
+            Some(index) => match replacement_from_index(
+                archive,
+                index,
+                &seed_archive_sha256,
+                &old,
+                &stage.join("new"),
+                &original,
+                backup_size,
+                control,
+            ) {
+                Ok(replacement) => Some(replacement),
+                Err(error) => {
+                    control.check_cancelled()?;
+                    // Nothing but staging was written. Unpack the seed instead.
+                    control.log(&format!("Seed index not used: {error:#}"));
+                    if stage.join("new").try_exists()? {
+                        fs::remove_dir_all(stage.join("new"))?;
+                    }
+                    None
+                }
+            },
+            None => None,
+        };
+        let replacement = if let Some(replacement) = indexed {
+            replacement
+        } else {
+            crate::storage_capacity::require_available_bytes(
+                &original,
+                seed_requirement,
+                "update Limen",
+            )?;
+            let seed_store = DiskStore::new(stage.join("seed"))?;
+            let seed = match seed_store.prepare_default_disk_with_control(archive, "5", control)? {
+                PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path,
+            };
+            control.phase("Checking the update", 0, false);
+            check(tools, &seed, control)?;
+            control.phase("Reading the update", 0, false);
+            let replacement = inspect(
+                tools,
+                &seed,
+                &stage.join("new"),
+                control,
+                Keep::ChangedFrom(&old.entries),
+            )?;
+            crate::storage_retention::clear_seed(&stage.join("seed"))?;
+            replacement
+        };
         control.checkpoint("replacement payload extracted")?;
-        crate::storage_retention::clear_seed(&stage.join("seed"))?;
         if !replacement
             .entries
             .contains_key("/usr/sbin/limen-runtime-init")

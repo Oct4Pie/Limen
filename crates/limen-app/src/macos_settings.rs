@@ -2511,6 +2511,7 @@ impl AppDelegate {
                 debugfs: self.ivars().resources.debugfs(),
                 e2fsck: self.ivars().resources.e2fsck(),
             };
+            let seed_index = self.ivars().resources.runtime_seed_index();
             let (sender, receiver) = sync_channel(1);
             let control = SetupControl::with_log(&disks.session_logs_root())?;
             let worker_control = control.clone();
@@ -2570,10 +2571,11 @@ impl AppDelegate {
                         &worker_control,
                     )?;
                     if runtime.version() == "5" {
-                        prepared = limen_app::runtime_migration::refresh_5(
+                        prepared = limen_app::runtime_migration::refresh_5_indexed(
                             &disks,
                             &runtime.guest_seed(),
                             &runtime.guest_seed_sha256()?,
+                            seed_index.as_deref(),
                             &migration_tools,
                             &worker_control,
                         )?;

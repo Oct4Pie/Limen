@@ -102,6 +102,18 @@ impl BundleResources {
             .join("Resources/config/runtime-requirement.json")
     }
 
+    /// The file index of this app's exact runtime seed, when the build made
+    /// one. With it an in-place update never unpacks the seed image.
+    #[must_use]
+    pub fn runtime_seed_index(&self) -> Option<PathBuf> {
+        let path = self
+            .contents
+            .join("Resources/config/runtime-seed-index.json.zst");
+        std::fs::symlink_metadata(&path)
+            .is_ok_and(|metadata| metadata.is_file())
+            .then_some(path)
+    }
+
     #[must_use]
     pub fn e2fsck(&self) -> PathBuf {
         self.contents.join("Resources/ext4-tools/bin/e2fsck")

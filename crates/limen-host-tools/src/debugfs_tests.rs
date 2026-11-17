@@ -428,3 +428,54 @@ fn offline_reads_are_bounded_to_regular_files() {
         64 * 1024
     );
 }
+
+#[test]
+fn extents_keep_holes_and_skip_tree_blocks() {
+    let body = "Inode: 12   Type: regular    Mode:  0644   Flags: 0x80000\n\
+        Inode checksum: 0xdb2e74fb\nEXTENTS:\n\
+        (ETB0):197922, (0):197571, (16-352):197572-197908, (368-369):197909-197910\n";
+    assert_eq!(
+        parse_extents(body).unwrap(),
+        vec![
+            Extent {
+                logical: 0,
+                physical: 197_571,
+                blocks: 1
+            },
+            Extent {
+                logical: 16,
+                physical: 197_572,
+                blocks: 337
+            },
+            Extent {
+                logical: 368,
+                physical: 197_909,
+                blocks: 2
+            },
+        ]
+    );
+    // An empty file and a fast symlink have no data blocks.
+    assert_eq!(parse_extents("Inode: 5\nEXTENTS:\n").unwrap(), vec![]);
+    assert_eq!(
+        parse_extents("Inode: 5\nFast link dest: \"x\"\n").unwrap(),
+        vec![]
+    );
+}
+
+#[test]
+fn extents_fail_closed_on_anything_but_plain_initialized_runs() {
+    for list in [
+        "(0-5 [uninit]):100-105",
+        "(0-5):100-104",
+        "(5-0):100-105",
+        "(0-5):100-105, (3-9):200-206",
+        "(IND):77",
+        "(0-x):1-2",
+        "0-5:100-105",
+        "(0-5):+100-105",
+    ] {
+        let body = format!("Inode: 5\nEXTENTS:\n{list}\n");
+        assert!(parse_extents(&body).is_err(), "{list}");
+    }
+    assert!(parse_extents("Inode: 5\nBLOCKS:\n(0-11):100-111\n").is_err());
+}
