@@ -1,16 +1,24 @@
-"""Live-session profiling toolkit: log parsing, fps, worker choice, traces, A/B rules."""
+"""Live-session profiling toolkit: log parsing, fps, worker choice, traces, A/B rules,
+memory, frames, shader compilation and the standalone kit."""
 import argparse
+import ast
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
+import zlib
 
-import limen_profile as lp
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build_profile_kit  # noqa: E402
+import limen_profile as lp  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures/limen_profile'
 
@@ -209,6 +217,16 @@ INTERVALS_XML = '''<?xml version="1.0"?>
 '''
 
 
+class GpuTraceWithoutXcode(unittest.TestCase):
+    def test_refuses_before_touching_the_session(self):
+        args = argparse.Namespace(from_xml=None)
+        with patch.object(lp, 'xctrace_available', return_value=False), \
+                patch.object(lp, 'Session', side_effect=AssertionError('no session needed')):
+            with self.assertRaises(SystemExit) as raised:
+                lp.cmd_gpu_trace(args)
+        self.assertIn('needs Xcode', str(raised.exception))
+
+
 class GpuIntervals(unittest.TestCase):
     def test_summary(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -266,6 +284,7 @@ class GpuTraceCommand(unittest.TestCase):
                 from_xml=None, worker=None, fps=None, top=5, min_free_gib=1, out=str(out), name=None,
                 label='t', keep_xml=False, delete_trace=False, seconds=3.0)
             with patch.object(lp, 'Session', FakeSession), patch.object(lp, 'frontmost', return_value=(1, 'Limen')), \
+                    patch.object(lp, 'xctrace_available', return_value=True), \
                     patch.object(lp, 'free_gib', return_value=500.0), patch.object(lp, 'temp_dirs', return_value={temp}), \
                     patch.object(lp, 'run', return_value=''), patch.object(lp.subprocess, 'run', fake_run), \
                     patch.object(lp, 'export_intervals', fake_export), redirect_stdout(io.StringIO()):
@@ -420,6 +439,625 @@ class GuestParsing(unittest.TestCase):
         self.assertEqual(sorted(lp.debug_findings(env)),
                          ['DXVK_HUD=fps', 'VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation', 'WINEDEBUG=warn+seh,err+all'])
         self.assertEqual(lp.launch_option_findings('-vulkan -dx11'), [])
+
+
+# ---------------------------------------------------------------- memory
+
+VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                   %d.
+Pages active:                                 100000.
+Pages inactive:                                50000.
+Pages speculative:                              1000.
+Pages wired down:                              40000.
+Pages purgeable:                                 500.
+"Translation faults":                    19142279219.
+File-backed pages:                             60000.
+Anonymous pages:                               90000.
+Pages stored in compressor:                   %d.
+Pages occupied by compressor:                 %d.
+Decompressions:                               %d.
+Compressions:                                 %d.
+Pageins:                                      534590.
+Pageouts:                                      11249.
+Swapins:                                      %d.
+Swapouts:                                     %d.
+"""
+
+
+def host_snapshot(t, free, stored, compressor, decompressions, compressions, swapins, swapouts, swap_used,
+                  disk, level=1):
+    page, vm = lp.parse_vm_stat(VM_STAT % (free, stored, compressor, decompressions, compressions, swapins, swapouts))
+    return dict(t=t, page_size=page, vm=vm, pressure_level=level, free_percent=40,
+                swap=dict(total_mib=4096.0, used_mib=swap_used), disk_free_gib=disk,
+                gpu=dict(in_use_mib=500.0, allocated_mib=900.0, driver_mib=10.0))
+
+
+class HostMemory(unittest.TestCase):
+    def test_vm_stat_and_swapusage(self):
+        page, vm = lp.parse_vm_stat(VM_STAT % (1, 2, 3, 4, 5, 6, 7))
+        self.assertEqual(page, 16384)
+        self.assertEqual((vm['Pages free'], vm['Translation faults'], vm['Swapouts']), (1, 19142279219, 7))
+        self.assertEqual(lp.parse_swapusage('total = 2048.00M  used = 1234.44M  free = 813.56M  (encrypted)'),
+                         dict(total_mib=2048.0, used_mib=1234.4, free_mib=813.6))
+        self.assertEqual(lp.parse_swapusage('total = 3.00G  used = 512.00K  free = 3.00G')['total_mib'], 3072.0)
+
+    def test_window_summary_and_flags(self):
+        snapshots = [host_snapshot(0, 6400, 64000, 32000, 1000, 2000, 0, 0, 1000.0, 7.5),
+                     host_snapshot(5, 3200, 70000, 40000, 51000, 4000, 1000, 2000, 1500.0, 6.0, level=2),
+                     host_snapshot(10, 4800, 80000, 48000, 101000, 6000, 2000, 4000, 2600.0, 1.3, level=4)]
+        host = lp.summarize_host_memory(snapshots, memsize=8 * 1024 ** 3)
+        self.assertEqual(host['memsize_gib'], 8.0)
+        self.assertEqual(host['rates']['decompressions_per_s'], 10000.0)
+        self.assertEqual(host['rates']['swapins_per_s'], 200.0)
+        self.assertEqual(host['swap_used_mib']['delta'], 1600.0)
+        self.assertEqual(host['compressor_mib']['end'], 750.0)  # 48000 pages * 16 KiB
+        self.assertEqual(host['free_mib']['min'], 50.0)
+        self.assertEqual(host['pressure'], dict(start='normal', end='critical', worst='critical'))
+        self.assertEqual(host['disk_free_gib']['delta'], -6.2)
+        problems = ' | '.join(lp.host_memory_problems(host))
+        for text in ('swap grew by 1600 MiB', '200 pages/s back from swap', 'pressure reached critical',
+                     'only 1.3 GiB free disk', 'free disk fell by 6.2 GiB'):
+            self.assertIn(text, problems)
+        calm = lp.summarize_host_memory([snapshots[0], dict(snapshots[0], t=10)])
+        self.assertEqual(lp.host_memory_problems(calm), ['only 7.5 GiB free disk: macOS swap files grow on this '
+                                                         'disk (an 8 GB Mac fell from 7.5 to 1.3 GB free while a '
+                                                         'game ran)'])
+
+    def test_rusage_layout(self):
+        values = list(range(29))
+        values[6], values[7], values[28] = 400 * lp.MIB, 1500 * lp.MIB, 1600 * lp.MIB
+        raw = b'u' * 16 + struct.pack('<29Q', *values) + b'\0' * 64
+        self.assertEqual(lp.parse_rusage_v4(raw), dict(resident=400 * lp.MIB, footprint=1500 * lp.MIB,
+                                                       lifetime_max_footprint=1600 * lp.MIB))
+
+    def test_rusage_of_this_process(self):
+        if sys.platform != 'darwin':
+            self.skipTest('proc_pid_rusage is macOS only')
+        usage = lp.rusage(os.getpid())
+        self.assertGreater(usage['footprint'], 0)
+        self.assertGreaterEqual(usage['lifetime_max_footprint'], usage['footprint'])
+
+    def test_configured_memory(self):
+        argv = ['limen-vmm', 'hvf-boot', '--command-line', 'console=ttyAMA0 limen.graphics_memory_mib=1536 rw',
+                '--memory-mib', '4096', '--cpus', '4']
+        self.assertEqual(lp.configured_memory(argv), dict(guest_memory_mib=4096, graphics_memory_mib=1536, cpus=4))
+        split = ['limen-vmm', '--command-line', 'console=ttyAMA0', 'limen.graphics_memory_mib=1024', '--memory-mib', '3072']
+        self.assertEqual(lp.configured_memory(split)['graphics_memory_mib'], 1024)
+        self.assertEqual(lp.configured_memory([]), dict(guest_memory_mib=None, graphics_memory_mib=None, cpus=None))
+
+    def test_free_page_reporting(self):
+        lines = (FIXTURES / 'pipelines.log').read_text().splitlines()
+        before, after = lines[:5], lines[5:]
+        result = lp.free_page_reporting(before, after)
+        self.assertEqual(result['latest']['returned_bytes'], 1231028224)
+        self.assertEqual(result['returned_gib'], 1.15)
+        self.assertEqual(result['returned_during_window_gib'], 1.03)
+        self.assertNotIn('returned_during_window_gib', lp.free_page_reporting(lines))
+        self.assertIsNone(lp.free_page_reporting(['nothing here']))
+        refused = lp.free_page_reporting(['LIMEN_FREE_PAGE_REPORTING:refused:hv_vm_unmap failed'])
+        self.assertEqual(refused['refused_messages'], ['hv_vm_unmap failed'])
+
+    def test_footprint_summary(self):
+        rows = [dict(pid=1, role='vmm', label='VMM'), dict(pid=2, role='renderer', label='renderer a'),
+                dict(pid=3, role='renderer', label='renderer b'), dict(pid=4, role='app', label='gone')]
+
+        def usage(mib, peak=None):
+            return dict(footprint=mib * lp.MIB, resident=mib * lp.MIB // 2, lifetime_max_footprint=(peak or mib) * lp.MIB)
+        samples = [{1: usage(1000), 2: usage(200), 3: usage(50)}, {1: usage(4400, 4500), 2: usage(1500), 3: usage(40)}]
+        result = lp.summarize_footprints(rows, samples)
+        self.assertEqual([p['pid'] for p in result['processes']], [1, 2, 3])
+        vmm = result['processes'][0]
+        self.assertEqual((vmm['footprint_mib'], vmm['footprint_delta_mib'], vmm['lifetime_max_footprint_mib']),
+                         (4400.0, 3400.0, 4500.0))
+        self.assertEqual(result['processes'][2]['window_max_footprint_mib'], 50.0)
+        self.assertEqual(result['by_role']['renderer'], dict(footprint_mib=1540.0, resident_mib=770.0, count=2))
+        self.assertEqual(result['total_footprint_mib'], 5940.0)
+
+    def test_limen_processes_are_labeled(self):
+        table = {10: dict(pid=10, ppid=1, comm='/A/Limen.app/Contents/MacOS/Limen', name='Limen'),
+                 11: dict(pid=11, ppid=10, comm='/A/Limen.app/Contents/MacOS/limen-vmm', name='limen-vmm'),
+                 12: dict(pid=12, ppid=11, comm='/A/Limen.app/Contents/MacOS/virgl_render_server', name='virgl_render_server'),
+                 13: dict(pid=13, ppid=12, comm='/A/Limen.app/Contents/MacOS/virgl_render_server', name='virgl_render_server'),
+                 14: dict(pid=14, ppid=13, comm='/A/Limen.app/Contents/MacOS/limen-msc-compile-worker',
+                          name='limen-msc-compile-worker'),
+                 15: dict(pid=15, ppid=1, comm='/A/Limen.app/Contents/XPCServices/LimenVMMService.xpc/Contents/MacOS/limen-vmm-service',
+                          name='limen-vmm-service'),
+                 16: dict(pid=16, ppid=1, comm='/usr/bin/other', name='other')}
+
+        class FakeSession:
+            app, vmm, bundle = 10, 11, '/A/Limen.app'
+
+            def __init__(self):
+                self.table = table
+
+            def _args(self, pid):
+                return (['virgl_render_server', '--worker-context-name', 'limen-lane=kosmickrisp:game.exe'] if pid == 13
+                        else ['virgl_render_server']), {}
+        rows = {r['pid']: (r['role'], r['label']) for r in lp.limen_processes(FakeSession())}
+        self.assertEqual(rows, {10: ('app', 'Limen app'), 11: ('vmm', 'VMM (Linux memory)'),
+                                12: ('renderer-server', 'render server'),
+                                13: ('renderer', 'renderer limen-lane=kosmickrisp:game.exe'),
+                                14: ('compiler', 'shader converter worker'),
+                                15: ('xpc', 'limen-vmm-service')})
+        self.assertEqual(lp.bundle_of('/A/Limen.app/Contents/MacOS/Limen'), '/A/Limen.app')
+        self.assertIsNone(lp.bundle_of('/sbin/launchd'))
+
+
+class GuestMemory(unittest.TestCase):
+    def setUp(self):
+        self.parsed = lp.parse_guest_memory((FIXTURES / 'guest-memory.txt').read_text())
+
+    def test_components(self):
+        self.assertTrue(self.parsed['complete'])
+        guest = lp.guest_memory_breakdown(self.parsed)
+        components = {name: item['pss_mib'] for name, item in guest['components'].items()}
+        self.assertEqual(components, {'game': 400.0, 'Steam client': 300.0, 'Steam web UI': 200.0,
+                                      'Wine/Proton': 105.0, 'desktop': 70.0, 'Limen services': 30.0,
+                                      'audio': 10.0, 'other': 1.0})
+        self.assertEqual(list(guest['components'])[0], 'game')
+        self.assertEqual(guest['components']['game']['swap_pss_mib'], 100.0)
+        m = guest['meminfo_mib']
+        self.assertEqual((m['total'], m['available'], m['page_cache'], m['kernel'], m['swap_used'], m['zram_ram']),
+                         (3918, 300, 2010, 130, 1000, 272))
+        self.assertEqual(guest['zram'][0], dict(device='zram0', disksize_mib=5920, stored_mib=1024,
+                                                compressed_mib=256, ram_used_mib=272))
+        self.assertEqual(guest['graphics_memory_mib'], 2048)
+        self.assertEqual(guest['psi']['some']['avg10'], 12.5)
+        self.assertEqual(guest['top'][0]['comm'], 'TmForever.exe')
+
+    def test_problems(self):
+        problems = ' | '.join(lp.guest_memory_problems(lp.guest_memory_breakdown(self.parsed)))
+        self.assertIn('only 300 MiB of 3918 MiB available', problems)
+        self.assertIn('compressed 1024 MiB into zram', problems)
+        self.assertIn('stalled on memory 12%', problems)
+        self.assertNotIn('OOM', problems)
+
+    def test_classification(self):
+        cases = {('FEXInterpreter', '/usr/bin/FEXInterpreter /home/limen/.local/share/Steam/ubuntu12_32/steam'): 'Steam client',
+                 ('steamwebhelper', '/x/steamwebhelper --type=gpu'): 'Steam web UI',
+                 ('game.exe', 'Z:\\\\g\\\\game.exe -dx11'): 'game',
+                 ('explorer.exe', 'C:\\\\windows\\\\explorer.exe /desktop'): 'Wine/Proton',
+                 ('FEXServer', '/usr/bin/FEXServer'): 'Wine/Proton',
+                 ('wireplumber', '/usr/bin/wireplumber'): 'audio',
+                 ('waybar', 'waybar -c /etc/limen/waybar'): 'desktop',
+                 ('python3', '/usr/bin/python3 /opt/limen/bin/limen-telemetry'): 'Limen services',
+                 ('sshd', 'sshd: limen@notty'): 'other'}
+        for (comm, command), expected in cases.items():
+            self.assertEqual(lp.guest_component(comm, command), expected, comm)
+
+
+class MemoryCommand(unittest.TestCase):
+    def test_flow_with_fakes(self):
+        snapshots = iter([host_snapshot(0, 6400, 64000, 32000, 0, 0, 0, 0, 1000.0, 50.0),
+                          host_snapshot(2, 6400, 64000, 32000, 2000, 0, 0, 0, 1100.0, 50.0)])
+        with tempfile.TemporaryDirectory() as raw:
+            session_dir = Path(raw)
+            (session_dir / 'output.log').write_text('')
+
+            class FakeSession:
+                warnings, session, vmm = [], session_dir, 11
+                vmm_argv = ['limen-vmm', '--memory-mib', '4096', '--cpus', '4', '--command-line', 'rw']
+                lines = ['LIMEN_FREE_PAGE_REPORTING:reports=1:reported_bytes=1073741824:returned_bytes=1073741824:refused_bytes=0']
+
+                def identity(self):
+                    return dict(host={'model': 'Mac14,2'}, guest_app='steam_app_11020')
+
+            def guest(session, remote, script, timeout=60):
+                self.assertIn('smaps_rollup', script)
+                return (FIXTURES / 'guest-memory.txt').read_text()
+            args = argparse.Namespace(seconds=0.0, interval=1.0, no_guest=False, label='air',
+                                      json=str(session_dir / 'memory.json'))
+            with patch.object(lp, 'optional_session', return_value=(FakeSession(), None)), \
+                    patch.object(lp, 'host_memory_snapshot', side_effect=lambda: next(snapshots)), \
+                    patch.object(lp, 'limen_processes', return_value=[dict(pid=11, role='vmm', label='VMM')]), \
+                    patch.object(lp, 'sample_footprints', return_value={11: dict(footprint=lp.MIB * 4400, resident=lp.MIB * 400,
+                                                                                lifetime_max_footprint=lp.MIB * 4400)}), \
+                    patch.object(lp, 'sysctl_int', return_value=8 * 1024 ** 3), \
+                    patch.object(lp, 'gpu_identity', return_value={'model': 'Apple M2'}), \
+                    patch.object(lp, 'guest_run', guest), patch.object(lp.time, 'sleep'), \
+                    redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(lp.cmd_memory(args), 0)
+            result = json.loads((session_dir / 'memory.json').read_text())
+        self.assertEqual(result['kind'], 'memory')
+        self.assertEqual(result['configured'], dict(guest_memory_mib=4096, graphics_memory_mib=2048, cpus=4))
+        self.assertEqual(result['limen']['total_footprint_mib'], 4400.0)
+        self.assertEqual(result['free_page_reporting']['returned_gib'], 1.0)
+        self.assertEqual(result['guest']['components']['game']['pss_mib'], 400.0)
+        self.assertTrue(any('available' in p for p in result['problems']))
+        self.assertIn('Linux: total 3918 MiB', printed.getvalue())
+
+    def test_without_session_or_ssh(self):
+        snapshot = host_snapshot(0, 6400, 64000, 32000, 0, 0, 0, 0, 1000.0, 50.0)
+        args = argparse.Namespace(seconds=0.0, interval=1.0, no_guest=False, label=None, json=None)
+        with patch.object(lp, 'optional_session', return_value=(None, 'No running Limen VMM.')), \
+                patch.object(lp, 'host_memory_snapshot', return_value=snapshot), \
+                patch.object(lp, 'sysctl_int', return_value=None), patch.object(lp, 'gpu_identity', return_value={}), \
+                redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(lp.cmd_memory(args), 0)
+        self.assertIn('Host figures only', printed.getvalue())
+
+        class NoSsh:
+            ssh_port, app_state = None, Path('/nonexistent')
+        with self.assertRaises(lp.GuestUnavailable):
+            lp.guest_run(NoSsh(), ['sh', '-s'], '')
+
+
+def memory_result(**configured):
+    base = dict(guest_memory_mib=4096, graphics_memory_mib=2048, cpus=4)
+    base.update(configured)
+    host = dict(seconds=60.0, memsize_gib=8.0, swap_used_mib=dict(start=1000.0, end=2000.0, delta=1000.0),
+                rates=dict(swapins_per_s=10.0, swapouts_per_s=20.0, decompressions_per_s=3000.0, compressions_per_s=1.0),
+                compressor_mib=dict(end=900.0), free_mib=dict(min=60.0), disk_free_gib=dict(min=5.0),
+                gpu_memory=dict(in_use_mib=700.0))
+    identity = dict(host={'model': 'Mac14,2'}, guest_app='steam_app_11020', display_size='1280x720',
+                    game_worker_driver=['/a/libvulkan_kosmickrisp.dylib'], stack={'Selected stack': 'x'},
+                    runtime='r', app_bundle='/A.app', game_worker_env={})
+    return dict(kind='memory', host=host, identity=identity, configured=base,
+                limen=dict(total_footprint_mib=5000.0, by_role=dict(vmm=dict(footprint_mib=4400.0))),
+                guest=dict(meminfo_mib=dict(available=300), components={'game': dict(pss_mib=400.0)}),
+                free_page_reporting=dict(returned_gib=1.5))
+
+
+class MemoryCompare(unittest.TestCase):
+    def test_rules(self):
+        self.assertEqual(lp.memory_compare_rules(memory_result(), memory_result()), ([], []))
+        refusals, _ = lp.memory_compare_rules(memory_result(), memory_result(guest_memory_mib=3072))
+        self.assertEqual(len(refusals), 1)
+        self.assertIn('guest_memory differs: 4096 vs 3072', refusals[0])
+        refusals, warnings = lp.memory_compare_rules(memory_result(), memory_result(graphics_memory_mib=1024),
+                                                     allow={'graphics_memory'})
+        self.assertEqual(refusals, [])
+        self.assertIn('graphics_memory differs', warnings[0])
+        hostless = dict(memory_result(), identity=None)
+        refusals, _ = lp.memory_compare_rules(memory_result(), hostless)
+        self.assertIn('host figures only', refusals[0])
+        other_driver = memory_result()
+        other_driver['identity'] = dict(other_driver['identity'], game_worker_driver=['/b/libvulkan_kosmickrisp.dylib'])
+        refusals, _ = lp.memory_compare_rules(memory_result(), other_driver)
+        self.assertIn('driver differs', refusals[0])
+
+    def test_rows_and_command(self):
+        rows = lp.memory_rows(memory_result())
+        self.assertEqual((rows['swap growth MiB'], rows['vmm footprint MiB'], rows['Linux game MiB'],
+                          rows['free-page returned GiB']), (1000.0, 4400.0, 400.0, 1.5))
+        with tempfile.TemporaryDirectory() as raw:
+            a, b, s = Path(raw) / 'a.json', Path(raw) / 'b.json', Path(raw) / 's.json'
+            a.write_text(json.dumps(memory_result()))
+            b.write_text(json.dumps(memory_result(guest_memory_mib=3072)))
+            s.write_text(json.dumps(sample()))
+            args = argparse.Namespace(a=str(a), b=str(b), allow=None, force=False)
+            with redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(lp.cmd_compare(args), 2)
+            self.assertIn('REFUSED: guest_memory differs', printed.getvalue())
+            args.allow = ['guest_memory']
+            with redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(lp.cmd_compare(args), 0)
+            self.assertIn('swapins/s', printed.getvalue())
+            with self.assertRaises(SystemExit):
+                lp.cmd_compare(argparse.Namespace(a=str(a), b=str(s), allow=None, force=False))
+
+
+# ---------------------------------------------------------------- frame
+
+def image(width, height, black=(), fill=(90, 120, 30)):
+    """r, g, b planes of a solid image with the given black pixels."""
+    n = width * height
+    r, g, b = bytearray([fill[0]] * n), bytearray([fill[1]] * n), bytearray([fill[2]] * n)
+    for x, y in black:
+        i = y * width + x
+        r[i] = g[i] = b[i] = 0
+    return width, height, bytes(r), bytes(g), bytes(b)
+
+
+def filtered_png(width, height, rgb, filters):
+    """A PNG whose rows use the given filter types (to test the reader's unfiltering)."""
+    stride, raw, previous = width * 3, bytearray(), bytearray(width * 3)
+    for y in range(height):
+        line = rgb[y * stride:(y + 1) * stride]
+        kind = filters[y % len(filters)]
+        out = bytearray(stride)
+        for i in range(stride):
+            a = line[i - 3] if i >= 3 else 0
+            b, c = previous[i], previous[i - 3] if i >= 3 else 0
+            if kind == 0:
+                predictor = 0
+            elif kind == 1:
+                predictor = a
+            elif kind == 2:
+                predictor = b
+            elif kind == 3:
+                predictor = (a + b) >> 1
+            else:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                predictor = a if pa <= pb and pa <= pc else b if pb <= pc else c
+            out[i] = (line[i] - predictor) & 0xff
+        raw += bytes([kind]) + out
+        previous = bytearray(line)
+    return (b'\x89PNG\r\n\x1a\n' + lp.png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+            + lp.png_chunk(b'IDAT', zlib.compress(bytes(raw))) + lp.png_chunk(b'IEND', b''))
+
+
+class FrameAnalysis(unittest.TestCase):
+    def test_isolated_black_pixels(self):
+        # (5,5) isolated; (10,10)+(11,10) a pair (not isolated); (0,3) on the border (not counted).
+        stats = lp.frame_stats(*image(20, 16, black=[(5, 5), (10, 10), (11, 10), (0, 3)]))
+        self.assertEqual((stats['black'], stats['isolated_black'], stats['isolated_examples']), (4, 1, [[5, 5]]))
+        self.assertFalse(stats['fully_black'] or stats['uniform'])
+        self.assertEqual(stats['dominant_color'], [90, 120, 30])
+        self.assertTrue(any('isolated exact-black' in f for f in stats['findings']))  # 1 of 320 pixels
+
+    def test_black_and_uniform_frames(self):
+        black = lp.frame_stats(*image(8, 8, fill=(0, 0, 0)))
+        self.assertTrue(black['fully_black'] and black['uniform'])
+        self.assertEqual((black['isolated_black'], black['findings']), (0, ['fully black frame']))
+        grey = lp.frame_stats(*image(8, 8, fill=(40, 40, 40)))
+        self.assertEqual(grey['findings'], ['uniform frame: every pixel is [40, 40, 40]'])
+        self.assertEqual(grey['mean_luma'], 40.0)
+
+    def test_png_roundtrip_and_filters(self):
+        width, height, r, g, b = image(7, 6, black=[(3, 3)], fill=(200, 17, 99))
+        rgb = lp.interleave(r, g, b)
+        for index in range(len(rgb)):  # a gradient so every filter predicts something
+            rgb[index] = (rgb[index] + index * 7) & 0xff
+        with tempfile.TemporaryDirectory() as raw:
+            plain = Path(raw) / 'plain.png'
+            lp.write_png(plain, width, height, rgb)
+            self.assertEqual(lp.interleave(*lp.read_png(plain)[2:]), rgb)
+            filtered = Path(raw) / 'filtered.png'
+            filtered.write_bytes(filtered_png(width, height, bytes(rgb), [0, 1, 2, 3, 4]))
+            self.assertEqual(lp.interleave(*lp.read_png(filtered)[2:]), rgb)
+
+    def test_diff(self):
+        a = image(10, 10)
+        same, diff_image = lp.diff_frames(a, image(10, 10))
+        self.assertTrue(same['identical'])
+        self.assertEqual(diff_image[:3], bytes([30, 40, 10]))  # dimmed frame
+        b = image(10, 10, black=[(2, 3)])
+        result, diff_image = lp.diff_frames(a, b)
+        self.assertEqual((result['differing'], result['max_channel_delta'], result['bounding_box']), (1, 120, [2, 3, 2, 3]))
+        self.assertEqual(diff_image[(3 * 10 + 2) * 3:(3 * 10 + 2) * 3 + 3], b'\xff\x00\xff')
+        near = image(10, 10, fill=(92, 120, 30))
+        self.assertTrue(lp.diff_frames(a, near, tolerance=2)[0]['identical'])
+        self.assertEqual(lp.diff_frames(a, near)[0]['differing'], 100)
+        mismatch, none = lp.diff_frames(a, image(12, 10))
+        self.assertEqual((mismatch['comparable'], none), (False, None))
+        self.assertIn('10x10 vs 12x10', mismatch['reason'])
+
+    def test_unpack_bgrx_with_row_padding(self):
+        # 2x2 BGRX with 4 padding bytes per row: pixel (1,0) is red, (0,1) is black.
+        rows = [bytes([0, 0, 255, 0, 0, 0, 255, 0]), bytes([0, 0, 0, 0, 255, 0, 0, 0])]
+        data = b''.join(row + b'PADS' for row in rows)
+        header = dict(width=2, height=2, bytes_per_line=12, bits_per_pixel=32,
+                      red_mask=0xff0000, green_mask=0xff00, blue_mask=0xff)
+        width, height, r, g, b = lp.unpack_pixels(header, data)
+        self.assertEqual((r, g, b), (bytes([255, 255, 0, 0]), bytes(4), bytes([0, 0, 0, 255])))
+        with self.assertRaises(ValueError):
+            lp.unpack_pixels(dict(header, bits_per_pixel=16), data)
+
+    def test_window_choice(self):
+        windows = lp.parse_window_tree((FIXTURES / 'xwininfo.txt').read_text())
+        self.assertEqual(len(windows), 6)
+        self.assertEqual(windows[1], dict(id='0x600010', name='TrackMania Nations Forever', instance='tmforever.exe',
+                                          klass='steam_app_11020', width=1280, height=720))
+        self.assertEqual(windows[2]['name'], None)
+        ids = [w['id'] for w in lp.game_window_candidates(windows, 'steam_app_11020')]
+        self.assertEqual(ids, ['0x600010', '0x600030'])  # largest first, 1x1 IME window skipped
+        self.assertEqual([w['id'] for w in lp.game_window_candidates(windows)], ['0x600010', '0x600030'])
+        self.assertEqual(lp.game_window_candidates(windows, 'steam_app_1'), [])
+
+    def test_frame_command_with_fake_guest(self):
+        width, height = 6, 4
+        bgrx = bytearray()
+        for y in range(height):
+            for x in range(width):
+                bgrx += b'\0\0\0\0' if (x, y) == (2, 2) else bytes([10, 20, 30, 0])
+        header = dict(window='0x600010', width=width, height=height, bytes_per_line=width * 4, bits_per_pixel=32,
+                      red_mask=0xff0000, green_mask=0xff00, blue_mask=0xff, time=1.0)
+        payload = zlib.compress(bytes(bgrx))
+
+        def record(h, body=b''):
+            return json.dumps(dict(h, length=len(body))).encode() + b'\n' + body
+        stream = record(header, payload) + record(dict(error='no viewable candidate window'))
+        calls = []
+
+        def guest(session, remote, script, timeout=60):
+            calls.append(remote)
+            self.assertIn(b'XGetImage', script)
+            return (FIXTURES / 'xwininfo.txt').read_bytes() if remote[2] == 'list' else stream
+        with tempfile.TemporaryDirectory() as raw:
+            out = Path(raw) / 'out'
+            reference = Path(raw) / 'ref.png'
+            ref = image(width, height, fill=(30, 20, 10))
+            lp.write_png(reference, width, height, lp.interleave(*ref[2:]))
+
+            class FakeSession:
+                warnings, session = [], Path(raw)
+                display = [dict(app_name='steam_app_11020')]
+
+                def identity(self):
+                    return dict(host={'model': 'Mac14,2'})
+            args = argparse.Namespace(from_png=None, window=None, window_class=None, count=2, interval=0.5,
+                                      reference=str(reference), tolerance=0, out=str(out), name=None, label='m2',
+                                      json=None)
+            with patch.object(lp, 'Session', return_value=FakeSession()), patch.object(lp, 'guest_run', guest), \
+                    patch.object(lp, 'gpu_identity', return_value={'model': 'Apple M2', 'family': 'AGXAcceleratorG14G'}), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(lp.cmd_frame(args), 0)
+            result = json.loads((out / 'frame.json').read_text())
+            self.assertEqual(calls[1][:5], ['python3', '-', 'grab', '2', '0.5'])
+            self.assertEqual(calls[1][5:], ['0x600010', '0x600030'])
+            first, second = result['frames']
+            self.assertEqual((first['window_class'], first['stats']['black'], first['stats']['isolated_black']),
+                             ('steam_app_11020', 1, 1))
+            self.assertEqual(first['reference']['differing'], 1)
+            self.assertTrue((out / 'frame-1.png').is_file() and (out / 'diff-1.png').is_file())
+            self.assertEqual(lp.read_png(out / 'frame-1.png')[2][0], 30)  # red channel from BGRX
+            self.assertEqual(second['error'], 'no viewable candidate window')
+            self.assertEqual(result['gpu']['family'], 'AGXAcceleratorG14G')
+            self.assertTrue(any('no viewable' in p for p in result['problems']))
+            # Offline analysis of the saved PNG gives the same numbers.
+            offline = lp.analyze_frame_file(out / 'frame-1.png')
+            self.assertEqual(offline['stats']['isolated_black'], 1)
+
+
+# ---------------------------------------------------------------- pipelines
+
+class Pipelines(unittest.TestCase):
+    def setUp(self):
+        self.lines = (FIXTURES / 'pipelines.log').read_text().splitlines()
+
+    def test_summary(self):
+        s = lp.summarize_pipelines(self.lines)
+        self.assertEqual(s['compiler_lines']['by_path'], {'msc': 1, 'msl': 2, 'msl-cache': 1, 'meta-msl': 1})
+        self.assertEqual(s['compiler_lines']['reasons'], {'msl: runtime sampler reduction may require MSL': 2})
+        self.assertEqual(s['msl_share'], 0.4)
+        self.assertEqual(s['shader_compile_events']['by_worker'], {'4242': {'msc': 1, 'msl': 1}, '4243': {'msl-cache': 1}})
+        m = s['msc_worker']
+        self.assertEqual((m['requests'], m['request_bytes'], m['failures'], m['fallbacks']), (2, 6368, 1, 1))
+        self.assertEqual(m['converters'], {'b81a697dd3e08424b1b1b9d6333c2815ec2bc1ebcba1608df8e84cf2cebdf53b':
+                                           'libmetalirconverter.dylib'})
+        self.assertEqual(s['future_msl_cache'], {'stored': {'count': 1, 'bytes': 14000}, 'rejected': {'count': 1, 'bytes': 0}})
+        self.assertEqual(s['msc_cache'], {'render hit': 1, 'render miss': 1})
+        self.assertEqual(s['waited_compiles'], 1)
+        self.assertEqual(s['gpl_fallbacks'], {'body-compilation': 1})
+        self.assertEqual(s['pipeline_cache'], {'load': 1, 'incompatible-or-invalid-header': 1})
+        self.assertEqual(s['metal_cache'][0]['loaded'], '19')
+        self.assertEqual(s['metal_cache'][1], dict(event='store', saved='1', bytes='67040', misses='1'))
+        t = s['timings']
+        self.assertEqual((t['pipeline_future']['count'], t['pipeline_future']['max_ms']), (3, 750.0))
+        self.assertEqual((t['host_pipeline_create']['count'], t['host_pipeline_create']['max_ms']), (2, 117.22))
+        self.assertEqual(t['msc_conversion']['total_ms'], 42.0)
+        self.assertIsNone(t['msc_cache_lookup'])
+        game = lp.summarize_pipelines(self.lines, worker=4242)
+        self.assertEqual(game['shader_compile_events']['by_path'], {'msc': 1, 'msl': 1})
+        self.assertEqual(game['timings']['pipeline_future']['count'], 2)
+
+    def test_decode_cache_entries(self):
+        msl = (b'// Generated by Mesa compiler\n#include <metal_stdlib>\nusing namespace metal;\n'
+               b'[[clang::math_mode(safe)]] float a;\n[[clang::math_mode(relaxed)]] float b;\n'
+               b'vertex VertexOut main0(uint v [[vertex_id]]) {}\nfragment float4 main1() {}\n')
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / 'cache'
+            (root / 'ab').mkdir(parents=True)
+            (root / 'plain.bin').write_bytes(b'FMSL\x02\0\0\0' + msl)
+            (root / 'ab' / 'zipped').write_bytes(b'\x01\x02header' + zlib.compress(msl.replace(b'safe', b'relaxed'), 9))
+            (root / 'ab' / 'msc').write_bytes(b'hdr' + zlib.compress(b'MSC1\x01\0\0\0' + bytes(64), 9))
+            (root / 'junk').write_bytes(b'no stream here')
+            (root / 'index').write_bytes(b'\0' * 64)
+            before = sorted((p, p.stat().st_mtime) for p in root.rglob('*'))
+            out = Path(raw) / 'decoded'
+            result = lp.decode_msl_dir(root, out)
+            self.assertEqual(sorted((p, p.stat().st_mtime) for p in root.rglob('*')), before)  # read-only
+        self.assertEqual(result['kinds'], {'msl': 2, 'msc': 1, 'undecoded': 1})
+        self.assertEqual(result['math_mode_pragmas'], {'safe': 1, 'relaxed': 3, 'fast': 0})
+        self.assertEqual(result['entries_with_math_mode'], {'safe': 1, 'relaxed': 2, 'fast': 0})
+        self.assertEqual(result['stage_functions'], {'vertex': 2, 'fragment': 2})
+        self.assertEqual(result['scanned'], 4)
+
+    def test_command_on_log_files(self):
+        with tempfile.TemporaryDirectory() as raw:
+            cache = Path(raw) / 'metal'
+            cache.mkdir()
+            (cache / 'a.metalarc').write_bytes(b'x' * 2048)
+            target = Path(raw) / 'pipelines.json'
+            args = argparse.Namespace(log=[str(FIXTURES / 'pipelines.log')], seconds=None, all_workers=False,
+                                      worker=None, cache_dir=[str(cache), str(Path(raw) / 'missing')],
+                                      decode_msl=None, decode_out=None, label=None, json=str(target))
+            with redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(lp.cmd_pipelines(args), 0)
+            result = json.loads(target.read_text())
+        self.assertEqual(result['kind'], 'pipelines')
+        self.assertEqual(result['caches']['extra-1']['files'], 1)
+        self.assertTrue(result['caches']['extra-2']['missing'])
+        self.assertTrue(any('converter worker failures' in p for p in result['problems']))
+        self.assertIn('KK compile paths', printed.getvalue())
+
+
+class GuestScripts(unittest.TestCase):
+    def test_scripts_parse(self):
+        compile(lp.FRAME_SCRIPT, 'frame-helper', 'exec')
+        for script in (lp.GUEST_MEMORY_SCRIPT, lp.GUEST_SCRIPT):
+            checked = subprocess.run(['/bin/sh', '-n'], input=script, capture_output=True, text=True)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+
+
+class ReportKinds(unittest.TestCase):
+    def test_new_kinds_are_bundled(self):
+        frame = dict(kind='frame', label='m2', gpu={'model': 'Apple M2', 'family': 'AGXAcceleratorG14G', 'cores': 8},
+                     frames=[dict(index=1, png='/r/frame-1.png', stats=lp.frame_stats(*image(4, 4)),
+                                  reference=dict(comparable=True, differing_share=0.25)),
+                             dict(index=2, error='no viewable candidate window')],
+                     problems=['frame-1.png: fully black frame'])
+        memory = memory_result()
+        memory['host'].update(pressure=dict(end='warn', worst='critical'),
+                              swap_used_mib=dict(start=1000.0, end=2000.0, delta=1000.0),
+                              free_mib=dict(end=60.0, min=60.0), compressor_mib=dict(end=900.0),
+                              disk_free_gib=dict(end=5.0, min=5.0))
+        memory['limen'] = dict(processes=[dict(footprint_mib=4400.0, resident_mib=400.0, window_max_footprint_mib=4500.0,
+                                               label='VMM (Linux memory)')], total_footprint_mib=4400.0)
+        memory['guest'] = lp.guest_memory_breakdown(lp.parse_guest_memory((FIXTURES / 'guest-memory.txt').read_text()))
+        pipelines = dict(kind='pipelines', summary=lp.summarize_pipelines((FIXTURES / 'pipelines.log').read_text().splitlines()),
+                         caches={'metal': dict(path='/c', files=3, mib=1.0)})
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            for name, data in (('frame.json', frame), ('memory.json', memory), ('pipelines.json', pipelines)):
+                (directory / name).write_text(json.dumps(data))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(lp.cmd_report(argparse.Namespace(dir=raw, out=None)), 0)
+            text = (directory / 'report.md').read_text()
+        for expected in ('## Memory `memory.json`', '| 4400.0 | 400.0 | 4500.0 | VMM (Linux memory) |',
+                         '| 400.0 | 100.0 | 1 | game |', '## Frames `frame.json` m2', '| `frame-1.png` | 4x4 | 0 | 0 |',
+                         '25.00% differ', 'error: no viewable', '## Shader compilation `pipelines.json`',
+                         "'msl': 2", '- cache metal: 3 files, 1.0 MiB', 'frame-1.png: fully black frame',
+                         'Free-page reporting returned 1.5 GiB'):
+            self.assertIn(expected, text)
+
+
+# ---------------------------------------------------------------- standalone kit
+
+class StandaloneKit(unittest.TestCase):
+    def test_modules_import_only_the_standard_library(self):
+        allowed = set(getattr(sys, 'stdlib_module_names', ())) | {'__future__', 'gpu_clients'}
+        if len(allowed) < 10:
+            self.skipTest('sys.stdlib_module_names needs Python 3.10')
+        for name in build_profile_kit.MODULES:
+            tree = ast.parse((Path(lp.TOOLS) / name).read_text())
+            for node in ast.walk(tree):
+                modules = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                           else [node.module] if isinstance(node, ast.ImportFrom) else [])
+                for module in modules:
+                    self.assertIn(module.split('.')[0], allowed, (name, module))
+
+    def test_kit_runs_without_a_checkout(self):
+        with tempfile.TemporaryDirectory() as raw:
+            archive = build_profile_kit.build(Path(raw) / 'kit.zip')
+            with zipfile.ZipFile(archive) as opened:
+                names = sorted(opened.namelist())
+                self.assertEqual(names, [f'limen-profile-kit/{n}' for n in
+                                         ('MANIFEST.txt', 'README.txt', 'gpu_clients.py', 'limen-profile', 'limen_profile.py')])
+                self.assertEqual(opened.getinfo('limen-profile-kit/limen-profile').external_attr >> 16 & 0o777, 0o755)
+                opened.extractall(raw)
+            kit = Path(raw) / 'limen-profile-kit'
+            os.chmod(kit / 'limen-profile', 0o755)
+            png = Path(raw) / 'black.png'
+            lp.write_png(png, 4, 4, bytes(48))
+            work = Path(raw) / 'work'
+            work.mkdir()
+            done = subprocess.run([str(kit / 'limen-profile'), 'frame', '--from-png', str(png), '--json', 'f.json'],
+                                  cwd=work, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn('fully black frame', done.stdout)
+            self.assertEqual(json.loads((work / 'f.json').read_text())['frames'][0]['stats']['black'], 16)
+            probe = subprocess.run([sys.executable, '-I', '-c',
+                                    'import sys; sys.path.insert(0, sys.argv[1]); import limen_profile as l; '
+                                    'print(l.IN_CHECKOUT, l.RESULTS_ROOT)', str(kit)],
+                                   cwd=work, capture_output=True, text=True, timeout=60)
+            self.assertEqual(probe.stdout.split()[0], 'False', probe.stderr)
+            self.assertTrue(probe.stdout.split()[1].endswith('limen-profile-results'))
+            again = build_profile_kit.build(Path(raw) / 'again.zip')
+            self.assertEqual(archive.read_bytes(), again.read_bytes())  # reproducible
+        self.assertTrue(lp.IN_CHECKOUT)
 
 
 if __name__ == '__main__':

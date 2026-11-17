@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Find bottlenecks in a running Limen session from the host.
 
-Subcommands: status, sample, gpu-trace, guest, compare, capture, report.
-See docs/PROFILING_GUIDE.md ("Profiling Limen") for the workflow.
+Subcommands: status, sample, memory, frame, pipelines, gpu-trace, guest,
+compare, capture, report. See docs/PROFILING_GUIDE.md ("Profiling Limen").
 
 Every subcommand only reads the session: the session log, process tables,
-ioreg and (for `guest`) the guest's /proc over developer SSH. None of them
-starts, stops or signals a VM, game or app. `capture` writes one trigger file
-into the renderer's Metal cache, and `gpu-trace`/`capture` write their own
-output directory under the checkout's results directory.
+ioreg, caches and (for `guest`, `memory` and `frame`) the guest's /proc and
+X display over developer SSH. None of them starts, stops or signals a VM,
+game or app, and nothing is written inside the guest. `capture` writes one
+trigger file into the renderer's Metal cache, and `gpu-trace`/`capture`/
+`frame` write their own output directory under the results directory.
+
+Standard library only: `tools/build_profile_kit.py` packs this file and
+gpu_clients.py into a zip that runs on a Mac without a source checkout.
 """
 from __future__ import annotations
 
@@ -27,9 +31,14 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+import zlib
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
+# A source checkout keeps results in build/results; the standalone kit (no
+# checkout) writes them next to where it is run.
+IN_CHECKOUT = (ROOT / 'scripts/limen-profile').is_file()
+RESULTS_ROOT = ROOT / 'build/results' if IN_CHECKOUT else Path.cwd() / 'limen-profile-results'
 sys.path.insert(0, str(TOOLS))
 from gpu_clients import busy_clients, sample as gpu_client_sample  # noqa: E402
 
@@ -213,24 +222,24 @@ def loaded_driver_libraries(pids: list) -> dict:
 
 def frontmost():
     """(pid, name) of the frontmost host app, or (None, None)."""
-    asn = run(['lsappinfo', 'front']).strip()
+    asn = run(['/usr/bin/lsappinfo', 'front']).strip()
     if not asn:
         return None, None
-    name = re.search(r'"([^"]*)"', run(['lsappinfo', 'info', '-only', 'name', asn]))
-    pid = re.search(r'pid\s*=\s*(\d+)', run(['lsappinfo', 'info', '-only', 'pid', asn]))
+    name = re.search(r'"([^"]*)"', run(['/usr/bin/lsappinfo', 'info', '-only', 'name', asn]))
+    pid = re.search(r'pid\s*=\s*(\d+)', run(['/usr/bin/lsappinfo', 'info', '-only', 'pid', asn]))
     return (int(pid.group(1)) if pid else None), (name.group(1) if name else None)
 
 
 def gpu_utilization():
-    text = run(['ioreg', '-r', '-d', '1', '-c', 'IOAccelerator'])
+    text = run(['/usr/sbin/ioreg', '-r', '-d', '1', '-c', 'IOAccelerator'])
     values = [int(v) for v in re.findall(r'"Device Utilization %"\s*=\s*(\d+)', text)]
     return max(values) if values else None
 
 
 def power_state():
-    batt = run(['pmset', '-g', 'batt'])
+    batt = run(['/usr/bin/pmset', '-g', 'batt'])
     source = re.search(r"drawing from '([^']+)'", batt)
-    settings = run(['pmset', '-g'])
+    settings = run(['/usr/bin/pmset', '-g'])
     low = re.findall(r'lowpowermode\s+(\d)', settings)
     mode = re.findall(r'powermode\s+(\d)', settings)  # 0 automatic, 1 low power, 2 high power
     low_power = (any(v == '1' for v in low) or any(v == '1' for v in mode)) if (low or mode) else None
@@ -239,10 +248,10 @@ def power_state():
 
 
 def host_identity():
-    return dict(model=run(['sysctl', '-n', 'hw.model']).strip(),
-                chip=run(['sysctl', '-n', 'machdep.cpu.brand_string']).strip(),
-                macos=run(['sw_vers', '-productVersion']).strip(),
-                macos_build=run(['sw_vers', '-buildVersion']).strip())
+    return dict(model=run(['/usr/sbin/sysctl', '-n', 'hw.model']).strip(),
+                chip=run(['/usr/sbin/sysctl', '-n', 'machdep.cpu.brand_string']).strip(),
+                macos=run(['/usr/bin/sw_vers', '-productVersion']).strip(),
+                macos_build=run(['/usr/bin/sw_vers', '-buildVersion']).strip())
 
 
 # ---------------------------------------------------------------- session log
@@ -478,8 +487,23 @@ def session_stack(session: Path) -> dict:
 
 # ---------------------------------------------------------------- discovery
 
+def bundle_of(path) -> str | None:
+    """The .app bundle that contains an executable path, or None."""
+    match = re.match(r'^(.*?\.app)/Contents/', str(path or ''))
+    return match.group(1) if match else None
+
+
+def started_epoch(pid):
+    """Process start time (epoch seconds) from ps lstart, or None."""
+    text = run(['/bin/ps', '-o', 'lstart=', '-p', str(pid)]).strip()
+    try:
+        return time.mktime(time.strptime(text, '%a %b %d %H:%M:%S %Y'))
+    except ValueError:
+        return None
+
+
 def find_vmm():
-    out = run(['pgrep', '-f', 'limen-vmm hvf-boot']).split()
+    out = run(['/usr/bin/pgrep', '-f', 'limen-vmm hvf-boot']).split()
     pids = [int(p) for p in out if p.isdigit() and int(p) != os.getpid()]
     return pids
 
@@ -527,6 +551,7 @@ class Session:
         if self.session is None or not (self.session / 'output.log').is_file():
             raise SystemExit(f'No session log under {self.app_state}/Logs')
         self.ssh_port = option(self.vmm_argv, '--ssh-port')
+        self.ssh_key = getattr(args, 'ssh_key', None)
         running = self.app_state / 'DeveloperAccess/running.json'
         try:
             data = json.loads(running.read_text())
@@ -537,6 +562,16 @@ class Session:
         self.workers = [pid for pid in descendants(self.table, self.vmm)
                         if self.table[pid]['name'] == 'virgl_render_server'
                         and self.table.get(self.table[pid]['ppid'], {}).get('name') == 'virgl_render_server']
+        self.bundle = bundle_of(self.table.get(self.app, {}).get('comm')) \
+            or bundle_of(self.table[self.vmm]['comm'])
+        if not bundle_of(self.table.get(self.app, {}).get('comm')):
+            self.warnings.append(f'the VMM ({self.vmm}) was not started by the Limen app (developer run?); '
+                                 f'check that {self.session} is its log or pass --session')
+        started = started_epoch(self.vmm)
+        log_mtime = (self.session / 'output.log').stat().st_mtime
+        if started and log_mtime < started - 5:
+            self.warnings.append(f'{self.session.name} was last written before the VMM started: it is not '
+                                 'this VM\'s log; pass --session')
         self.lines = recent_lines(self.session)
         found = events(self.lines, ('LIMEN_DISPLAY_REPORT', 'LIMEN_KK_ENCODERS'))
         self.display = found['LIMEN_DISPLAY_REPORT']
@@ -550,6 +585,10 @@ class Session:
             return proc_args_env(pid)
         except (OSError, ValueError):
             return run(['/bin/ps', '-ww', '-o', 'args=', '-p', str(pid)]).split(), {}
+
+    def disk(self):
+        disk = option(self.vmm_argv, '--disk')
+        return Path(disk) if disk else None
 
     def worker_env(self, pid) -> dict:
         """Renderer options of a worker from its real environment (not the app's settings)."""
@@ -572,15 +611,17 @@ class Session:
         nice = self.nice()
         latest = self.display[-1] if self.display else {}
         game_libs = self.libraries.get(self.game_worker, [])
+        app_binary = self.table[self.app]['comm'] if bundle_of(self.table.get(self.app, {}).get('comm')) \
+            else self.table[self.vmm]['comm']
         return dict(host=host_identity(), power=power_state(),
-                    app_bundle=str(Path(self.table[self.app]['comm']).parents[2]) if self.app in self.table else None,
+                    app_bundle=self.bundle,
                     runtime=os.path.basename(str(Path(option(self.vmm_argv, '--kernel') or '').parents[1]))
                     if option(self.vmm_argv, '--kernel') else None,
                     guest_app=latest.get('app_name'), refresh_millihz=latest.get('refresh_millihz'),
                     display_size=f"{latest.get('width')}x{latest.get('height')}" if latest else None,
                     game_worker=self.game_worker, game_worker_driver=game_libs,
                     game_worker_driver_sha256=content_identity(game_libs),
-                    app_binary_sha256=file_sha256(self.table[self.app]['comm']) if self.app in self.table else None,
+                    app_binary_sha256=file_sha256(app_binary),
                     game_worker_env=self.worker_env(self.game_worker),
                     nice=nice, nice_all_zero=all(v == 0 for group in nice.values() for v in group.values()),
                     frontmost_fraction=front_fraction, stack=self.stack)
@@ -952,7 +993,7 @@ def format_intervals(s: dict) -> str:
 
 def temp_dirs():
     dirs = {Path(tempfile.gettempdir()).resolve()}
-    user = run(['getconf', 'DARWIN_USER_TEMP_DIR']).strip()
+    user = run(['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR']).strip()
     if user:
         dirs.add(Path(user).resolve())
     return dirs
@@ -1001,7 +1042,15 @@ def export_intervals(trace: Path, output: Path) -> int:
 def results_dir(args, prefix) -> Path:
     if args.out:
         return Path(args.out)
-    return ROOT / 'build/results' / (args.name or f'{prefix}-{now_stamp()}')
+    return RESULTS_ROOT / (args.name or f'{prefix}-{now_stamp()}')
+
+
+def xctrace_available() -> bool:
+    """True when an Xcode with xctrace is selected (never triggers the CLT install prompt)."""
+    developer = run(['/usr/bin/xcode-select', '-p']).strip()
+    if not developer or not Path(developer).is_dir():
+        return False
+    return bool(run(['/usr/bin/xcrun', '--find', 'xctrace']).strip())
 
 
 def cmd_gpu_trace(args):
@@ -1011,6 +1060,9 @@ def cmd_gpu_trace(args):
         if args.json:
             write_json(Path(args.json), dict(kind='gpu-trace', source=args.from_xml, summary=summary))
         return 0
+    if not xctrace_available():
+        raise SystemExit('gpu-trace needs Xcode (it runs `xcrun xctrace`); the Command Line Tools alone '
+                         'do not include it. The other commands work without Xcode.')
     session = Session(args)
     worker = session.game_worker
     if worker is None:
@@ -1248,22 +1300,45 @@ def select_game_process(parsed: dict, app_id=None):
     return max(candidates)[1] if candidates else None
 
 
+class GuestUnavailable(Exception):
+    """Developer SSH is off, its key is missing or the connection failed."""
+
+
+def guest_run(session, remote: list, script, timeout=60):
+    """Run `remote` in the guest over developer SSH with `script` on stdin; stdout (bytes or text).
+
+    The commands only read /proc, sysfs and the X display; the script is
+    streamed on stdin, so nothing is written inside the guest.
+    """
+    if not session.ssh_port:
+        raise GuestUnavailable('Developer SSH is off for this session (no --ssh-port); turn on SSH access '
+                               'under Developer tools')
+    key = Path(getattr(session, 'ssh_key', None) or session.app_state / 'DeveloperAccess/id_ed25519')
+    if not key.is_file():
+        raise GuestUnavailable(f'No developer key at {key} (pass --ssh-key for a developer run)')
+    command = ['/usr/bin/ssh', '-p', str(session.ssh_port), '-i', str(key), '-o', 'IdentitiesOnly=yes',
+               '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=no',
+               '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', 'limen@127.0.0.1', *remote]
+    binary = isinstance(script, bytes)
+    try:
+        completed = subprocess.run(command, input=script, capture_output=True, text=not binary, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise GuestUnavailable(f'ssh failed: {error}') from None
+    if completed.returncode:
+        stderr = completed.stderr.decode(errors='replace') if binary else completed.stderr
+        raise GuestUnavailable(f'ssh failed ({completed.returncode}): {stderr.strip()[-400:]}')
+    return completed.stdout
+
+
 def cmd_guest(args):
     session = Session(args)
-    if not session.ssh_port:
-        raise SystemExit('Developer SSH is off for this session (no --ssh-port); enable it in Advanced.')
-    key = session.app_state / 'DeveloperAccess/id_ed25519'
-    if not key.is_file():
-        raise SystemExit(f'No developer key at {key}')
     latest = session.display[-1] if session.display else {}
     app_id = (latest.get('app_name') or '').removeprefix('steam_app_') or None
-    command = ['/usr/bin/ssh', '-p', session.ssh_port, '-i', str(key), '-o', 'IdentitiesOnly=yes',
-               '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=no',
-               '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', 'limen@127.0.0.1', 'sh', '-s']
-    completed = subprocess.run(command, input=GUEST_SCRIPT, capture_output=True, text=True, timeout=60)
-    if completed.returncode:
-        raise SystemExit(f'ssh failed ({completed.returncode}): {completed.stderr.strip()}')
-    parsed = parse_guest_output(completed.stdout)
+    try:
+        stdout = guest_run(session, ['sh', '-s'], GUEST_SCRIPT)
+    except GuestUnavailable as error:
+        raise SystemExit(str(error)) from None
+    parsed = parse_guest_output(stdout)
     game = select_game_process(parsed, app_id) or select_game_process(parsed)
     env = parsed['envs'].get(game, {})
     top = sorted(parsed['cpu'].items(), key=lambda kv: -kv[1])[:15]
@@ -1310,6 +1385,1278 @@ def print_guest(r):
             print(f'  !!!   {item}')
     if not r['complete']:
         print('  ! guest output was incomplete')
+
+
+# ---------------------------------------------------------------- host memory
+
+PRESSURE_NAMES = {1: 'normal', 2: 'warn', 4: 'critical'}
+MIB = 1024 ** 2
+SWAP_GROWTH_MIB = 256        # swap growth in one window worth flagging
+SWAPIN_PAGES_PER_S = 100     # sustained swap reads: expect stutter
+LOW_DISK_GIB = 10.0          # macOS swap files live on the data volume
+RUSAGE_INFO_V4 = 4
+
+
+def sysctl_int(name):
+    text = run(['/usr/sbin/sysctl', '-n', name]).strip()
+    return int(text) if text.lstrip('-').isdigit() else None
+
+
+def parse_vm_stat(text: str):
+    """(page size, {counter: value}) from `vm_stat` output."""
+    page = re.search(r'page size of (\d+) bytes', text)
+    values = {}
+    for line in text.splitlines()[1:]:
+        key, _, value = line.rpartition(':')
+        value = value.strip().rstrip('.')
+        if key and value.isdigit():
+            values[key.strip().strip('"')] = int(value)
+    return (int(page.group(1)) if page else 16384), values
+
+
+def parse_swapusage(text: str) -> dict:
+    """vm.swapusage 'total = 2048.00M  used = 1234.44M  free = 813.56M' -> MiB."""
+    scale = {'K': 1 / 1024, 'M': 1, 'G': 1024, 'T': 1024 ** 2}
+    result = {}
+    for key, number, unit in re.findall(r'(total|used|free)\s*=\s*([\d.]+)([KMGT])', text):
+        result[key + '_mib'] = round(float(number) * scale[unit], 1)
+    return result
+
+
+def gpu_accelerator():
+    """IOAccelerator properties of the first GPU (plist), or {}."""
+    import plistlib
+    raw = subprocess.run(['/usr/sbin/ioreg', '-r', '-d', '1', '-c', 'IOAccelerator', '-a'],
+                         capture_output=True).stdout if Path('/usr/sbin/ioreg').exists() else b''
+    try:
+        entries = plistlib.loads(raw) if raw else []
+    except Exception:  # plistlib raises several types on malformed input
+        return {}
+    return entries[0] if entries else {}
+
+
+def gpu_identity(accelerator=None) -> dict:
+    """GPU family and driver of this Mac, so frames and memory from M2/M5 compare."""
+    entry = gpu_accelerator() if accelerator is None else accelerator
+    return dict(model=entry.get('model'), family=entry.get('IOClass'), cores=entry.get('gpu-core-count'),
+                metal_plugin=entry.get('MetalPluginName'), driver_version=entry.get('IOSourceVersion'))
+
+
+def gpu_memory(accelerator) -> dict:
+    stats = accelerator.get('PerformanceStatistics', {}) if accelerator else {}
+
+    def mib(key):
+        return round(stats[key] / MIB, 1) if isinstance(stats.get(key), int) else None
+    return dict(in_use_mib=mib('In use system memory'), allocated_mib=mib('Alloc system memory'),
+                driver_mib=mib('In use system memory (driver)'))
+
+
+def host_memory_snapshot() -> dict:
+    page, counters = parse_vm_stat(run(['/usr/bin/vm_stat']))
+    return dict(t=time.monotonic(), page_size=page, vm=counters,
+                pressure_level=sysctl_int('kern.memorystatus_vm_pressure_level'),
+                free_percent=sysctl_int('kern.memorystatus_level'),
+                swap=parse_swapusage(run(['/usr/sbin/sysctl', '-n', 'vm.swapusage'])),
+                disk_free_gib=round(free_gib(), 2), gpu=gpu_memory(gpu_accelerator()))
+
+
+VM_RATES = (('Swapins', 'swapins'), ('Swapouts', 'swapouts'), ('Decompressions', 'decompressions'),
+            ('Compressions', 'compressions'), ('Pageins', 'pageins'), ('Pageouts', 'pageouts'))
+
+
+def vm_pages_mib(snapshot, key):
+    value = snapshot['vm'].get(key)
+    return round(value * snapshot['page_size'] / MIB, 1) if value is not None else None
+
+
+def summarize_host_memory(snapshots: list, memsize=None) -> dict:
+    """Window summary: swap growth and rates, compressor, free memory, pressure, disk."""
+    first, last = snapshots[0], snapshots[-1]
+    elapsed = max(last['t'] - first['t'], 1e-6)
+    rates = {}
+    for key, name in VM_RATES:
+        a, b = first['vm'].get(key), last['vm'].get(key)
+        rates[name + '_per_s'] = round((b - a) / elapsed, 1) if a is not None and b is not None else None
+
+    def series(get):
+        values = [v for v in (get(s) for s in snapshots) if v is not None]
+        return values
+
+    def span(get):
+        values = series(get)
+        if not values:
+            return dict(start=None, end=None, min=None, max=None)
+        return dict(start=values[0], end=values[-1], min=min(values), max=max(values))
+    swap = span(lambda s: s['swap'].get('used_mib'))
+    swap['delta'] = round(swap['end'] - swap['start'], 1) if swap['start'] is not None else None
+    swap['total_mib'] = last['swap'].get('total_mib')
+    levels = series(lambda s: s['pressure_level'])
+    worst = max(levels) if levels else None
+    free = span(lambda s: vm_pages_mib(s, 'Pages free'))
+    disk = span(lambda s: s['disk_free_gib'])
+    disk['delta'] = round(disk['end'] - disk['start'], 2) if disk['start'] is not None else None
+    return dict(seconds=round(elapsed, 1), samples=len(snapshots),
+                memsize_gib=round(memsize / 1024 ** 3, 1) if memsize else None,
+                pressure=dict(start=PRESSURE_NAMES.get(first['pressure_level'], first['pressure_level']),
+                              end=PRESSURE_NAMES.get(last['pressure_level'], last['pressure_level']),
+                              worst=PRESSURE_NAMES.get(worst, worst)),
+                free_percent=span(lambda s: s['free_percent']),
+                swap_used_mib=swap, rates=rates,
+                compressor_mib=span(lambda s: vm_pages_mib(s, 'Pages occupied by compressor')),
+                stored_in_compressor_mib=vm_pages_mib(last, 'Pages stored in compressor'),
+                free_mib=free,
+                end_mib={name: vm_pages_mib(last, key) for name, key in (
+                    ('active', 'Pages active'), ('inactive', 'Pages inactive'),
+                    ('speculative', 'Pages speculative'), ('wired', 'Pages wired down'),
+                    ('purgeable', 'Pages purgeable'), ('file_backed', 'File-backed pages'),
+                    ('anonymous', 'Anonymous pages'))},
+                disk_free_gib=disk, gpu_memory=last.get('gpu') or {})
+
+
+def host_memory_problems(host: dict) -> list:
+    issues = []
+    swap, rates, disk = host['swap_used_mib'], host['rates'], host['disk_free_gib']
+    if swap.get('delta') is not None and swap['delta'] >= SWAP_GROWTH_MIB:
+        issues.append(f"macOS swap grew by {swap['delta']:.0f} MiB in {host['seconds']:.0f} s "
+                      f"(now {swap['end']:.0f} MiB): memory is overcommitted; lower Linux memory or "
+                      'Graphics memory, or close other apps')
+    if (rates.get('swapins_per_s') or 0) >= SWAPIN_PAGES_PER_S:
+        issues.append(f"macOS reads {rates['swapins_per_s']:.0f} pages/s back from swap: expect stutter")
+    if host['pressure']['worst'] in ('warn', 'critical'):
+        issues.append(f"macOS memory pressure reached {host['pressure']['worst']}")
+    if disk.get('min') is not None and disk['min'] < LOW_DISK_GIB:
+        issues.append(f"only {disk['min']:.1f} GiB free disk: macOS swap files grow on this disk "
+                      '(an 8 GB Mac fell from 7.5 to 1.3 GB free while a game ran)')
+    if disk.get('delta') is not None and disk['delta'] <= -0.5:
+        issues.append(f"free disk fell by {-disk['delta']:.1f} GiB during the window")
+    return issues
+
+
+# ---------------------------------------------------------------- Limen processes
+
+def rusage(pid):
+    """Resident size, physical footprint and its lifetime peak (bytes) from proc_pid_rusage."""
+    try:
+        libproc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+    except OSError:
+        return None
+    buffer = ctypes.create_string_buffer(1024)
+    if libproc.proc_pid_rusage(int(pid), RUSAGE_INFO_V4, buffer) != 0:
+        return None
+    return parse_rusage_v4(buffer.raw)
+
+
+def parse_rusage_v4(raw: bytes) -> dict:
+    """rusage_info_v4: uuid[16] then u64s; resident is index 6, footprint 7, lifetime max 28."""
+    values = struct.unpack_from('<16x29Q', raw)
+    return dict(resident=values[6], footprint=values[7], lifetime_max_footprint=values[28])
+
+
+def limen_processes(session) -> list:
+    """[{pid, role, label}] for the app, VMM, XPC service, renderer server/workers and MSC compilers."""
+    table, rows, seen = session.table, [], set()
+
+    def add(pid, role, label):
+        if pid in table and pid not in seen:
+            seen.add(pid)
+            rows.append(dict(pid=pid, role=role, label=label))
+    if bundle_of(table.get(session.app, {}).get('comm')):
+        add(session.app, 'app', 'Limen app')
+    add(session.vmm, 'vmm', 'VMM (Linux memory)')
+    for pid in descendants(table, session.vmm):
+        name = table[pid]['name']
+        if name == 'virgl_render_server':
+            argv, _ = session._args(pid)
+            context = option(argv, '--worker-context-name')
+            if context:
+                add(pid, 'renderer', f'renderer {context}')
+            else:
+                add(pid, 'renderer-server', 'render server')
+        elif name == 'limen-msc-compile-worker':
+            add(pid, 'compiler', 'shader converter worker')
+        else:
+            add(pid, 'other', name)
+    if session.bundle:
+        for pid, row in table.items():
+            if row['comm'].startswith(session.bundle + '/') and pid not in seen:
+                add(pid, 'xpc' if '.xpc/' in row['comm'] else 'other', row['name'])
+    return rows
+
+
+def sample_footprints(rows: list) -> dict:
+    """pid -> rusage dict, for live processes only."""
+    result = {}
+    for row in rows:
+        usage = rusage(row['pid'])
+        if usage:
+            result[row['pid']] = usage
+    return result
+
+
+def summarize_footprints(rows: list, samples: list) -> dict:
+    """Per-process end and peak footprint over the window, and totals by role."""
+    processes_out, totals = [], {}
+    for row in rows:
+        values = [s[row['pid']] for s in samples if row['pid'] in s]
+        if not values:
+            continue
+        end = values[-1]
+        item = dict(row, footprint_mib=round(end['footprint'] / MIB, 1), resident_mib=round(end['resident'] / MIB, 1),
+                    window_max_footprint_mib=round(max(v['footprint'] for v in values) / MIB, 1),
+                    lifetime_max_footprint_mib=round(end['lifetime_max_footprint'] / MIB, 1),
+                    footprint_delta_mib=round((end['footprint'] - values[0]['footprint']) / MIB, 1))
+        processes_out.append(item)
+        total = totals.setdefault(row['role'], dict(footprint_mib=0.0, resident_mib=0.0, count=0))
+        total['footprint_mib'] = round(total['footprint_mib'] + item['footprint_mib'], 1)
+        total['resident_mib'] = round(total['resident_mib'] + item['resident_mib'], 1)
+        total['count'] += 1
+    all_footprint = round(sum(p['footprint_mib'] for p in processes_out), 1)
+    return dict(processes=sorted(processes_out, key=lambda p: -p['footprint_mib']), by_role=totals,
+                total_footprint_mib=all_footprint)
+
+
+FPR_RE = re.compile(r'LIMEN_FREE_PAGE_REPORTING:reports=(\d+):reported_bytes=(\d+):'
+                    r'returned_bytes=(\d+):refused_bytes=(\d+)')
+
+
+def free_page_reporting(lines: list, new_lines=()) -> dict | None:
+    """Latest free-page-reporting totals from the VMM's log lines, and growth during the window.
+
+    The VMM logs a line each time another GiB has been returned, so the
+    latest line can be older than the window.
+    """
+    def parse(source):
+        found, refused = [], []
+        for line in source:
+            match = FPR_RE.search(line)
+            if match:
+                found.append(dict(zip(('reports', 'reported_bytes', 'returned_bytes', 'refused_bytes'),
+                                      map(int, match.groups()))))
+            elif 'LIMEN_FREE_PAGE_REPORTING:refused:' in line:
+                refused.append(line.split('LIMEN_FREE_PAGE_REPORTING:refused:', 1)[1].strip()[:200])
+        return found, refused
+    before, refused = parse(lines)
+    during, refused_new = parse(new_lines)
+    latest = (during or before or [None])[-1]
+    if latest is None and not refused and not refused_new:
+        return None
+    result = dict(latest=latest, refused_messages=refused + refused_new,
+                  returned_gib=round(latest['returned_bytes'] / 1024 ** 3, 2) if latest else None)
+    if during:
+        base = before[-1]['returned_bytes'] if before else 0
+        result['returned_during_window_gib'] = round((during[-1]['returned_bytes'] - base) / 1024 ** 3, 2)
+    return result
+
+
+def configured_memory(vmm_argv: list) -> dict:
+    """Guest RAM, CPUs and graphics memory from the VMM command line."""
+    joined = ' '.join(vmm_argv)
+    kernel = option(vmm_argv, '--command-line') or ''
+    graphics = re.search(r'\blimen\.graphics_memory_mib=(\d+)', kernel) \
+        or re.search(r'\blimen\.graphics_memory_mib=(\d+)', joined)  # ps fallback splits the kernel line
+    memory = option(vmm_argv, '--memory-mib')
+    cpus = option(vmm_argv, '--cpus')
+    return dict(guest_memory_mib=int(memory) if memory and memory.isdigit() else None,
+                graphics_memory_mib=int(graphics.group(1)) if graphics else None,
+                cpus=int(cpus) if cpus and cpus.isdigit() else None)
+
+
+# ---------------------------------------------------------------- guest memory
+
+GUEST_MEMORY_SCRIPT = r'''
+echo "@@meminfo"; cat /proc/meminfo
+echo "@@vmstat"; grep -E '^(pswpin|pswpout|pgmajfault|oom_kill|workingset_refault_anon|workingset_refault_file) ' /proc/vmstat
+echo "@@zram"
+for z in /sys/block/zram*; do [ -r "$z/mm_stat" ] && echo "${z##*/} $(cat "$z/disksize" 2>/dev/null || echo 0) $(cat "$z/mm_stat")"; done
+echo "@@swaps"; cat /proc/swaps 2>/dev/null
+echo "@@psi"; cat /proc/pressure/memory 2>/dev/null
+echo "@@cmdline"; cat /proc/cmdline
+echo "@@rollup"; grep -H -E '^(Rss|Pss|Pss_Anon|Pss_File|Pss_Shmem|SwapPss):' /proc/[0-9]*/smaps_rollup 2>/dev/null
+echo "@@cmd"
+for d in /proc/[0-9]*; do
+  c=$(tr '\000' ' ' < "$d/cmdline" 2>/dev/null | cut -c1-200); [ -n "$c" ] || continue
+  printf '%s\t%s\t%s\n' "${d#/proc/}" "$(cat "$d/comm" 2>/dev/null)" "$c"
+done
+echo "@@end"
+'''
+
+DESKTOP_PROCESSES = {'labwc', 'xwayland', 'waybar', 'sfwbar', 'swaybg', 'xdg-desktop-portal', 'xdg-desktop-portal-wlr',
+                     'xdg-desktop-portal-gtk', 'dbus-daemon', 'dbus-broker', 'foot', 'mako', 'xterm',
+                     'at-spi-bus-launcher', 'at-spi2-registryd', 'gvfsd', 'dconf-service', 'wl-paste', 'xsettingsd',
+                     'pcmanfm-qt', 'pcmanfm', 'lxqt-panel', 'lxqt-policykit-agent', 'swaync', 'xdg-document-portal',
+                     'xdg-permission-store', 'tumblerd', 'gvfsd-fuse'}
+AUDIO_PROCESSES = ('pipewire', 'wireplumber', 'pulse')
+WINE_PROCESSES = {'wineserver', 'wine', 'wine64', 'wine-preloader', 'wine64-preloader', 'fexserver',
+                  'fexinterpreter', 'fexloader', 'proton', 'pressure-vessel', 'pv-bwrap', 'reaper'}
+
+
+def guest_component(comm: str, command: str) -> str:
+    """Which part of the guest a process belongs to (for the memory breakdown)."""
+    comm_l, command_l = comm.lower(), command.lower()
+    args = command_l.split()
+    names = {comm_l} | {os.path.basename(a.replace('\\', '/')) for a in args[:2]}
+    if any('steamwebhelper' in n for n in names) or 'steamwebhelper' in command_l:
+        return 'Steam web UI'
+    if names & {'steam', 'steam.sh', 'steam-runtime-launcher-service', 'steam-runtime-supervisor',
+                'srt-logger', 'steamerrorreporter'} or '/ubuntu12_32/steam' in command_l:
+        return 'Steam client'
+    exe = next((n for n in names if n.endswith('.exe')), None) or exe_name(command)
+    if exe:
+        return 'Wine/Proton' if exe.lower() in WINE_SYSTEM else 'game'
+    if names & WINE_PROCESSES or 'wine' in comm_l:
+        return 'Wine/Proton'
+    if names & DESKTOP_PROCESSES:
+        return 'desktop'
+    if any(a in n for n in names for a in AUDIO_PROCESSES):
+        return 'audio'
+    if any(n.startswith('limen') and '@' not in n for n in names) or '/opt/limen/' in command_l \
+            or 'limen-' in command_l:
+        return 'Limen services'
+    return 'other'
+
+
+def parse_guest_memory(text: str) -> dict:
+    sections, current = {}, None
+    for line in text.splitlines():
+        if line.startswith('@@'):
+            current = line[2:].strip()
+            sections[current] = []
+        elif current:
+            sections[current].append(line)
+    meminfo = {}
+    for line in sections.get('meminfo', []):
+        match = re.match(r'(\w+(?:\(\w+\))?):\s+(\d+)', line)
+        if match:
+            meminfo[match.group(1)] = int(match.group(2)) // 1024  # MiB
+    vmstat = {}
+    for line in sections.get('vmstat', []):
+        key, _, value = line.partition(' ')
+        if value.strip().isdigit():
+            vmstat[key] = int(value)
+    zram = []
+    for line in sections.get('zram', []):
+        fields = line.split()
+        if len(fields) >= 5 and all(f.isdigit() for f in fields[1:5]):
+            zram.append(dict(device=fields[0], disksize_mib=int(fields[1]) // MIB,
+                             stored_mib=int(fields[2]) // MIB, compressed_mib=int(fields[3]) // MIB,
+                             ram_used_mib=int(fields[4]) // MIB))
+    psi = {}
+    for line in sections.get('psi', []):
+        kind, _, rest = line.partition(' ')
+        psi[kind] = {k: float(v) for k, v in re.findall(r'(avg10|avg60|total)=([\d.]+)', rest)}
+    cmdline = ' '.join(sections.get('cmdline', []))
+    rollup = {}
+    for line in sections.get('rollup', []):
+        match = re.match(r'/proc/(\d+)/smaps_rollup:(\w+):\s+(\d+)', line)
+        if match:
+            rollup.setdefault(int(match.group(1)), {})[match.group(2)] = int(match.group(3))
+    commands = {}
+    for line in sections.get('cmd', []):
+        fields = line.split('\t', 2)
+        if len(fields) == 3 and fields[0].isdigit():
+            commands[int(fields[0])] = (fields[1], fields[2].strip())
+    return dict(meminfo=meminfo, vmstat=vmstat, zram=zram, psi=psi, cmdline=cmdline, rollup=rollup,
+                commands=commands, complete='end' in sections)
+
+
+def guest_memory_breakdown(parsed: dict) -> dict:
+    """Guest RAM by component (PSS, so shared pages are split between processes) plus meminfo rows."""
+    components = {}
+    top = []
+    for pid, values in parsed['rollup'].items():
+        comm, command = parsed['commands'].get(pid, ('?', ''))
+        name = guest_component(comm, command)
+        item = components.setdefault(name, dict(pss_mib=0.0, swap_pss_mib=0.0, processes=0))
+        item['pss_mib'] += values.get('Pss', 0) / 1024
+        item['swap_pss_mib'] += values.get('SwapPss', 0) / 1024
+        item['processes'] += 1
+        top.append(dict(pid=pid, comm=comm, component=name, pss_mib=round(values.get('Pss', 0) / 1024, 1),
+                        swap_pss_mib=round(values.get('SwapPss', 0) / 1024, 1), command=command[:120]))
+    for item in components.values():
+        item['pss_mib'] = round(item['pss_mib'], 1)
+        item['swap_pss_mib'] = round(item['swap_pss_mib'], 1)
+    m = parsed['meminfo']
+    zram_used = sum(z['ram_used_mib'] for z in parsed['zram'])
+    rows = dict(total=m.get('MemTotal'), available=m.get('MemAvailable'), free=m.get('MemFree'),
+                page_cache=(m.get('Cached', 0) - m.get('Shmem', 0) + m.get('Buffers', 0)) if 'Cached' in m else None,
+                shmem=m.get('Shmem'), anon=m.get('AnonPages'),
+                kernel=sum(m.get(k, 0) for k in ('Slab', 'KernelStack', 'PageTables')) if m else None,
+                zram_ram=zram_used, swap_total=m.get('SwapTotal'),
+                swap_used=(m['SwapTotal'] - m['SwapFree']) if 'SwapTotal' in m and 'SwapFree' in m else None)
+    graphics = re.search(r'\blimen\.graphics_memory_mib=(\d+)', parsed['cmdline'])
+    return dict(components=dict(sorted(components.items(), key=lambda kv: -kv[1]['pss_mib'])),
+                top=sorted(top, key=lambda t: -(t['pss_mib'] + t['swap_pss_mib']))[:12],
+                meminfo_mib=rows, zram=parsed['zram'], psi=parsed['psi'],
+                vmstat={k: v for k, v in parsed['vmstat'].items()},
+                graphics_memory_mib=int(graphics.group(1)) if graphics else None,
+                readable_processes=len(parsed['rollup']), complete=parsed['complete'])
+
+
+def guest_memory_problems(guest: dict) -> list:
+    issues, rows = [], guest['meminfo_mib']
+    if rows.get('total') and rows.get('available') is not None and rows['available'] < 0.1 * rows['total']:
+        issues.append(f"Linux has only {rows['available']} MiB of {rows['total']} MiB available")
+    stored = sum(z['stored_mib'] for z in guest['zram'])
+    if stored >= 512:
+        issues.append(f'Linux has compressed {stored} MiB into zram (holding {guest["meminfo_mib"]["zram_ram"]} MiB of RAM)')
+    some = guest['psi'].get('some', {}).get('avg10')
+    if some is not None and some >= 10:
+        issues.append(f'Linux memory pressure: tasks stalled on memory {some:.0f}% of the last 10 s')
+    if guest['vmstat'].get('oom_kill'):
+        issues.append(f"the Linux OOM killer has run {guest['vmstat']['oom_kill']} times this boot")
+    return issues
+
+
+# ---------------------------------------------------------------- memory
+
+def optional_session(args):
+    """(Session, None) or (None, reason) when no Limen VM is running."""
+    try:
+        return Session(args), None
+    except SystemExit as error:
+        return None, str(error)
+
+
+def cmd_memory(args):
+    session, missing = optional_session(args)
+    rows = limen_processes(session) if session else []
+    cursor = LogCursor(session.session) if session else None
+    snapshots, footprints = [], []
+    deadline = time.monotonic() + max(args.seconds, 0)
+    while True:
+        snapshots.append(host_memory_snapshot())
+        footprints.append(sample_footprints(rows))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(args.interval, remaining))
+    memsize = sysctl_int('hw.memsize')
+    host = summarize_host_memory(snapshots, memsize)
+    problems = list(session.warnings) if session else [f'{missing} Host figures only.']
+    problems += host_memory_problems(host)
+    result = dict(kind='memory', label=args.label, time=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                  host=host, gpu=gpu_identity(),
+                  samples=[dict(t=round(s['t'] - snapshots[0]['t'], 1), swap_used_mib=s['swap'].get('used_mib'),
+                                free_mib=vm_pages_mib(s, 'Pages free'),
+                                compressor_mib=vm_pages_mib(s, 'Pages occupied by compressor'),
+                                pressure=s['pressure_level'], disk_free_gib=s['disk_free_gib'],
+                                limen_footprint_mib=round(sum(f['footprint'] for f in fp.values()) / MIB, 1))
+                           for s, fp in zip(snapshots, footprints)])
+    if session:
+        new_lines = cursor.read_new()
+        result.update(session=str(session.session), identity=session.identity(),
+                      configured=configured_memory(session.vmm_argv),
+                      limen=summarize_footprints(rows, footprints),
+                      free_page_reporting=free_page_reporting(session.lines, new_lines))
+        if result['free_page_reporting'] and result['free_page_reporting']['refused_messages']:
+            problems.append('free-page reporting refused ranges: '
+                            + result['free_page_reporting']['refused_messages'][0])
+        result['guest'] = None
+        if not args.no_guest:
+            try:
+                guest = guest_memory_breakdown(parse_guest_memory(guest_run(session, ['sh', '-s'], GUEST_MEMORY_SCRIPT)))
+                result['guest'] = guest
+                problems += guest_memory_problems(guest)
+                if result['configured']['graphics_memory_mib'] is None:
+                    result['configured']['graphics_memory_mib'] = guest['graphics_memory_mib']
+            except GuestUnavailable as error:
+                result['guest_error'] = str(error)
+    result['problems'] = list(dict.fromkeys(problems))
+    print_memory(result)
+    if args.json:
+        write_json(Path(args.json), result)
+        print(f'wrote {args.json}')
+    return 0
+
+
+def print_memory(r):
+    h = r['host']
+    swap, rates = h['swap_used_mib'], h['rates']
+    print(f"Mac memory over {h['seconds']} s ({h['samples']} samples), {h['memsize_gib']} GiB; GPU {r['gpu'].get('model')}")
+    print(f"  pressure     {h['pressure']['end']} (worst {h['pressure']['worst']}), free {h['free_percent']['end']}%")
+    print(f"  swap used    {swap['start']} -> {swap['end']} MiB (delta {swap['delta']}, max {swap['max']}) "
+          f"of {swap.get('total_mib')} MiB")
+    print(f"  per second   swapins {rates['swapins_per_s']}, swapouts {rates['swapouts_per_s']}, "
+          f"decompressions {rates['decompressions_per_s']}, compressions {rates['compressions_per_s']} (pages)")
+    print(f"  compressor   {h['compressor_mib']['end']} MiB holding {h['stored_in_compressor_mib']} MiB; "
+          f"free {h['free_mib']['end']} MiB (min {h['free_mib']['min']})")
+    print(f"  free disk    {h['disk_free_gib']['start']} -> {h['disk_free_gib']['end']} GiB")
+    gm = h.get('gpu_memory') or {}
+    print(f"  GPU memory   in use {gm.get('in_use_mib')} MiB, allocated {gm.get('allocated_mib')} MiB")
+    if r.get('configured'):
+        c = r['configured']
+        print(f"  configured   Linux {c['guest_memory_mib']} MiB, graphics {c['graphics_memory_mib']} MiB, {c['cpus']} CPUs")
+    if r.get('limen'):
+        print(f"  Limen processes (physical footprint; total {r['limen']['total_footprint_mib']} MiB):")
+        for p in r['limen']['processes'][:12]:
+            print(f"    {p['footprint_mib']:>8} MiB  resident {p['resident_mib']:>8}  peak {p['window_max_footprint_mib']:>8}"
+                  f"  {p['pid']:>6}  {p['label']}")
+    fpr = r.get('free_page_reporting')
+    if fpr:
+        print(f"  free-page reporting: {fpr['returned_gib']} GiB returned to macOS this boot"
+              + (f", {fpr['returned_during_window_gib']} GiB during the window" if 'returned_during_window_gib' in fpr else ''))
+    g = r.get('guest')
+    if g:
+        m = g['meminfo_mib']
+        print(f"  Linux: total {m['total']} MiB, available {m['available']}, free {m['free']}, page cache "
+              f"{m['page_cache']}, kernel {m['kernel']}, zram RAM {m['zram_ram']}, swap used {m['swap_used']}")
+        for name, item in g['components'].items():
+            print(f"    {item['pss_mib']:>8} MiB  (+{item['swap_pss_mib']} swapped)  {item['processes']:>3} processes  {name}")
+    elif r.get('guest_error'):
+        print(f"  Linux breakdown unavailable: {r['guest_error']}")
+    for problem in r['problems']:
+        print(f'  ! {problem}')
+
+
+# ---------------------------------------------------------------- frame
+
+FRAME_SCRIPT = r'''
+import ctypes, json, os, subprocess, sys, time, zlib
+
+def display_env():
+    env = dict(os.environ)
+    for pid in os.listdir('/proc'):
+        try:
+            if not pid.isdigit() or open('/proc/%s/comm' % pid).read().strip() != 'labwc':
+                continue
+            raw = open('/proc/%s/environ' % pid, 'rb').read()
+        except OSError:
+            continue
+        for item in raw.split(b'\0'):
+            key, _, value = item.decode(errors='replace').partition('=')
+            if key in ('DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR'):
+                env[key] = value
+        break
+    env.setdefault('DISPLAY', ':0')
+    return env
+
+ENV = display_env()
+out = sys.stdout.buffer
+if sys.argv[1] == 'list':
+    done = subprocess.run(['xwininfo', '-root', '-tree'], env=ENV, capture_output=True)
+    out.write(done.stdout)
+    sys.exit(done.returncode)
+
+class Attributes(ctypes.Structure):
+    _fields_ = [('x', ctypes.c_int), ('y', ctypes.c_int), ('width', ctypes.c_int), ('height', ctypes.c_int),
+                ('border_width', ctypes.c_int), ('depth', ctypes.c_int), ('visual', ctypes.c_void_p),
+                ('root', ctypes.c_ulong), ('klass', ctypes.c_int), ('bit_gravity', ctypes.c_int),
+                ('win_gravity', ctypes.c_int), ('backing_store', ctypes.c_int), ('backing_planes', ctypes.c_ulong),
+                ('backing_pixel', ctypes.c_ulong), ('save_under', ctypes.c_int), ('colormap', ctypes.c_ulong),
+                ('map_installed', ctypes.c_int), ('map_state', ctypes.c_int), ('all_event_masks', ctypes.c_long),
+                ('your_event_mask', ctypes.c_long), ('do_not_propagate_mask', ctypes.c_long),
+                ('override_redirect', ctypes.c_int), ('screen', ctypes.c_void_p)]
+
+class Funcs(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_void_p) for n in ('create_image', 'destroy_image', 'get_pixel', 'put_pixel',
+                                               'sub_image', 'add_pixel')]
+
+class Image(ctypes.Structure):
+    _fields_ = [('width', ctypes.c_int), ('height', ctypes.c_int), ('xoffset', ctypes.c_int), ('format', ctypes.c_int),
+                ('data', ctypes.c_void_p), ('byte_order', ctypes.c_int), ('bitmap_unit', ctypes.c_int),
+                ('bitmap_bit_order', ctypes.c_int), ('bitmap_pad', ctypes.c_int), ('depth', ctypes.c_int),
+                ('bytes_per_line', ctypes.c_int), ('bits_per_pixel', ctypes.c_int), ('red_mask', ctypes.c_ulong),
+                ('green_mask', ctypes.c_ulong), ('blue_mask', ctypes.c_ulong), ('obdata', ctypes.c_void_p),
+                ('f', Funcs)]
+
+x = ctypes.CDLL('libX11.so.6')
+x.XOpenDisplay.restype = ctypes.c_void_p
+x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x.XGetWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(Attributes)]
+x.XGetImage.restype = ctypes.c_void_p
+x.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+                        ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
+HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+errors = []
+def on_error(display, event):
+    errors.append(1)
+    return 0
+handler = HANDLER(on_error)
+x.XSetErrorHandler(handler)
+display = x.XOpenDisplay(ENV['DISPLAY'].encode())
+if not display:
+    out.write(json.dumps(dict(error='cannot open X display ' + ENV['DISPLAY'])).encode() + b'\n')
+    sys.exit(0)
+count, interval, windows = int(sys.argv[2]), float(sys.argv[3]), [int(w, 0) for w in sys.argv[4:]]
+for index in range(count):
+    if index:
+        time.sleep(interval)
+    header = dict(error='no viewable candidate window', tried=[hex(w) for w in windows])
+    payload = b''
+    for window in windows:
+        attributes = Attributes()
+        if not x.XGetWindowAttributes(display, window, ctypes.byref(attributes)) or attributes.map_state != 2:
+            continue
+        pointer = x.XGetImage(display, window, 0, 0, attributes.width, attributes.height, 0xffffffff, 2)
+        if not pointer:
+            continue
+        image = ctypes.cast(pointer, ctypes.POINTER(Image)).contents
+        data = ctypes.string_at(image.data, image.bytes_per_line * image.height)
+        header = dict(window=hex(window), width=image.width, height=image.height,
+                      bytes_per_line=image.bytes_per_line, bits_per_pixel=image.bits_per_pixel,
+                      depth=image.depth, red_mask=image.red_mask, green_mask=image.green_mask,
+                      blue_mask=image.blue_mask, time=time.time())
+        ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(image.f.destroy_image)(pointer)
+        payload = zlib.compress(data, 1)
+        break
+    header['length'] = len(payload)
+    out.write(json.dumps(header).encode() + b'\n' + payload)
+    out.flush()
+'''
+
+WINDOW_RE = re.compile(r'^\s*(0x[0-9a-fA-F]+) (?:"(.*)"|\(has no name\)): \((?:"([^"]*)" "([^"]*)")?\)'
+                       r'\s+(\d+)x(\d+)\+(-?\d+)\+(-?\d+)')
+
+
+def parse_window_tree(text: str) -> list:
+    """Windows from `xwininfo -root -tree`: id, name, instance, class, size."""
+    found = []
+    for line in text.splitlines():
+        match = WINDOW_RE.match(line)
+        if match:
+            wid, name, instance, klass, width, height = match.groups()[:6]
+            found.append(dict(id=wid, name=name, instance=instance, klass=klass,
+                              width=int(width), height=int(height)))
+    return found
+
+
+def game_window_candidates(windows: list, target=None) -> list:
+    """Window ids to try, largest first: those whose class names the guest app (steam_app_<id>)."""
+    def matches(window, name):
+        name = name.lower()
+        return name in ((window['instance'] or '').lower(), (window['klass'] or '').lower())
+    big = [w for w in windows if w['width'] * w['height'] > 64]
+    chosen = [w for w in big if target and matches(w, target)]
+    if not chosen and not target:
+        chosen = [w for w in big if any((w[k] or '').lower().startswith('steam_app_') for k in ('instance', 'klass'))]
+    return sorted(chosen, key=lambda w: -w['width'] * w['height'])
+
+
+def split_grabs(data: bytes) -> list:
+    """[(header, raw pixels)] from the guest helper's stream of JSON line + zlib payload records."""
+    grabs, position = [], 0
+    while position < len(data):
+        end = data.index(b'\n', position)
+        header = json.loads(data[position:end])
+        length = header.get('length', 0)
+        payload = data[end + 1:end + 1 + length]
+        position = end + 1 + length
+        grabs.append((header, zlib.decompress(payload) if length else b''))
+    return grabs
+
+
+def channel_offset(mask: int) -> int:
+    return (mask.bit_length() - 8) // 8 if mask else 0
+
+
+def unpack_pixels(header: dict, data: bytes):
+    """(width, height, r, g, b) planes from a 32-bit ZPixmap XImage (row padding removed)."""
+    width, height, stride = header['width'], header['height'], header['bytes_per_line']
+    if header.get('bits_per_pixel') != 32:
+        raise ValueError(f"unsupported {header.get('bits_per_pixel')} bits per pixel")
+    if stride != width * 4:
+        data = b''.join(data[y * stride:y * stride + width * 4] for y in range(height))
+    r = data[channel_offset(header.get('red_mask', 0xff0000))::4]
+    g = data[channel_offset(header.get('green_mask', 0xff00))::4]
+    b = data[channel_offset(header.get('blue_mask', 0xff))::4]
+    return width, height, r, g, b
+
+
+def interleave(r: bytes, g: bytes, b: bytes) -> bytearray:
+    rgb = bytearray(len(r) * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = r, g, b
+    return rgb
+
+
+def png_chunk(kind: bytes, body: bytes) -> bytes:
+    return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
+
+
+def write_png(path: Path, width: int, height: int, rgb) -> None:
+    """8-bit RGB PNG without filters (stdlib only)."""
+    row = width * 3
+    raw = b''.join(b'\0' + bytes(rgb[y * row:(y + 1) * row]) for y in range(height))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'\x89PNG\r\n\x1a\n' + png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                     + png_chunk(b'IDAT', zlib.compress(raw, 6)) + png_chunk(b'IEND', b''))
+
+
+def read_png(path: Path):
+    """(width, height, r, g, b) from an 8-bit, non-interlaced grey/RGB/RGBA PNG."""
+    data = Path(path).read_bytes()
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise ValueError(f'{path} is not a PNG')
+    position, idat, header = 8, [], None
+    while position < len(data):
+        length, kind = struct.unpack_from('>I4s', data, position)
+        body = data[position + 8:position + 8 + length]
+        position += 12 + length
+        if kind == b'IHDR':
+            header = struct.unpack('>IIBBBBB', body)
+        elif kind == b'IDAT':
+            idat.append(body)
+        elif kind == b'IEND':
+            break
+    width, height, depth, color, _, _, interlace = header
+    channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
+    if depth != 8 or channels is None or interlace:
+        raise ValueError(f'{path}: only 8-bit non-interlaced grey/RGB/RGBA PNGs are supported')
+    raw = zlib.decompress(b''.join(idat))
+    stride = width * channels
+    pixels = bytearray(stride * height)
+    previous = bytearray(stride)
+    for y in range(height):
+        kind = raw[y * (stride + 1)]
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        if kind == 1:
+            for i in range(channels, stride):
+                line[i] = (line[i] + line[i - channels]) & 0xff
+        elif kind == 2:
+            for i in range(stride):
+                line[i] = (line[i] + previous[i]) & 0xff
+        elif kind == 3:
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                line[i] = (line[i] + ((left + previous[i]) >> 1)) & 0xff
+        elif kind == 4:
+            for i in range(stride):
+                a = line[i - channels] if i >= channels else 0
+                b, c = previous[i], previous[i - channels] if i >= channels else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 0xff
+        pixels[y * stride:(y + 1) * stride] = line
+        previous = line
+    if channels in (1, 2):
+        grey = bytes(pixels[0::channels])
+        return width, height, grey, grey, grey
+    return width, height, bytes(pixels[0::channels]), bytes(pixels[1::channels]), bytes(pixels[2::channels])
+
+
+def or_planes(*planes) -> bytes:
+    """Byte-wise OR of equal-length planes (big-integer arithmetic, no per-pixel loop)."""
+    n = len(planes[0])
+    value = 0
+    for plane in planes:
+        value |= int.from_bytes(plane, 'little')
+    return value.to_bytes(n, 'little')
+
+
+def xor_planes(a: bytes, b: bytes) -> bytes:
+    return (int.from_bytes(a, 'little') ^ int.from_bytes(b, 'little')).to_bytes(len(a), 'little')
+
+
+ISOLATED_FLAG_SHARE = 0.0005  # 0.05% of pixels: 460 at 1280x720 (TrackMania showed ~14,000)
+
+
+def frame_stats(width: int, height: int, r: bytes, g: bytes, b: bytes) -> dict:
+    """Exact-black pixels, isolated (NaN-like) black pixels, uniform/black frame detection."""
+    n = width * height
+    mask = or_planes(r, g, b)  # 0 where the pixel is exactly (0,0,0)
+    black = mask.count(0)
+    isolated, examples = 0, []
+    for match in re.finditer(b'\x00', mask):
+        i = match.start()
+        y, x = divmod(i, width)
+        if x == 0 or y == 0 or x == width - 1 or y == height - 1:
+            continue
+        up, down = i - width, i + width
+        if (mask[i - 1] and mask[i + 1] and mask[up - 1] and mask[up] and mask[up + 1]
+                and mask[down - 1] and mask[down] and mask[down + 1]):
+            isolated += 1
+            if len(examples) < 10:
+                examples.append([x, y])
+    uniform = r.count(r[:1]) == n and g.count(g[:1]) == n and b.count(b[:1]) == n
+    step = max(1, n // 65536)
+    colours = {}
+    for i in range(0, n, step):
+        key = (r[i], g[i], b[i])
+        colours[key] = colours.get(key, 0) + 1
+    dominant, dominant_count = max(colours.items(), key=lambda kv: kv[1])
+    sampled = sum(colours.values())
+    luma = (sum(r) * 2126 + sum(g) * 7152 + sum(b) * 722) / 10000 / n
+    findings = []
+    if black == n:
+        findings.append('fully black frame')
+    elif uniform:
+        findings.append(f'uniform frame: every pixel is {list(dominant)}')
+    elif dominant_count / sampled >= 0.98:
+        findings.append(f'nearly uniform frame: {dominant_count / sampled:.1%} of sampled pixels are {list(dominant)}')
+    if isolated >= ISOLATED_FLAG_SHARE * n:
+        findings.append(f'{isolated} isolated exact-black pixels ({isolated / n:.2%}): NaN-like shader output')
+    return dict(width=width, height=height, pixels=n, black=black, black_share=round(black / n, 5),
+                isolated_black=isolated, isolated_share=round(isolated / n, 6), isolated_examples=examples,
+                fully_black=black == n, uniform=uniform, dominant_color=list(dominant),
+                dominant_share=round(dominant_count / sampled, 4), distinct_colors_sampled=len(colours),
+                mean_luma=round(luma, 2), findings=findings)
+
+
+DIM = bytes(v // 3 for v in range(256))
+
+
+def diff_frames(a, b, tolerance=0):
+    """(stats, diff RGB or None): share of pixels differing by more than `tolerance` in any channel."""
+    wa, ha, ra, ga, ba = a
+    wb, hb, rb, gb, bb = b
+    if (wa, ha) != (wb, hb):
+        return dict(comparable=False, reason=f'resolution differs: {wa}x{ha} vs {wb}x{hb}'), None
+    n = wa * ha
+    mask = or_planes(xor_planes(ra, rb), xor_planes(ga, gb), xor_planes(ba, bb))
+    image = bytearray(interleave(ra, ga, ba).translate(DIM))
+    differing, largest = 0, 0
+    box = [wa, ha, -1, -1]
+    for match in re.finditer(b'[^\x00]', mask):
+        i = match.start()
+        delta = max(abs(ra[i] - rb[i]), abs(ga[i] - gb[i]), abs(ba[i] - bb[i]))
+        largest = max(largest, delta)
+        if delta <= tolerance:
+            continue
+        differing += 1
+        y, x = divmod(i, wa)
+        box = [min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y)]
+        image[i * 3:i * 3 + 3] = b'\xff\x00\xff'
+    return dict(comparable=True, tolerance=tolerance, differing=differing, differing_share=round(differing / n, 6),
+                max_channel_delta=largest, identical=differing == 0,
+                bounding_box=box if differing else None), image
+
+
+def analyze_frame_file(path: Path, reference=None, tolerance=0, diff_path=None) -> dict:
+    frame = read_png(path)
+    result = dict(png=str(path), stats=frame_stats(*frame))
+    if reference:
+        add_reference(result, frame, reference, tolerance, diff_path)
+    return result
+
+
+def add_reference(result: dict, frame, reference, tolerance, diff_path):
+    ref = read_png(reference)
+    stats, image = diff_frames(frame, ref, tolerance)
+    stats['reference'] = str(reference)
+    stats['reference_stats'] = {k: v for k, v in frame_stats(*ref).items() if k != 'isolated_examples'}
+    if image is not None and diff_path:
+        write_png(Path(diff_path), frame[0], frame[1], image)
+        stats['diff_png'] = str(diff_path)
+    result['reference'] = stats
+
+
+def cmd_frame(args):
+    if args.from_png:
+        results = []
+        out = results_dir(args, 'frame') if args.reference else None
+        for path in args.from_png:
+            diff = out / f'diff-{Path(path).stem}.png' if out else None
+            results.append(analyze_frame_file(Path(path), args.reference, args.tolerance, diff))
+        result = dict(kind='frame', label=args.label, time=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                      source='png', frames=results)
+        result['problems'] = frame_problems(results)
+        print_frame(result)
+        if args.json:
+            write_json(Path(args.json), result)
+        return 0
+    session = Session(args)
+    latest = session.display[-1] if session.display else {}
+    target = args.window_class or latest.get('app_name') or None
+    try:
+        if args.window:
+            candidates, windows = [dict(id=args.window, name=None, instance=None, klass=None)], []
+        else:
+            windows = parse_window_tree(guest_run(session, ['python3', '-', 'list'], FRAME_SCRIPT.encode()).decode(errors='replace'))
+            candidates = game_window_candidates(windows, target)
+        if not candidates:
+            classes = sorted({w['klass'] for w in windows if w['klass'] and w['width'] * w['height'] > 64})
+            wanted = f'with class {target!r}' if target else 'of a Steam game (class steam_app_<id>)'
+            raise SystemExit(f'No guest window {wanted}; pass --window ID or --window-class '
+                             f'(classes seen: {", ".join(classes[:20]) or "none"})')
+        stream = guest_run(session, ['python3', '-', 'grab', str(args.count), f'{args.interval:g}',
+                                     *[c['id'] for c in candidates[:4]]], FRAME_SCRIPT.encode(),
+                           timeout=60 + args.count * (args.interval + 10))
+    except GuestUnavailable as error:
+        raise SystemExit(str(error)) from None
+    out = results_dir(args, 'frame')
+    out.mkdir(parents=True, exist_ok=True)
+    frames = []
+    for index, (header, data) in enumerate(split_grabs(stream), 1):
+        if header.get('error'):
+            frames.append(dict(index=index, error=header['error']))
+            continue
+        pixels = unpack_pixels(header, data)
+        png = out / f'frame-{index}.png'
+        write_png(png, pixels[0], pixels[1], interleave(*pixels[2:]))
+        window = next((c for c in candidates if int(c['id'], 0) == int(header['window'], 0)), {})
+        item = dict(index=index, png=str(png), window=header['window'], window_class=window.get('klass'),
+                    window_name=window.get('name'), grabbed_epoch=header.get('time'),
+                    stats=frame_stats(*pixels))
+        if args.reference:
+            add_reference(item, pixels, args.reference, args.tolerance, out / f'diff-{index}.png')
+        frames.append(item)
+    identity = session.identity()
+    result = dict(kind='frame', label=args.label, time=time.strftime('%Y-%m-%dT%H:%M:%S%z'), source='guest-x11',
+                  session=str(session.session), target=target, out=str(out), identity=identity,
+                  gpu=gpu_identity(), frames=frames,
+                  semantics='XGetImage of the game window inside the guest: the rendered image before host '
+                            'presentation; exact (0,0,0) pixels; isolated = all 8 neighbours non-black')
+    result['problems'] = list(session.warnings) + frame_problems(frames)
+    write_json(out / 'frame.json', result)
+    if args.json:
+        write_json(Path(args.json), result)
+    print_frame(result)
+    print(f'wrote {out}')
+    return 0
+
+
+def frame_problems(frames: list) -> list:
+    issues = []
+    for frame in frames:
+        name = frame.get('png') or f"grab {frame.get('index')}"
+        if frame.get('error'):
+            issues.append(f"{name}: {frame['error']}")
+            continue
+        issues += [f'{Path(name).name}: {finding}' for finding in frame['stats']['findings']]
+        ref = frame.get('reference')
+        if ref and not ref['comparable']:
+            issues.append(f"{Path(name).name}: {ref['reason']}")
+    return issues
+
+
+def print_frame(r):
+    gpu = r.get('gpu') or {}
+    if gpu:
+        print(f"frames from {r.get('target')} on {gpu.get('model')} ({gpu.get('family')})")
+    for frame in r['frames']:
+        if frame.get('error'):
+            print(f"  ! grab {frame.get('index')}: {frame['error']}")
+            continue
+        s = frame['stats']
+        print(f"  {frame['png']}: {s['width']}x{s['height']}, black {s['black']} ({s['black_share']:.2%}), "
+              f"isolated black {s['isolated_black']}, luma {s['mean_luma']}, "
+              f"dominant {s['dominant_color']} {s['dominant_share']:.1%}")
+        ref = frame.get('reference')
+        if ref:
+            if ref['comparable']:
+                print(f"    vs {ref['reference']}: {ref['differing']} pixels differ ({ref['differing_share']:.2%}, "
+                      f"max channel delta {ref['max_channel_delta']}); reference black {ref['reference_stats']['black']}, "
+                      f"isolated {ref['reference_stats']['isolated_black']}"
+                      + (f"; diff {ref['diff_png']}" if ref.get('diff_png') else ''))
+            else:
+                print(f"    vs {ref['reference']}: {ref['reason']}")
+    for problem in r.get('problems', []):
+        print(f'  ! {problem}')
+
+
+# ---------------------------------------------------------------- pipelines
+
+KK_COMPILER_RE = re.compile(r'LIMEN_KK_SHADER_COMPILER path=(\S+) stages=(\d+)(?: reason=(.*))?')
+KK_MSC_RE = re.compile(r'LIMEN_KK_MSC ([A-Za-z_-]+)')
+MSC_REQUEST_RE = re.compile(r'LIMEN_KK_MSC worker_request pid=(\d+) bytes=(\d+)')
+MSC_CONVERTER_RE = re.compile(r'LIMEN_KK_MSC converter=(\S+) sha256=([0-9a-f]+)')
+FUTURE_MSL_RE = re.compile(r'LIMEN_KK_FUTURE_MSL_CACHE:result=(\w+) stages=(\d+)(?: bytes=(\d+))?')
+MSC_CACHE_RE = re.compile(r'LIMEN_KK_MSC_CACHE kind=(\S+) result=(\S+)')
+MSC_TIMING_RE = re.compile(r'LIMEN_KK_MSC_(CACHE_TIMING|CONVERSION) .*?elapsed_ns=(\d+)')
+QOS_RE = re.compile(r'LIMEN_COMPILE_QOS:phase=(\S+)')
+METAL_CACHE_RE = re.compile(r'LIMEN_METAL_CACHE:(loaded|store)[=:](\S*)')
+PIPELINE_CACHE_RE = re.compile(r'LIMEN_PIPELINE_CACHE:(load|incompatible-or-invalid-header|store)\S*')
+GPL_RE = re.compile(r'LIMEN_GPL:fallback=1:stage=(\d+):reason=(\S+)')
+PIPELINE_EVENT_RE = re.compile(r'LIMEN_PIPELINE_EVENT:(\{.*?\})')
+CACHE_ENV = ('LIMEN_KK_METAL_CACHE_DIR', 'MESA_SHADER_CACHE_DIR', 'LIMEN_VKR_CACHE_DIR', 'XDG_CACHE_HOME')
+
+
+def clean_reason(text):
+    """A reason from the text compiler line; interleaved stderr from another thread is cut off."""
+    if text is None:
+        return 'none'
+    return re.split(r'\s*(?:LIMEN_|\[stderr\])', text, maxsplit=1)[0].strip() or 'none'
+
+
+def duration_stats(values_ms: list) -> dict | None:
+    if not values_ms:
+        return None
+    ordered = sorted(values_ms)
+    return dict(count=len(ordered), total_ms=round(sum(ordered), 1), median_ms=round(statistics.median(ordered), 2),
+                p95_ms=round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 2),
+                max_ms=round(ordered[-1], 2))
+
+
+def count(mapping, key, amount=1):
+    mapping[key] = mapping.get(key, 0) + amount
+
+
+def summarize_pipelines(lines: list, worker=None) -> dict:
+    """Shader/pipeline compilation from the session log: compile paths, MSC worker, caches, timings."""
+    paths, reasons, json_paths, json_reasons, by_worker = {}, {}, {}, {}, {}
+    msc_events, future_msl, msc_cache, qos, metal_cache, pipeline_cache, gpl = {}, {}, {}, {}, [], {}, {}
+    conversions, cache_timing, futures, creates = [], [], [], []
+    converters, requests, request_bytes = {}, 0, 0
+    found = events(lines, ('LIMEN_SHADER_COMPILE', 'LIMEN_PIPELINE_FUTURE'))
+    for event in found['LIMEN_SHADER_COMPILE']:
+        if worker is not None and event.get('worker') != worker:
+            continue
+        count(json_paths, event.get('path'))
+        if event.get('reason') not in (None, 'none'):
+            count(json_reasons, f"{event.get('path')}: {event.get('reason')}")
+        count(by_worker.setdefault(str(event.get('worker')), {}), event.get('path'))
+    for event in found['LIMEN_PIPELINE_FUTURE']:
+        if event.get('phase') == 'end' and (worker is None or event.get('worker') == worker):
+            futures.append(event.get('elapsed_ns', 0) / 1e6)
+    for line in lines:
+        if 'LIMEN_' not in line:
+            continue
+        match = KK_COMPILER_RE.search(line)
+        if match:
+            count(paths, match.group(1))
+            reason = clean_reason(match.group(3))
+            if reason != 'none':
+                count(reasons, f'{match.group(1)}: {reason}')
+            continue
+        match = MSC_CONVERTER_RE.search(line)
+        if match:
+            converters[match.group(2)] = os.path.basename(match.group(1))
+            continue
+        match = MSC_REQUEST_RE.search(line)
+        if match:
+            requests += 1
+            request_bytes += int(match.group(2))
+        match = KK_MSC_RE.search(line)
+        if match:
+            count(msc_events, match.group(1))
+            continue
+        match = FUTURE_MSL_RE.search(line)
+        if match:
+            item = future_msl.setdefault(match.group(1), dict(count=0, bytes=0))
+            item['count'] += 1
+            item['bytes'] += int(match.group(3) or 0)
+            continue
+        match = MSC_CACHE_RE.search(line)
+        if match:
+            count(msc_cache, f'{match.group(1)} {match.group(2)}')
+            continue
+        match = MSC_TIMING_RE.search(line)
+        if match:
+            (conversions if match.group(1) == 'CONVERSION' else cache_timing).append(int(match.group(2)) / 1e6)
+            continue
+        match = QOS_RE.search(line)
+        if match:
+            count(qos, match.group(1))
+            continue
+        match = METAL_CACHE_RE.search(line)
+        if match:
+            text = match.group(2) if match.group(1) == 'store' else 'loaded=' + match.group(2)
+            fields = dict(re.findall(r'([\w-]+)=([^:\s]*)', text))
+            metal_cache.append(dict(event=match.group(1), **{k: fields[k] for k in
+                                                             ('loaded', 'bytes', 'saved', 'misses', 'path')
+                                                             if k in fields}))
+            continue
+        match = PIPELINE_CACHE_RE.search(line)
+        if match:
+            count(pipeline_cache, match.group(1))
+            continue
+        match = GPL_RE.search(line)
+        if match:
+            count(gpl, match.group(2))
+            continue
+        match = PIPELINE_EVENT_RE.search(line)
+        if match:
+            try:
+                event = json.loads(match.group(1))
+            except ValueError:
+                continue
+            if event.get('begin') is False and (worker is None or event.get('worker') == worker):
+                creates.append(event.get('host_ns', 0) / 1e6)
+    total = sum(paths.values())
+    summary = dict(
+        compiler_lines=dict(total=total, by_path=paths, reasons=dict(sorted(reasons.items(), key=lambda kv: -kv[1]))),
+        shader_compile_events=dict(total=sum(json_paths.values()), by_path=json_paths, by_worker=by_worker,
+                                   reasons=dict(sorted(json_reasons.items(), key=lambda kv: -kv[1]))),
+        msl_share=round(paths.get('msl', 0) / total, 3) if total else None,
+        msc_worker=dict(events=msc_events, requests=requests, request_bytes=request_bytes,
+                        failures=sum(v for k, v in msc_events.items() if 'failed' in k or 'error' in k),
+                        fallbacks=sum(v for k, v in msc_events.items() if 'fallback' in k),
+                        converters=converters),
+        future_msl_cache=future_msl, msc_cache=msc_cache, metal_cache=metal_cache[-6:],
+        pipeline_cache=pipeline_cache, gpl_fallbacks=gpl, compile_qos=qos,
+        waited_compiles=qos.get('converter-promote', 0),
+        timings=dict(pipeline_future=duration_stats(futures), host_pipeline_create=duration_stats(creates),
+                     msc_conversion=duration_stats(conversions), msc_cache_lookup=duration_stats(cache_timing)))
+    return summary
+
+
+def cache_dirs(session) -> dict:
+    """Shader cache directories for this session: renderer environment, machine folder, log paths."""
+    found = {}
+    for pid in ([session.game_worker] if session.game_worker else []) + list(session.workers):
+        for key, value in session.worker_env(pid).items():
+            if key in CACHE_ENV and value:
+                found.setdefault(key, value)
+        if found:
+            break
+    disk = session.disk()
+    if disk:
+        found.setdefault('shader-caches', str(disk.parent / 'shader-caches'))
+        found.setdefault('prepared-shaders', str(disk.parent / 'prepared-shaders'))
+    return found
+
+
+def directory_size(path: Path, limit=500000) -> dict:
+    files = size = 0
+    newest = 0.0
+    for root, _, names in os.walk(path):
+        for name in names:
+            try:
+                stat = os.lstat(os.path.join(root, name))
+            except OSError:
+                continue
+            files += 1
+            size += stat.st_size
+            newest = max(newest, stat.st_mtime)
+            if files >= limit:
+                return dict(files=files, mib=round(size / MIB, 1), truncated=True)
+    return dict(files=files, mib=round(size / MIB, 1),
+                newest=time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(newest)) if newest else None)
+
+
+ZLIB_HEADERS = (b'\x78\xda', b'\x78\x9c', b'\x78\x01')
+MATH_MODES = (b'safe', b'relaxed', b'fast')
+STAGE_RE = re.compile(rb'^(vertex|fragment|kernel)\s+\S', re.M)
+
+
+def decode_cache_entry(data: bytes):
+    """(kind, payload): plain MSL, or the zlib stream inside a Mesa/MSC cache entry."""
+    if b'metal_stdlib' in data:
+        return 'msl', data
+    starts = [i for i in (data.find(h) for h in ZLIB_HEADERS) if i >= 0]
+    for start in sorted(starts):
+        try:
+            payload = zlib.decompressobj().decompress(data[start:])
+        except zlib.error:
+            continue
+        if b'metal_stdlib' in payload or b'math_mode' in payload:
+            return 'msl', payload
+        if payload.startswith(b'MSC1'):
+            return 'msc', payload
+        if b'\x0b\x17\xc0\xde' in payload[:64] or payload.startswith(b'BC\xc0\xde'):
+            return 'air', payload
+        return 'other', payload
+    return 'undecoded', None
+
+
+def decode_msl_dir(root: Path, out: Path | None = None, limit=20000) -> dict:
+    """Decode cache entries under root (read-only) and count MSL math_mode pragmas."""
+    kinds, modes, stages = {}, {m.decode(): 0 for m in MATH_MODES}, {}
+    entries_with = {m.decode(): 0 for m in MATH_MODES}
+    examples, scanned = [], 0
+    for directory, _, names in os.walk(root):
+        for name in sorted(names):
+            if name in ('index', '.lock') or name.endswith('.json'):
+                continue
+            path = Path(directory) / name
+            scanned += 1
+            if scanned > limit:
+                break
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            kind, payload = decode_cache_entry(data)
+            count(kinds, kind)
+            if kind != 'msl':
+                continue
+            for mode in MATH_MODES:
+                hits = payload.count(b'math_mode(' + mode + b')')
+                modes[mode.decode()] += hits
+                if hits:
+                    entries_with[mode.decode()] += 1
+            for stage in STAGE_RE.findall(payload):
+                count(stages, stage.decode())
+            if len(examples) < 5:
+                examples.append(str(path.relative_to(root)))
+            if out:
+                target = out / (str(path.relative_to(root)).replace(os.sep, '_') + '.metal')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                start = payload.find(b'//')
+                target.write_bytes(payload[start if 0 <= start < 4096 else 0:])
+    return dict(root=str(root), scanned=min(scanned, limit), kinds=kinds, msl_entries=kinds.get('msl', 0),
+                math_mode_pragmas=modes, entries_with_math_mode=entries_with, stage_functions=stages,
+                examples=examples, decoded_to=str(out) if out else None)
+
+
+def cmd_pipelines(args):
+    session = None
+    if args.log:
+        lines = []
+        for path in args.log:
+            lines += Path(path).read_text(errors='replace').splitlines()
+        source = dict(logs=list(args.log))
+    else:
+        session = Session(args)
+        if args.seconds:
+            cursor = LogCursor(session.session)
+            print(f'collecting compile events for {args.seconds:g} s ...', file=sys.stderr)
+            time.sleep(args.seconds)
+            lines = cursor.read_new()
+            source = dict(session=str(session.session), window_s=args.seconds, truncated=cursor.truncated)
+        else:
+            lines = recent_lines(session.session, max_bytes=64 * 1024 ** 2)
+            source = dict(session=str(session.session), note='the session log keeps only its last few MB '
+                          '(about a minute of a busy game); use --seconds to collect a window')
+    worker = None if args.all_workers else (args.worker or (session.game_worker if session else None))
+    summary = summarize_pipelines(lines, worker)
+    result = dict(kind='pipelines', label=args.label, time=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                  source=source, lines=len(lines), worker=worker, summary=summary)
+    caches = dict(cache_dirs(session)) if session else {}
+    for index, path in enumerate(args.cache_dir or []):
+        caches[f'extra-{index + 1}'] = path
+    result['caches'] = {key: dict(path=path, **(directory_size(Path(path)) if Path(path).is_dir() else dict(missing=True)))
+                        for key, path in caches.items()}
+    if session:
+        result['identity'] = session.identity()
+    if args.decode_msl:
+        result['decoded'] = decode_msl_dir(Path(args.decode_msl), Path(args.decode_out) if args.decode_out else None)
+    problems = list(session.warnings) if session else []
+    if summary['msc_worker']['failures']:
+        problems.append(f"{summary['msc_worker']['failures']} shader converter worker failures or errors")
+    if summary['gpl_fallbacks']:
+        problems.append(f"graphics pipeline library fallbacks: {summary['gpl_fallbacks']}")
+    result['problems'] = problems
+    print_pipelines(result)
+    if args.json:
+        write_json(Path(args.json), result)
+        print(f'wrote {args.json}')
+    return 0
+
+
+def print_pipelines(r):
+    s = r['summary']
+    print(f"shader compiles in {r['lines']} log lines:")
+    c = s['compiler_lines']
+    print(f"  KK compile paths (all renderers): {c['by_path'] or 'none'} (MSL share {s['msl_share']})")
+    for reason, number in list(c['reasons'].items())[:8]:
+        print(f'    {number:>6}  {reason}')
+    e = s['shader_compile_events']
+    if e['total']:
+        print(f"  compile events of renderer {r['worker'] or 'all'}: {e['by_path']}")
+    m = s['msc_worker']
+    print(f"  MSC worker: {m['requests']} requests ({m['request_bytes']} bytes), events {m['events'] or 'none'}")
+    if s['future_msl_cache']:
+        print(f"  future-MSL cache: {s['future_msl_cache']}")
+    if s['msc_cache']:
+        print(f"  MSC cache: {s['msc_cache']}")
+    print(f"  compiles a thread waited for (converter-promote): {s['waited_compiles']}")
+    for name, stats in s['timings'].items():
+        if stats:
+            print(f"  {name}: n {stats['count']}, median {stats['median_ms']} ms, p95 {stats['p95_ms']} ms, "
+                  f"max {stats['max_ms']} ms, total {stats['total_ms']} ms")
+    if s['pipeline_cache']:
+        print(f"  Venus pipeline cache: {s['pipeline_cache']}")
+    for item in s['metal_cache'][-3:]:
+        print(f"  Metal cache {item}")
+    for key, cache in r.get('caches', {}).items():
+        print(f"  cache {key}: {cache['path']} " + ('(missing)' if cache.get('missing') else
+                                                     f"{cache['files']} files, {cache['mib']} MiB"))
+    d = r.get('decoded')
+    if d:
+        print(f"  decoded {d['scanned']} entries under {d['root']}: {d['kinds']}; math_mode pragmas "
+              f"{d['math_mode_pragmas']} in {d['entries_with_math_mode']} entries; stages {d['stage_functions']}")
+    for problem in r['problems']:
+        print(f'  ! {problem}')
 
 
 # ---------------------------------------------------------------- compare
@@ -1374,6 +2721,12 @@ def compare_rules(a: dict, b: dict, allow=()) -> tuple:
     for key, (va, vb) in hard.items():
         if va != vb:
             (warnings if key in allow else refusals).append(f'{key} differs: {va} vs {vb}')
+    soft_rules(ia, ib, allow, refusals, warnings)
+    return refusals, warnings
+
+
+def soft_rules(ia: dict, ib: dict, allow, refusals: list, warnings: list) -> None:
+    """Build differences (driver, renderer settings, stack, runtime, app) that --allow can accept."""
     # Two app copies differ by path; compare file contents when both results have them.
     hashed = all(i.get('game_worker_driver_sha256') for i in (ia, ib))
     soft = dict(driver=tuple(i.get('game_worker_driver_sha256' if hashed else 'game_worker_driver') for i in (ia, ib)),
@@ -1388,7 +2741,70 @@ def compare_rules(a: dict, b: dict, allow=()) -> tuple:
             message = f'{key} differs: {describe_difference(va, vb)}'
             (warnings if key in allow else refusals).append(
                 message + ('' if key in allow else f' (pass --allow {key} if this is the variable under test)'))
+
+
+def memory_compare_rules(a: dict, b: dict, allow=()) -> tuple:
+    """(refusals, warnings) for comparing two `memory --json` results."""
+    refusals, warnings = [], []
+    for name, result in (('A', a), ('B', b)):
+        if not result.get('identity'):
+            refusals.append(f'{name}: no Limen session was running (host figures only)')
+        if result.get('guest') is None:
+            warnings.append(f'{name}: no Linux breakdown ({result.get("guest_error") or "--no-guest"})')
+    if refusals:
+        return refusals, warnings
+    ia, ib = a['identity'], b['identity']
+    ca, cb = a.get('configured') or {}, b.get('configured') or {}
+    hard = dict(host=(ia.get('host'), ib.get('host')),
+                memsize=(a['host'].get('memsize_gib'), b['host'].get('memsize_gib')),
+                guest_app=(ia.get('guest_app'), ib.get('guest_app')),
+                guest_memory=(ca.get('guest_memory_mib'), cb.get('guest_memory_mib')),
+                graphics_memory=(ca.get('graphics_memory_mib'), cb.get('graphics_memory_mib')),
+                cpus=(ca.get('cpus'), cb.get('cpus')),
+                display_size=(ia.get('display_size'), ib.get('display_size')))
+    for key, (va, vb) in hard.items():
+        if va != vb:
+            allowed = key in allow or (key == 'memsize' and 'host' in allow)
+            (warnings if allowed else refusals).append(
+                f'{key} differs: {va} vs {vb}' + ('' if allowed else f' (pass --allow {key} if this is the '
+                                                                     'variable under test)'))
+    soft_rules(ia, ib, allow, refusals, warnings)
+    seconds = (a['host'].get('seconds') or 0, b['host'].get('seconds') or 0)
+    if min(seconds) and max(seconds) > 2 * min(seconds):
+        warnings.append(f'window lengths differ: {seconds[0]} s vs {seconds[1]} s (rates compare, deltas do not)')
     return refusals, warnings
+
+
+def memory_rows(result: dict) -> dict:
+    h = result['host']
+    rows = {'swap used end MiB': h['swap_used_mib'].get('end'), 'swap growth MiB': h['swap_used_mib'].get('delta'),
+            'swapins/s': h['rates'].get('swapins_per_s'), 'swapouts/s': h['rates'].get('swapouts_per_s'),
+            'decompressions/s': h['rates'].get('decompressions_per_s'),
+            'compressions/s': h['rates'].get('compressions_per_s'),
+            'compressor MiB': h['compressor_mib'].get('end'), 'free MiB (min)': h['free_mib'].get('min'),
+            'free disk GiB (min)': h['disk_free_gib'].get('min'),
+            'GPU in use MiB': (h.get('gpu_memory') or {}).get('in_use_mib')}
+    limen = result.get('limen') or {}
+    rows['Limen footprint MiB'] = limen.get('total_footprint_mib')
+    for role in ('vmm', 'renderer', 'app', 'xpc', 'compiler'):
+        rows[f'{role} footprint MiB'] = (limen.get('by_role') or {}).get(role, {}).get('footprint_mib')
+    fpr = result.get('free_page_reporting') or {}
+    rows['free-page returned GiB'] = fpr.get('returned_gib')
+    guest = result.get('guest') or {}
+    for key in ('available', 'free', 'page_cache', 'kernel', 'zram_ram', 'swap_used'):
+        rows[f'Linux {key} MiB'] = (guest.get('meminfo_mib') or {}).get(key)
+    for name, item in (guest.get('components') or {}).items():
+        rows[f'Linux {name} MiB'] = item.get('pss_mib')
+    return rows
+
+
+def print_table(ra: dict, rb: dict, label_a: str, label_b: str) -> None:
+    print(f"{'metric':<26}{'A: ' + label_a:>22}{'B: ' + label_b:>22}{'delta':>12}{'delta %':>10}")
+    for key in list(ra) + [k for k in rb if k not in ra]:
+        va, vb = ra.get(key), rb.get(key)
+        delta = round(vb - va, 2) if isinstance(va, (int, float)) and isinstance(vb, (int, float)) else None
+        percent = f'{100 * delta / va:+.1f}' if delta is not None and va else ''
+        print(f'{key:<26}{str(va):>22}{str(vb):>22}{str(delta) if delta is not None else "":>12}{percent:>10}')
 
 
 def describe_difference(a, b) -> str:
@@ -1423,10 +2839,12 @@ def metric_rows(sample: dict) -> dict:
 
 def cmd_compare(args):
     a, b = (json.loads(Path(p).read_text()) for p in (args.a, args.b))
-    for name, sample in (('A', a), ('B', b)):
-        if sample.get('kind') != 'sample':
-            raise SystemExit(f'{name} is not a `sample --json` result')
-    refusals, warnings = compare_rules(a, b, set(args.allow or ()))
+    kinds = (a.get('kind'), b.get('kind'))
+    if kinds[0] != kinds[1] or kinds[0] not in ('sample', 'memory'):
+        raise SystemExit(f'compare takes two `sample --json` or two `memory --json` results, not {kinds[0]} '
+                         f'and {kinds[1]}')
+    rules = memory_compare_rules if kinds[0] == 'memory' else compare_rules
+    refusals, warnings = rules(a, b, set(args.allow or ()))
     for item in warnings:
         print(f'  warning: {item}')
     if refusals:
@@ -1435,15 +2853,8 @@ def cmd_compare(args):
         if not args.force:
             print('Not comparable. Fix the setup and re-measure, or pass --force to print anyway.')
             return 2
-    ra, rb = metric_rows(a), metric_rows(b)
-    print(f"{'metric':<26}{'A: ' + (a.get('label') or Path(args.a).stem):>22}"
-          f"{'B: ' + (b.get('label') or Path(args.b).stem):>22}"
-          f"{'delta':>12}{'delta %':>10}")
-    for key in ra:
-        va, vb = ra[key], rb.get(key)
-        delta = round(vb - va, 2) if isinstance(va, (int, float)) and isinstance(vb, (int, float)) else None
-        percent = f'{100 * delta / va:+.1f}' if delta is not None and va else ''
-        print(f'{key:<26}{str(va):>22}{str(vb):>22}{str(delta) if delta is not None else "":>12}{percent:>10}')
+    rows = memory_rows if kinds[0] == 'memory' else metric_rows
+    print_table(rows(a), rows(b), a.get('label') or Path(args.a).stem, b.get('label') or Path(args.b).stem)
     return 0 if not refusals else 2
 
 
@@ -1542,6 +2953,9 @@ def cmd_capture(args):
 
 # ---------------------------------------------------------------- report
 
+REPORT_KINDS = ('status', 'sample', 'gpu-trace', 'guest', 'capture', 'memory', 'frame', 'pipelines')
+
+
 def cmd_report(args):
     directory = Path(args.dir)
     items = []
@@ -1550,7 +2964,7 @@ def cmd_report(args):
             data = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict) and data.get('kind') in ('status', 'sample', 'gpu-trace', 'guest', 'capture'):
+        if isinstance(data, dict) and data.get('kind') in REPORT_KINDS:
             items.append((path, data))
     if not items:
         raise SystemExit(f'No limen-profile JSON results under {directory}')
@@ -1564,6 +2978,7 @@ def render_report(items, directory: Path) -> str:
     lines = [f'# Live session profile: {directory.name}', '',
              f'Generated by `scripts/limen-profile report` on {time.strftime("%Y-%m-%d %H:%M %Z")}.', '']
     identity = next((d['identity'] for _, d in items if d.get('identity')), None)
+    gpu = next((d['gpu'] for _, d in items if d.get('gpu')), None)
     if identity:
         stack = identity.get('stack', {})
         lines += ['## Setup', '',
@@ -1575,7 +2990,11 @@ def render_report(items, directory: Path) -> str:
                   f"- Guest app {identity.get('guest_app')} at {identity.get('display_size')}, "
                   f"{(identity.get('refresh_millihz') or 0) / 1000} Hz",
                   f"- Game worker {identity.get('game_worker')} loaded: "
-                  + ', '.join(f'`{p}`' for p in identity.get('game_worker_driver', [])), '']
+                  + ', '.join(f'`{p}`' for p in identity.get('game_worker_driver', []))]
+        if gpu:
+            lines.append(f"- GPU: {gpu.get('model')} ({gpu.get('family')}, {gpu.get('cores')} cores, "
+                         f"driver {gpu.get('driver_version')})")
+        lines.append('')
     samples = [(p, d) for p, d in items if d['kind'] == 'sample']
     if samples:
         lines += ['## Samples', '',
@@ -1607,9 +3026,72 @@ def render_report(items, directory: Path) -> str:
             lines += [f'## Frame capture `{path.relative_to(directory)}`', '',
                       f"- Worker {d['worker']}: {d.get('gputrace') or d.get('error')}",
                       '- Capture builds use tessellation batch size 1; not product counters.', '']
+    for path, d in items:
+        lines += report_section(path.relative_to(directory), d)
     problems = sorted({p for _, d in items for p in d.get('problems', [])})
     lines += ['## Problems recorded', ''] + ([f'- {p}' for p in problems] or ['- none']) + ['']
     return '\n'.join(lines)
+
+
+def report_section(name, d) -> list:
+    """Markdown for the memory, frame and pipelines results."""
+    if d['kind'] == 'memory':
+        h = d['host']
+        lines = [f'## Memory `{name}` {d.get("label") or ""}', '',
+                 f"- Mac: pressure {h['pressure']['end']} (worst {h['pressure']['worst']}); swap "
+                 f"{h['swap_used_mib']['start']} -> {h['swap_used_mib']['end']} MiB over {h['seconds']} s; "
+                 f"swapins {h['rates']['swapins_per_s']}/s, swapouts {h['rates']['swapouts_per_s']}/s, "
+                 f"decompressions {h['rates']['decompressions_per_s']}/s; compressor {h['compressor_mib']['end']} MiB; "
+                 f"free {h['free_mib']['end']} MiB; free disk {h['disk_free_gib']['end']} GiB"]
+        if d.get('configured'):
+            c = d['configured']
+            lines.append(f"- Configured: Linux {c['guest_memory_mib']} MiB, graphics {c['graphics_memory_mib']} MiB, "
+                         f"{c['cpus']} CPUs")
+        if d.get('free_page_reporting'):
+            lines.append(f"- Free-page reporting returned {d['free_page_reporting']['returned_gib']} GiB this boot")
+        if d.get('limen'):
+            lines += ['', '| footprint MiB | resident MiB | window peak MiB | process |', '|---|---|---|---|']
+            lines += [f"| {p['footprint_mib']} | {p['resident_mib']} | {p['window_max_footprint_mib']} | {p['label']} |"
+                      for p in d['limen']['processes'][:12]]
+        if d.get('guest'):
+            m = d['guest']['meminfo_mib']
+            lines += ['', f"Linux: total {m['total']} MiB, available {m['available']}, page cache {m['page_cache']}, "
+                      f"kernel {m['kernel']}, zram RAM {m['zram_ram']}, swap used {m['swap_used']}", '',
+                      '| PSS MiB | swapped MiB | processes | component |', '|---|---|---|---|']
+            lines += [f"| {i['pss_mib']} | {i['swap_pss_mib']} | {i['processes']} | {n} |"
+                      for n, i in d['guest']['components'].items()]
+        return lines + ['']
+    if d['kind'] == 'frame':
+        lines = [f'## Frames `{name}` {d.get("label") or ""}', '',
+                 '| frame | size | black | isolated black | luma | vs reference |', '|---|---|---|---|---|---|']
+        for f in d['frames']:
+            if f.get('error'):
+                lines.append(f"| {f.get('index')} | error: {f['error']} | | | | |")
+                continue
+            s, ref = f['stats'], f.get('reference')
+            versus = (f"{ref['differing_share']:.2%} differ" if ref and ref['comparable']
+                      else ref['reason'] if ref else '')
+            lines.append(f"| `{Path(f['png']).name}` | {s['width']}x{s['height']} | {s['black']} | "
+                         f"{s['isolated_black']} | {s['mean_luma']} | {versus} |")
+        return lines + ['']
+    if d['kind'] == 'pipelines':
+        s = d['summary']
+        lines = [f'## Shader compilation `{name}` {d.get("label") or ""}', '',
+                 f"- KK compile paths: {s['compiler_lines']['by_path']} (MSL share {s['msl_share']})",
+                 f"- MSL reasons: {dict(list(s['compiler_lines']['reasons'].items())[:5]) or 'none'}",
+                 f"- MSC worker: {s['msc_worker']['requests']} requests, events {s['msc_worker']['events']}",
+                 f"- Future-MSL cache: {s['future_msl_cache'] or 'none'}; waited compiles {s['waited_compiles']}"]
+        for key, stats in s['timings'].items():
+            if stats:
+                lines.append(f"- {key}: n {stats['count']}, median {stats['median_ms']} ms, p95 {stats['p95_ms']} ms, "
+                             f"max {stats['max_ms']} ms")
+        for key, cache in d.get('caches', {}).items():
+            lines.append(f"- cache {key}: " + ('missing' if cache.get('missing') else f"{cache['files']} files, {cache['mib']} MiB"))
+        if d.get('decoded'):
+            lines.append(f"- Decoded MSL: {d['decoded']['msl_entries']} entries, math_mode pragmas "
+                         f"{d['decoded']['math_mode_pragmas']}")
+        return lines + ['']
+    return []
 
 
 # ---------------------------------------------------------------- CLI
@@ -1621,6 +3103,7 @@ def main(argv=None):
     common.add_argument('--session', help='session log directory (default: newest for the running app)')
     common.add_argument('--worker', type=int, help='renderer worker pid (default: most draws)')
     common.add_argument('--vmm-pid', type=int, help='VMM pid when several run')
+    common.add_argument('--ssh-key', help='developer SSH key (default: <app-state>/DeveloperAccess/id_ed25519)')
     sub = parser.add_subparsers(dest='command', required=True)
 
     p = sub.add_parser('status', parents=[common], help='find the session, workers, loaded driver, nice and frontmost app')
@@ -1635,6 +3118,42 @@ def main(argv=None):
     p.add_argument('--label')
     p.add_argument('--json')
     p.set_defaults(func=cmd_sample)
+
+    p = sub.add_parser('memory', parents=[common],
+                       help='Mac memory pressure, swap and compressor; Limen footprints; Linux breakdown')
+    p.add_argument('--seconds', type=float, default=10.0, help='window length (default 10)')
+    p.add_argument('--interval', type=float, default=2.0, help='seconds between samples (default 2)')
+    p.add_argument('--no-guest', action='store_true', help='skip the Linux breakdown over SSH')
+    p.add_argument('--label')
+    p.add_argument('--json')
+    p.set_defaults(func=cmd_memory)
+
+    p = sub.add_parser('frame', parents=[common],
+                       help="grab the game's window inside the guest; black/NaN-like pixels; diff to a reference")
+    p.add_argument('--count', type=int, default=1)
+    p.add_argument('--interval', type=float, default=1.0, help='seconds between grabs')
+    p.add_argument('--window', help='X window id (default: the largest window of the running game)')
+    p.add_argument('--window-class', help='X class to look for (default: the game, steam_app_<id>)')
+    p.add_argument('--reference', help='PNG from another build or Mac to diff against (same size)')
+    p.add_argument('--tolerance', type=int, default=0, help='per-channel difference ignored by the diff')
+    p.add_argument('--from-png', nargs='+', help='analyze existing PNGs instead of grabbing')
+    p.add_argument('--out', help='output directory (default <results>/frame-<time>)')
+    p.add_argument('--name', help='directory name in the results directory')
+    p.add_argument('--label')
+    p.add_argument('--json')
+    p.set_defaults(func=cmd_frame)
+
+    p = sub.add_parser('pipelines', parents=[common],
+                       help='shader compile paths, converter worker, compile timings and cache sizes')
+    p.add_argument('--seconds', type=float, help='collect new log lines for this long instead of the log tail')
+    p.add_argument('--all-workers', action='store_true', help='count every renderer, not only the game')
+    p.add_argument('--log', nargs='+', help='summarize these log files instead of the running session')
+    p.add_argument('--cache-dir', action='append', help='another cache directory to size (repeatable)')
+    p.add_argument('--decode-msl', help='decode KosmicKrisp cache entries under DIR and count math_mode pragmas')
+    p.add_argument('--decode-out', help='with --decode-msl: write the decoded MSL here')
+    p.add_argument('--label')
+    p.add_argument('--json')
+    p.set_defaults(func=cmd_pipelines)
 
     p = sub.add_parser('gpu-trace', parents=[common], help='xctrace Metal Application + GPU on the game worker, summarized')
     p.add_argument('--seconds', type=float, default=3.0)
@@ -1655,12 +3174,14 @@ def main(argv=None):
     p.add_argument('--json')
     p.set_defaults(func=cmd_guest)
 
-    p = sub.add_parser('compare', help='compare two `sample --json` results; refuses unlike setups')
+    p = sub.add_parser('compare', help='compare two `sample --json` or two `memory --json` results; '
+                                       'refuses unlike setups')
     p.add_argument('a')
     p.add_argument('b')
     p.add_argument('--allow', action='append', choices=('driver', 'worker_env', 'stack', 'runtime', 'app_bundle', 'power',
                                                         'host', 'display_size', 'refresh_millihz', 'guest_app',
-                                                        'frontmost'),
+                                                        'frontmost', 'memsize', 'guest_memory', 'graphics_memory',
+                                                        'cpus'),
                    help='a difference that is the variable under test (repeatable)')
     p.add_argument('--force', action='store_true')
     p.set_defaults(func=cmd_compare)
