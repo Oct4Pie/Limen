@@ -1510,17 +1510,18 @@ cp -a "$project_dir/build/runtime/native-media-probes/native-output" "$stage/opt
 # Execute against this staged Proton, even when components came from cache.
 # Decoder availability is insufficient: verify original decoded bytes,
 # geometry, duration and both Windows bitnesses before signing a new runtime.
-# Two CPUs made this the longest build step and its audio-duration checks
-# flaky beside other work; it now gets six.
+# LIMEN_MEDIA_GATE_JOBS above 1 runs each consumer in its own container, that
+# many at a time.
 media_gate_cpus=${LIMEN_MEDIA_GATE_CPUS:-6}
 media_gate_memory=${LIMEN_MEDIA_GATE_MEMORY:-6g}
+media_gate_jobs=${LIMEN_MEDIA_GATE_JOBS:-1}
 # The gate only reads these inputs, so an unchanged set has an unchanged
 # answer: key the pass on their exact bytes (and the container image) and run
 # again only when one of them changed. Of the init script, the gate reads only
 # its desktop-user launch lines. Release builds always run it.
 media_key=$(python3 "$project_dir/tools/build_cache.py" digest \
     --text "image=$(docker image inspect -f '{{.Id}}' "$arm_dev_image")" \
-    --text "limits=$media_gate_cpus cpus $media_gate_memory" \
+    --text "limits=6 cpus 6g" \
     --text "init=$(grep -o '/bin/busybox setsid [^ ]* -s /bin/sh "\$desktop_user" -c' "$stage/sbin/limen-runtime-init" | LC_ALL=C sort)" \
     "$stage/etc/security/limits.d/90-limen-audio.conf" \
     "$project_dir/tools/media_desktop_limits.py" \
@@ -1538,33 +1539,49 @@ else
 phase "media regression gate: running ($media_key)"
 media_gate=$(mktemp -d "$runtime_dir/media-regression.XXXXXX")
 chmod 0777 "$media_gate"
-docker run --rm --platform linux/arm64 --network none --memory "$media_gate_memory" --cpus "$media_gate_cpus" \
-    --security-opt seccomp=unconfined --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_RESOURCE \
-    -e LIMEN_MEDIA_INIT_SOURCE=/runtime-init-source \
-    -v "$stage/sbin/limen-runtime-init:/runtime-init-source:ro" \
-    -v "$stage/etc/security/limits.d/90-limen-audio.conf:/etc/security/limits.d/90-limen-audio.conf:ro" \
-    -v "$project_dir/tools/media_desktop_limits.py:/media-desktop-limits.py:ro" \
-    -v "$stage/opt/limen/proton:/opt/limen/proton:ro" \
-    -v "$stage/opt/limen/media:/opt/limen/media:ro" \
-    -v "$stage/opt/limen/x86-rootfs:/opt/limen/x86-rootfs:ro" \
-    -v "$stage/usr/bin/FEX:/usr/bin/FEX:ro" \
-    -v "$stage/usr/bin/FEXServer:/usr/bin/FEXServer:ro" \
-    -v "$stage/usr/share/fex-emu:/usr/share/fex-emu:ro" \
-    -v "$project_dir/build/runtime/native-media-probes/scout-libs:/opt/limen/scout-probe:ro" \
-    -v "$stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so:/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so:ro" \
-    -v "$stage/opt/limen/chromium:/opt/limen/chromium:ro" \
-    -v "$project_dir/build/runtime/steam-linuxarm64/1790380355:/opt/limen/steam-probe:ro" \
-    -v "$stage/usr/local/bin/limen-browser:/usr/local/bin/limen-browser:ro" \
-    -v "$project_dir/tools/media_container_session.sh:/media-session.sh:ro" \
-    -v "$project_dir/tools/media_build_gate.sh:/media-build-gate.sh:ro" \
-    -v "$media_gate:/out" "$arm_dev_image" sh /media-build-gate.sh \
-        python3 /opt/limen/media/media_regression.py --root /opt/limen/media --steam /opt/limen/steam-probe \
-            --scout-libraries /opt/limen/scout-probe/x86_64 --output /out \
-    > "$runtime_dir/media-regression.log" 2>&1 || {
-        echo "Media regression gate failed; see $runtime_dir/media-regression.log" >&2
-        echo "Media evidence: $media_gate" >&2
-        exit 1
-    }
+media_logs=$(mktemp -d "$runtime_dir/.media-logs.XXXXXX")
+export LIMEN_MEDIA_GATE_STAGE="$stage" LIMEN_MEDIA_GATE_PROJECT="$project_dir" LIMEN_MEDIA_GATE_OUT="$media_gate" \
+    LIMEN_MEDIA_GATE_LOGS="$media_logs" LIMEN_MEDIA_GATE_IMAGE="$arm_dev_image" \
+    LIMEN_MEDIA_GATE_CPUS="$media_gate_cpus" LIMEN_MEDIA_GATE_MEMORY="$media_gate_memory"
+media_gate_status=0
+if test "$media_gate_jobs" = 1; then
+    sh "$project_dir/tools/media_gate_container.sh" all || media_gate_status=$?
+    mv "$media_logs/all.log" "$runtime_dir/media-regression.log"
+else
+    # One container per consumer, several at a time. The two native
+    # GStreamer consumers go first, as in the single container: they read the
+    # staged Proton media libraries in, and a Windows decode that starts
+    # before that has timed out. The rest follow, slowest first.
+    media_consumers=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import media_regression as m; print(" ".join(c for c in m.CONSUMERS if c != "steam-client"))' "$project_dir/tools")
+    media_first=
+    media_order=
+    for consumer in system-gstreamer proton-gstreamer; do
+        case " $media_consumers " in *" $consumer "*) media_first="$media_first $consumer" ;; esac
+    done
+    for consumer in mf directshow native-ffmpeg linux-ffmpeg steam-cef xaudio xact $media_consumers; do
+        case " $media_consumers " in *" $consumer "*) ;; *) continue ;; esac
+        case " $media_first $media_order " in *" $consumer "*) ;; *) media_order="$media_order $consumer" ;; esac
+    done
+    for media_batch in "$media_first" "$media_order"; do
+        # shellcheck disable=SC2086
+        printf '%s\n' $media_batch \
+            | xargs -P "$media_gate_jobs" -n 1 sh "$project_dir/tools/media_gate_container.sh" || media_gate_status=$?
+    done
+    : > "$runtime_dir/media-regression.log"
+    for consumer in $media_consumers; do
+        { printf '== %s\n' "$consumer"; cat "$media_logs/$consumer.log" 2>/dev/null || true; } \
+            >> "$runtime_dir/media-regression.log"
+    done
+    # shellcheck disable=SC2086
+    python3 "$project_dir/tools/media_gate_merge.py" "$media_gate" $media_consumers \
+        >> "$runtime_dir/media-regression.log" 2>&1 || media_gate_status=$?
+fi
+rm -rf "$media_logs"
+if test "$media_gate_status" != 0; then
+    echo "Media regression gate failed; see $runtime_dir/media-regression.log" >&2
+    echo "Media evidence: $media_gate" >&2
+    exit 1
+fi
 chmod 0755 "$media_gate"
 python3 "$project_dir/tools/build_cache.py" record media-regression "$media_key" \
     --evidence "$media_gate/results.json"

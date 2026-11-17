@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import time
 
@@ -65,6 +66,34 @@ def tree_digest(paths, texts=()) -> str:
     return digest.hexdigest()
 
 
+# Paths that cannot reach the guest runtime or its package: the Mac app and
+# its helpers, documents, tests, and the two later build steps. Everything
+# else (guest files, the runtime builder, shared crates the guest agent links,
+# patches, configuration, other tools) counts as a runtime input, so an
+# app-only rebuild is refused rather than shipping a stale runtime.
+HOST_ONLY = (
+    "crates/limen-app/", "crates/limen-vmm/", "crates/limen-xpc/", "crates/limen-cli/",
+    "crates/limen-renderer/", "crates/limen-render-sandbox/", "crates/limen-host-tools/",
+    "docs/", "tools/tests/", "scripts/build-macos-app", "scripts/build-runtime-package",
+    "tools/check_public_leaks.py", "tools/build_cache.py", "tools/macos_distribution.py",
+    "README.md", "AGENTS.md",
+)
+
+
+def runtime_input_changes(commit: str, root: Path = ROOT) -> list[str]:
+    """Paths changed since `commit` (committed or not) that a runtime build reads."""
+    def git(*arguments):
+        return subprocess.run(["git", "-C", str(root), *arguments], check=True,
+                              capture_output=True, text=True).stdout.splitlines()
+    changed = set(git("diff", "--name-only", commit, "HEAD", "--"))
+    changed |= set(git("diff", "--name-only", "HEAD", "--"))
+    # New files count only where builders read: stray notes in the checkout
+    # root are not inputs.
+    changed |= {path for path in git("ls-files", "--others", "--exclude-standard")
+                if path.startswith(("guest/", "scripts/", "tools/", "config/", "patches/", "crates/"))}
+    return sorted(path for path in changed if path and not path.startswith(HOST_ONLY))
+
+
 def reuse_allowed(environ=os.environ) -> bool:
     return environ.get("LIMEN_RELEASE_BUILD", "0") != "1" and environ.get("LIMEN_GATE_CACHE", "1") != "0"
 
@@ -87,7 +116,15 @@ def main() -> int:
         command.add_argument("key")
         if name == "record":
             command.add_argument("--evidence", type=Path)
+    reusable = commands.add_parser(
+        "runtime-reusable", help="exit 0 if nothing a runtime build reads changed since COMMIT")
+    reusable.add_argument("commit")
     args = parser.parse_args()
+    if args.command == "runtime-reusable":
+        changes = runtime_input_changes(args.commit)
+        for path in changes:
+            print(path)
+        return 1 if changes else 0
     if args.command == "digest":
         print(tree_digest(args.paths, args.text))
         return 0
