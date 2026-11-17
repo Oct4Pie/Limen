@@ -1275,6 +1275,10 @@ def skip_shader_capture(env, error):
                 'LIMEN_MSC_DEVICE_CAPTURE_DIR', 'FOSSILIZE_DUMP_PATH',
                 'STEAM_FOSSILIZE_DUMP_PATH'):
             env.pop(key, None)
+    # Steam's own layer records into the current directory (the game folder)
+    # once its dump path is gone; see limen-shader-cache disable_steam_recorder.
+    env.pop('ENABLE_VK_LAYER_VALVE_steam_fossilize_1', None)
+    env['DISABLE_VK_LAYER_VALVE_steam_fossilize_1'] = '1'
     for key, separator in (('VK_INSTANCE_LAYERS', ':'), ('VK_LOADER_LAYERS_ENABLE', ',')):
         if key in env:
             env[key] = separator.join(name for name in env[key].split(separator)

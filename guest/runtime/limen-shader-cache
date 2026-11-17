@@ -614,6 +614,61 @@ CAPTURE_LAYER_MANIFESTS = {
 }
 
 
+def disable_steam_recorder(env):
+    """Turn Steam's own Fossilize layer off wherever its dump path is removed.
+
+    Without STEAM_FOSSILIZE_DUMP_PATH that implicit layer still records, to
+    "fossilize.*" in the current directory: Proton's, the game's install
+    folder.
+    """
+    env.pop('ENABLE_VK_LAYER_VALVE_steam_fossilize_1', None)
+    env['DISABLE_VK_LAYER_VALVE_steam_fossilize_1'] = '1'
+
+
+STRAY_RECORDING = re.compile(r'fossilize\.[0-9a-f]{16}\.[0-9]+\.foz')
+STRAY_BUCKET = re.compile(r'fossilize\.[0-9a-f]{16}')
+
+
+def remove_stray_steam_recordings(env):
+    """Delete recordings that layer left in the game folder before the fix.
+
+    Only exact Fossilize names directly in this title's install folder, and
+    bucket folders holding nothing but Fossilize's own files, are removed.
+    """
+    install = Path(env.get('STEAM_COMPAT_INSTALL_PATH', ''))
+    if not install.is_absolute() or install.parent.name != 'common' or \
+            install.parent.parent.name != 'steamapps' or not install.is_dir():
+        return 0
+    removed = 0
+    uid = os.getuid()
+    try:
+        entries = list(install.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        try:
+            info = entry.lstat()
+            if info.st_uid != uid:
+                continue
+            if stat.S_ISREG(info.st_mode) and STRAY_RECORDING.fullmatch(entry.name):
+                entry.unlink()
+                removed += 1
+            elif stat.S_ISDIR(info.st_mode) and STRAY_BUCKET.fullmatch(entry.name):
+                children = list(entry.iterdir())
+                if all(child.is_file() and not child.is_symlink() and
+                       (child.name in ('bucket.json', 'TOUCH') or STRAY_RECORDING.fullmatch(child.name))
+                       for child in children):
+                    for child in children:
+                        child.unlink()
+                    entry.rmdir()
+                    removed += len(children)
+        except OSError:
+            continue
+    if removed:
+        print(f'LIMEN_SHADER_STRAY_RECORDINGS_REMOVED:{removed}', file=sys.stderr, flush=True)
+    return removed
+
+
 def clear_device_capture(env):
     """Replay/probes cannot inherit the game's private recorder selection."""
     for key in list(env):
@@ -622,6 +677,7 @@ def clear_device_capture(env):
                 'LIMEN_MSC_DEVICE_CAPTURE_DIR', 'STEAM_FOSSILIZE_DUMP_PATH',
                 'FOSSILIZE_DUMP_PATH')):
             env.pop(key, None)
+    disable_steam_recorder(env)
     layers = {'VK_LAYER_fossilize', 'VK_LAYER_LIMEN_msc_device_capture'}
     for key, separator in (('VK_INSTANCE_LAYERS', ':'), ('VK_LOADER_LAYERS_ENABLE', ',')):
         if key in env:
@@ -1656,6 +1712,7 @@ def precompile_leased(appid, env):
     if not valid_recording_id(appid):
         raise ValueError('precompile requires a Steam ID or executable identity')
     portable = appid.startswith('exe-')
+    remove_stray_steam_recordings(env)
     client = env.get('STEAM_COMPAT_CLIENT_INSTALL_PATH')
     if not client and not portable:
         raise ValueError('precompile requires the Steam client path')
