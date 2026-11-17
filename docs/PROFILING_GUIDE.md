@@ -4,23 +4,30 @@
 shows where its frame time goes. Use it to find a bottleneck, to check whether
 a change helps, and to collect evidence for a performance issue.
 
-The commands only read. They read the app's session log, `ps`, `lsof` and
-`ioreg` on the Mac and, for `guest`, the Linux guest's `/proc` over SSH. None
-of them starts, stops or signals Limen, the Linux desktop or a game, and none
-changes a game's settings.
+The commands only read. They read the app's session log, shader caches,
+`ps`, `lsof`, `vm_stat` and `ioreg` on the Mac and, for `guest`, `memory` and
+`frame`, the Linux guest's `/proc` and desktop over SSH. None of them starts,
+stops or signals Limen, the Linux desktop or a game, none changes a game's
+settings, and none writes anything inside Linux.
 
 You need:
 
 - A Mac with Limen running a game.
-- Python 3 (the macOS one is fine).
-- Xcode, for `gpu-trace` (it runs `xcrun xctrace`).
+- Python 3 (the macOS one is fine). If `python3` offers to install the
+  Command Line Tools, accept.
+- Xcode, for `gpu-trace` only (it runs `xcrun xctrace`). The other commands
+  work without it.
 - **SSH access** turned on under [Developer tools](USER_GUIDE.md#developer-tools),
-  for `guest`.
+  for `guest`, `frame` and the Linux part of `memory`. Without it, `memory`
+  reports the Mac side only.
 
-Run the commands from a Limen source checkout. They find the running session
-themselves. Limen keeps its data in `~/Library/Application Support/Limen`; for
-a copy kept elsewhere, add `--application-support-root <folder>` after the
-command name.
+Run the commands from a Limen source checkout, or from the
+[profiler kit](#the-profiler-kit) on a Mac without one. They find the running
+session themselves. Limen keeps its data in
+`~/Library/Application Support/Limen`; for a copy kept elsewhere, add
+`--application-support-root <folder>` after the command name. For a VM
+started outside the app, `--session <folder>` and `--ssh-key <file>` name its
+log folder and SSH key.
 
 ## Measurement rules
 
@@ -105,8 +112,9 @@ These are starting points, not conclusions.
 scripts/limen-profile compare before.json after.json
 ```
 
-`compare` prints the two results side by side, with per-second and per-frame
-figures and their differences. It refuses (exit status 2) when the runs cannot
+`compare` takes two `sample` results or two `memory` results. For samples it
+prints the two side by side, with per-second and per-frame figures and their
+differences. It refuses (exit status 2) when the runs cannot
 be compared: a process not at nice 0, Limen frontmost only part of the time,
 or different frontmost state, game, refresh rate, window size, Mac or power
 state. It also refuses when the loaded driver, the renderer's settings, the
@@ -119,6 +127,13 @@ table anyway.
 A single run on a Mac that is also in use can differ from the next one by
 about 10% with the same build. To test a change, alternate the two builds
 (A, B, A, B) with other apps closed.
+
+For `memory` results, `compare` lists swap, compressor, Limen's processes and
+the Linux components side by side. It refuses results without a running Limen
+session and runs that differ in Mac, total memory, game, window size,
+**Memory**, **Graphics memory** or CPU cores, and, as for samples, in driver,
+graphics stack, Linux runtime or app. `--allow guest_memory`,
+`--allow graphics_memory` or `--allow cpus` accepts the setting under test.
 
 ### `gpu-trace`: where GPU time goes
 
@@ -174,6 +189,93 @@ Vulkan layer. Debug logging can cost a large share of the frame rate. Limen's
 own launch settings are not flagged. Remove launch options in Steam (the
 game's **Properties**); `guest` never edits them.
 
+### `memory`: where memory goes
+
+```sh
+scripts/limen-profile memory --seconds 60 --json memory.json
+```
+
+Run it while the game plays. Over the window (samples every 2 seconds,
+`--interval` to change), it reports:
+
+- **The Mac**: memory pressure (normal, warn or critical), free memory, swap
+  used and how much it grew, swap reads and writes per second, the
+  compressor's size and its compressions and decompressions per second, GPU
+  memory in use, and free disk space.
+- **Limen's processes**: the physical footprint (the figure Activity Monitor
+  shows as Memory), resident size and peak of the app, the Linux VM, each
+  renderer (named after the program it draws for) and the shader converter
+  workers. The VM's footprint is the Linux memory macOS currently holds.
+- **The settings**: **Memory**, **Graphics memory** and CPU cores of the
+  running VM.
+- **Memory returned to macOS**: how much freed Linux memory the VM has given
+  back this boot, when the session log records it.
+- **Linux**, over SSH: memory by component (game, Wine and Proton, Steam
+  client, Steam web interface, desktop, Limen services, audio, other) from
+  each process's proportional share, so shared memory isn't counted twice;
+  page cache, free memory, kernel, compressed swap (zram) and Linux memory
+  pressure.
+
+Lines starting with `!` flag swap growth, sustained swap reads (which cause
+stutter), warn or critical pressure and low free disk. macOS keeps swap files
+on the startup disk, so a Mac that swaps heavily can run its disk nearly full:
+on an 8 GB Mac, free space fell from 7.5 GB to 1.3 GB while a game ran. If the
+Mac swaps, lower **Memory** or **Graphics memory**, or close other apps. Add
+`--no-guest` to skip the Linux part.
+
+### `frame`: what the game drew
+
+```sh
+scripts/limen-profile frame --count 3 --interval 2
+```
+
+This copies the game's window from the Linux desktop (the image the game
+drew, before Limen shows it on the Mac) and saves it as a PNG. For each frame
+it reports:
+
+- **black**: pixels that are exactly black (0, 0, 0);
+- **isolated black**: black pixels whose eight neighbours are all not black.
+  Many of them on lit surfaces are the dots a shader leaves when it computes
+  an invalid number (NaN), and they are flagged;
+- whether the frame is entirely black or a single colour;
+- average brightness and the most common colour.
+
+`--reference other.png` compares each frame with a frame of the same size from
+another build or Mac. It reports the share of pixels that differ and writes a
+diff image: differing pixels in magenta over a dimmed copy of the frame.
+`--tolerance N` ignores per-channel differences up to N. Compare frames of the
+same scene: a moving game rarely gives two identical frames. The result also
+records the Mac model, GPU, app and loaded driver, so frames from different
+Macs can be told apart. `--from-png FILE...` analyzes saved PNGs without a
+running session.
+
+The game window is found by its Steam app id. For another program, pass
+`--window-class` (the error lists the classes it saw) or `--window`.
+
+### `pipelines`: shader preparation
+
+```sh
+scripts/limen-profile pipelines --seconds 60 --json pipelines.json
+```
+
+This summarizes how the game's shaders were prepared, from the session log:
+
+- how many shaders each path compiled (`msc`, `msl`, `msl-cache`,
+  `meta-msl`) and why a shader used `msl`;
+- the shader converter workers: requests, failures, restarts and fallbacks;
+- results of the saved shader cache, and how many compiles a renderer thread
+  had to wait for;
+- how long background pipeline compiles and the pipeline creation calls took
+  (median, 95th percentile, maximum);
+- the size of each shader cache folder.
+
+The session log keeps only its last few megabytes, about a minute of a busy
+game. Use `--seconds N` to collect while you play through a new area instead
+of reading what is left of the log. `--log FILE` reads a saved log.
+`--decode-msl FOLDER` reads cached shader entries in a folder, without
+changing them, and counts the `math_mode` settings in their Metal source;
+`--decode-out FOLDER` also writes that source.
+
 ### `report`: one file to share
 
 ```sh
@@ -181,9 +283,23 @@ scripts/limen-profile report <folder>
 ```
 
 This collects every result JSON in the folder into `report.md`: the Mac and
-macOS version, power, Limen build, graphics stack and loaded driver, a table of
-samples, trace summaries, Linux findings and every problem the commands
-recorded.
+macOS version, GPU, power, Limen build, graphics stack and loaded driver, a
+table of samples, trace summaries, memory, frame and shader preparation
+results, Linux findings and every problem the commands recorded.
+
+## The profiler kit
+
+A Mac used only for testing doesn't need a source checkout. In a checkout,
+`python3 tools/build_profile_kit.py` writes `limen-profile-kit.zip` (the path
+is printed).
+
+```sh
+./limen-profile memory --seconds 60 --json memory.json
+```
+
+(or `python3 limen_profile.py memory ...`). The kit holds the same commands
+and needs only the macOS Python. Results go to `limen-profile-results` in the
+folder you run it from.
 
 ## Pitfalls
 
@@ -206,7 +322,9 @@ recorded.
 Attach:
 
 - `report.md` and the JSON files it was made from (`status`, at least two
-  `sample` runs with `--repeat 3`, `guest`, and `gpu-trace` if you made one);
+  `sample` runs with `--repeat 3`, `guest`, and `gpu-trace` if you made one;
+  `memory` for stutter or swapping, `frame` for wrong colours or dots,
+  `pipelines` for stutter in new areas);
 - the game, the scene or spot, and what you did during the measurement;
 - what changed between runs, for a comparison;
 - a screenshot of the scene, if it helps.
