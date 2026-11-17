@@ -22,6 +22,29 @@ def player_frame_limiter(env):
             any(item.startswith('fps_limit=') for item in env.get('MANGOHUD_CONFIG', '').split(',')))
 
 
+CMDLINE = Path('/proc/cmdline')
+
+
+def graphics_memory_mib(path=None):
+    """Settings > Graphics memory, passed by the host as a kernel argument.
+
+    Linux RAM and graphics memory share the Mac's unified memory; the Venus
+    driver already reduces its heaps to this value (Mesa patch 0035). DXGI's
+    adapter description gets the same figure. None: absent or malformed.
+    """
+    try:
+        text = (path or CMDLINE).read_text(errors='replace')
+    except OSError:
+        return None
+    for token in text.split():
+        if token.startswith('limen.graphics_memory_mib='):
+            value = token.partition('=')[2]
+            if value.isascii() and value.isdecimal() and 256 <= int(value) <= 1 << 20:
+                return int(value)
+            return None
+    return None
+
+
 def dxvk_config_keys(config, *, global_only=False):
     # DXVK splits on every semicolon (even inside quotes), then reads an
     # ASCII key and '='. Don't mistake mentions inside values/comments for keys.
@@ -212,6 +235,10 @@ def selection(path, app_id):
         # This DXVK reads it only from config, not DXVK_FRAME_RATE.
         dxvk_defaults['dxgi.maxFrameRate'] = str(frame_limit)
         dxvk_defaults['d3d9.maxFrameRate'] = str(frame_limit)
+    if (budget := graphics_memory_mib()) is not None:
+        # DXVK reads these in MB. A player's own keys win (merge below).
+        dxvk_defaults['dxgi.maxDeviceMemory'] = str(budget)
+        dxvk_defaults['dxgi.maxSharedMemory'] = str(budget)
     compute = None if title is None else title.get('compute_at_load')
     if defaults or (title is not None and 'faster_shader_preparation' in title):
         compute = faster

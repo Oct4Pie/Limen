@@ -82,6 +82,33 @@ class TitleRoutes(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     MODULE['selection'](path, '7')
 
+    def test_graphics_memory_budget_limits_dxgi_memory_from_the_kernel_argument(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'routes.json'
+            cmdline = Path(directory) / 'cmdline'
+            path.write_text(json.dumps(snapshot_v3(dict.fromkeys(MODULE['KEYS'], ''))))
+            # runpy returns a copy; patch the functions' own globals.
+            helper_globals = MODULE['selection'].__globals__
+            original = helper_globals['CMDLINE']
+            helper_globals['CMDLINE'] = cmdline
+            try:
+                # No argument (older host) or unreadable: nothing generated.
+                self.assertNotIn('maxDeviceMemory', MODULE['selection'](path, '7').get('DXVK_CONFIG', ''))
+                cmdline.write_text('console=ttyAMA0 limen.graphics_memory_mib=2048 rw\n')
+                config = MODULE['selection'](path, '7')['DXVK_CONFIG']
+                self.assertIn('dxgi.maxDeviceMemory = 2048', config)
+                self.assertIn('dxgi.maxSharedMemory = 2048', config)
+                with mock.patch.dict(os.environ, {'DXVK_CONFIG': 'dxgi.maxDeviceMemory = 4096'}):
+                    config = MODULE['selection'](path, '7')['DXVK_CONFIG']
+                self.assertIn('dxgi.maxDeviceMemory = 4096', config)
+                self.assertNotIn('dxgi.maxDeviceMemory = 2048', config)
+                for invalid in ('12x', '', '100', str(1 << 21), '２０４８'):
+                    cmdline.write_text(f'limen.graphics_memory_mib={invalid}\n')
+                    self.assertIsNone(MODULE['graphics_memory_mib']())
+                self.assertIsNone(MODULE['graphics_memory_mib'](Path(directory) / 'missing'))
+            finally:
+                helper_globals['CMDLINE'] = original
+
     def test_presentation_policy_is_per_title_typed_and_clears_other_titles(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'routes.json'
