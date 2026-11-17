@@ -1510,11 +1510,15 @@ cp -a "$project_dir/build/runtime/native-media-probes/native-output" "$stage/opt
 # Execute against this staged Proton, even when components came from cache.
 # Decoder availability is insufficient: verify original decoded bytes,
 # geometry, duration and both Windows bitnesses before signing a new runtime.
-# LIMEN_MEDIA_GATE_JOBS above 1 runs each consumer in its own container, that
-# many at a time.
-media_gate_cpus=${LIMEN_MEDIA_GATE_CPUS:-6}
-media_gate_memory=${LIMEN_MEDIA_GATE_MEMORY:-6g}
-media_gate_jobs=${LIMEN_MEDIA_GATE_JOBS:-1}
+# The consumers have fixed stall timeouts (30-300 s), so the order and limits
+# matter: side by side they failed three times before the native GStreamer
+# consumers were run first (the first Media Foundation decode started cold)
+# and with only 2 CPUs each (the FEX FFmpeg probe). A consumer that still
+# fails beside others gets one run alone. LIMEN_MEDIA_GATE_JOBS=1 is the
+# original single container; the container VM needs jobs x CPUs cores.
+media_gate_cpus=${LIMEN_MEDIA_GATE_CPUS:-4}
+media_gate_memory=${LIMEN_MEDIA_GATE_MEMORY:-4g}
+media_gate_jobs=${LIMEN_MEDIA_GATE_JOBS:-3}
 # The gate only reads these inputs, so an unchanged set has an unchanged
 # answer: key the pass on their exact bytes (and the container image) and run
 # again only when one of them changed. Of the init script, the gate reads only
@@ -1545,7 +1549,9 @@ export LIMEN_MEDIA_GATE_STAGE="$stage" LIMEN_MEDIA_GATE_PROJECT="$project_dir" L
     LIMEN_MEDIA_GATE_CPUS="$media_gate_cpus" LIMEN_MEDIA_GATE_MEMORY="$media_gate_memory"
 media_gate_status=0
 if test "$media_gate_jobs" = 1; then
-    sh "$project_dir/tools/media_gate_container.sh" all || media_gate_status=$?
+    # One container, the gate's own order, with its original limits.
+    LIMEN_MEDIA_GATE_CPUS=${LIMEN_MEDIA_GATE_CPUS:-6} LIMEN_MEDIA_GATE_MEMORY=${LIMEN_MEDIA_GATE_MEMORY:-6g} \
+        sh "$project_dir/tools/media_gate_container.sh" all || media_gate_status=$?
     mv "$media_logs/all.log" "$runtime_dir/media-regression.log"
 else
     # One container per consumer, several at a time. The two native
@@ -1568,6 +1574,21 @@ else
             | xargs -P "$media_gate_jobs" -n 1 sh "$project_dir/tools/media_gate_container.sh" || media_gate_status=$?
     done
     : > "$runtime_dir/media-regression.log"
+    # A consumer that failed beside others gets one run alone: its stall
+    # timeouts assume it isn't sharing the machine. A real regression fails
+    # alone too, and the first attempt's log is kept.
+    media_gate_status=0
+    for consumer in $media_consumers; do
+        if python3 -c 'import json, sys; rows = json.load(open(sys.argv[1])); sys.exit(0 if rows and all(r.get("passed") for r in rows) else 1)' \
+                "$media_gate/.run-$consumer/results.json" 2>/dev/null; then
+            continue
+        fi
+        phase "media regression gate: $consumer failed beside others, running it alone"
+        { printf '== %s (first attempt)\n' "$consumer"; cat "$media_logs/$consumer.log" 2>/dev/null || true; } \
+            >> "$runtime_dir/media-regression.log"
+        mv "$media_gate/.run-$consumer" "$media_gate/first-attempt-$consumer" 2>/dev/null || true
+        sh "$project_dir/tools/media_gate_container.sh" "$consumer" || media_gate_status=$?
+    done
     for consumer in $media_consumers; do
         { printf '== %s\n' "$consumer"; cat "$media_logs/$consumer.log" 2>/dev/null || true; } \
             >> "$runtime_dir/media-regression.log"
