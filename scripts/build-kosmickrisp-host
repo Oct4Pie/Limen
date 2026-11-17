@@ -224,6 +224,12 @@ lazy_descriptor_patch_sha256=04d449a6008f2bcc701fe341d8dd33e6431f3471b40f60f16b6
 # codegen-class: patches/kosmickrisp/0194-msc-loader-autorelease-pool.patch diagnostic
 loader_pool_patch="$project_dir/patches/kosmickrisp/0194-msc-loader-autorelease-pool.patch"
 loader_pool_patch_sha256=d916cb55882fafdf292deab50711a56caf212fe90a3df43a7d6ba845aa7c9220
+# Application MSL keeps infs and NaNs (relaxed, not fast): D3D9 float
+# emulation's FLT_MAX clamps survive. codegen-class:
+# patches/kosmickrisp/0198-msl-relaxed-math-preserve-inf-nan.patch
+# codegen
+relaxed_math_patch="$project_dir/patches/kosmickrisp/0198-msl-relaxed-math-preserve-inf-nan.patch"
+relaxed_math_patch_sha256=60428a4518359b4a775eddf09c0c511e13c96b5ad685db97f69e064c7741c30c
 # Runtime batching only; the tessellation shaders and their keys are unchanged.
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
@@ -1294,6 +1300,9 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$loader_pool_patch" | awk '{print $1}')" = "$loader_pool_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$loader_pool_patch"
     git -C "$build_source_dir" apply "$loader_pool_patch"
+    test "$(shasum -a 256 "$relaxed_math_patch" | awk '{print $1}')" = "$relaxed_math_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$relaxed_math_patch"
+    git -C "$build_source_dir" apply "$relaxed_math_patch"
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_event.c | LC_ALL=C sort -u)
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/libkk/kk_tessellation.cl | LC_ALL=C sort -u)
     if test "$gpu_trigger_test" = 1; then
@@ -1679,6 +1688,7 @@ test -z "$msc_sdk" || printf 'metal_async_patch_sha256=%s\n' "$metal_async_patch
 test -z "$msc_sdk" || printf 'future_msl_cache_patch_sha256=%s\n' "$future_msl_cache_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'lazy_descriptor_patch_sha256=%s\n' "$lazy_descriptor_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'loader_pool_patch_sha256=%s\n' "$loader_pool_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'relaxed_math_patch_sha256=%s\n' "$relaxed_math_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$gpu_trigger_test" = 1 || printf 'tess_batch64_patch_sha256=%s\n' "$tess_batch64_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"
