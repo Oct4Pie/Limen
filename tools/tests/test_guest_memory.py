@@ -56,7 +56,8 @@ class MemoryTests(unittest.TestCase):
         child.poll.return_value = -9
         child.returncode = -9
         with (patch.object(Path, 'write_text'),
-              patch.dict(GUARD['run_guard'].__globals__, protect_processes=Mock()),
+              patch.dict(GUARD['run_guard'].__globals__, protect_processes=Mock(),
+                         CacheTrimmer=Mock(return_value=Mock(start=Mock(return_value=False)))),
               patch.object(GUARD['os'], 'open', return_value=42),
               patch.object(GUARD['os'], 'lseek'),
               patch.object(GUARD['os'], 'close') as close,
@@ -109,6 +110,65 @@ class MemoryTests(unittest.TestCase):
             GUARD['protect_processes'](root)
             self.assertEqual((root / '10/oom_score_adj').read_text(), '-900')
             self.assertEqual((root / '20/oom_score_adj').read_text(), '300')
+
+    def test_known_processes_are_skipped_until_the_next_full_scan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for pid in (10, 11):
+                entry = root / str(pid)
+                entry.mkdir()
+                (entry / 'comm').write_text('game.exe\n')
+                (entry / 'oom_score_adj').write_text('0')
+            known = GUARD['protect_processes'](root, known={'10'})
+            self.assertEqual(known, {'10', '11'})
+            self.assertEqual((root / '10/oom_score_adj').read_text(), '0')
+            self.assertEqual((root / '11/oom_score_adj').read_text(), '300')
+            GUARD['protect_processes'](root)
+            self.assertEqual((root / '10/oom_score_adj').read_text(), '300')
+
+    def test_cache_trim_takes_cold_file_pages_in_small_steps(self):
+        trim = GUARD['trim_kib']
+        mib = 1024
+        meminfo = {'MemTotal': 4096 * mib, 'Active(file)': 600 * mib, 'Inactive(file)': 1100 * mib}
+        self.assertEqual(trim(meminfo, 0.0, 0.0, 0.0), 64 * mib)
+        # Floor: max(256 MiB, MemTotal/16) of cache stays.
+        small = dict(meminfo, **{'Active(file)': 100 * mib, 'Inactive(file)': 200 * mib})
+        self.assertEqual(trim(small, 0.0, 0.0, 0.0), 44 * mib)
+        self.assertEqual(trim(dict(small, **{'Inactive(file)': 160 * mib}), 0.0, 0.0, 0.0), 0)
+        # Busy disk, kernel reclaim, refaulting or unreadable PSI: no trim.
+        self.assertEqual(trim(meminfo, 12.0, 0.0, 0.0), 0)
+        self.assertEqual(trim(meminfo, 0.0, 1.0, 0.0), 0)
+        self.assertEqual(trim(meminfo, 0.0, 0.0, 5 * mib), 0)
+        self.assertEqual(trim(meminfo, None, 0.0, 0.0), 0)
+
+    def test_cache_trimmer_writes_file_only_reclaim_and_backs_off_on_refaults(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            proc, mount = root / 'proc', root / 'cgroup'
+            (proc / 'pressure').mkdir(parents=True)
+            mount.mkdir()
+            (mount / 'memory.reclaim').write_text('')
+            (proc / 'meminfo').write_text(
+                'MemTotal: 4194304 kB\nActive(file): 614400 kB\nInactive(file): 1126400 kB\n')
+            (proc / 'pressure/io').write_text('some avg10=0.50 avg60=0 avg300=0 total=1\n')
+            (proc / 'pressure/memory').write_text('some avg10=0 avg60=0 avg300=0 total=0\n'
+                                                  'full avg10=0.00 avg60=0 avg300=0 total=0\n')
+            (proc / 'vmstat').write_text('workingset_refault_file 1000\n')
+            now = [0.0]
+            trimmer = GUARD['CacheTrimmer'](mount=mount, proc=proc, clock=lambda: now[0])
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertTrue(trimmer.start())
+                self.assertEqual(trimmer.tick(), 65536)
+                self.assertEqual((mount / 'memory.reclaim').read_text(), f'{65536 * 1024} swappiness=0')
+                now[0] = 1.0
+                self.assertEqual(trimmer.tick(), 0)  # not yet due
+                # 10,000 refaulted pages (39 MiB) in 5 s: back off and double the interval.
+                (proc / 'vmstat').write_text('workingset_refault_file 11000\n')
+                now[0] = 5.0
+                self.assertEqual(trimmer.tick(), 0)
+                self.assertEqual(trimmer.interval, 10.0)
+            self.assertIn('LIMEN_MEMORY_CACHE_TRIM_READY', output.getvalue())
+            self.assertIn('LIMEN_MEMORY_CACHE_TRIMMED:requested_mib=64', output.getvalue())
 
     def test_kernel_oom_uses_the_same_notice_without_claiming_an_earlyoom_kill(self):
         with tempfile.TemporaryDirectory() as directory:
