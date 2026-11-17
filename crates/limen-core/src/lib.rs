@@ -64,15 +64,16 @@ pub use measurement::{
 };
 pub use preferences::CONTROL_SHARE;
 pub use preferences::{
-    AppPreferences, BackgroundShaderMode, ClipboardSharing, ColdDrawMode, ColdDrawPolicy,
-    DEFAULT_DISK_GIB, DEPENDENCIES_SHARE, DesktopProfile, DisplayPointSize, DisplayPreferences,
-    FexCachePolicy, GAME_LOGS_SHARE, GameLogs, GraphicsOptionValue, GraphicsPreferences,
-    MAX_DISK_GIB, MAX_SHARED_FOLDERS, MIN_DISK_GIB, PREPARED_SHADERS_SHARE, PreferencesError,
-    PreferencesStore, ResizePolicy, ResolvedGraphicsPolicy, ResolvedGraphicsPreferences,
-    RetinaScale, SETTINGS_SHARE, SHARED_FOLDERS_GUEST_ROOT, SHARED_FOLDERS_TAG, SelectionObjective,
-    SharedFolder, SharedFolderStorageLimits, TitleGraphicsOverrides, TitlePreferences,
-    TitleSelectionPreferences, VmPreferences, is_reserved_share_name,
-    resolve_graphics_policy_for_api, resolve_graphics_preferences,
+    AUTOMATIC_GRAPHICS_MEMORY, AppPreferences, BackgroundShaderMode, ClipboardSharing,
+    ColdDrawMode, ColdDrawPolicy, DEFAULT_DISK_GIB, DEPENDENCIES_SHARE, DesktopProfile,
+    DisplayPointSize, DisplayPreferences, FexCachePolicy, GAME_LOGS_SHARE, GameLogs,
+    GraphicsOptionValue, GraphicsPreferences, MAX_DISK_GIB, MAX_GRAPHICS_MEMORY_MIB,
+    MAX_SHARED_FOLDERS, MIN_DISK_GIB, MIN_GRAPHICS_MEMORY_MIB, PREPARED_SHADERS_SHARE,
+    PreferencesError, PreferencesStore, ResizePolicy, ResolvedGraphicsPolicy,
+    ResolvedGraphicsPreferences, RetinaScale, SETTINGS_SHARE, SHARED_FOLDERS_GUEST_ROOT,
+    SHARED_FOLDERS_TAG, SelectionObjective, SharedFolder, SharedFolderStorageLimits,
+    TitleGraphicsOverrides, TitlePreferences, TitleSelectionPreferences, VmPreferences,
+    is_reserved_share_name, resolve_graphics_policy_for_api, resolve_graphics_preferences,
     resolve_graphics_preferences_for_api, resolve_session_host_vulkan_lane,
 };
 pub use profile::{

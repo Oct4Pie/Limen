@@ -193,6 +193,7 @@ struct PreferencePickers {
     refresh_target: Retained<NSPopUpButton>,
     cpu_cores: Retained<NSPopUpButton>,
     memory: Retained<NSPopUpButton>,
+    graphics_memory: Retained<NSPopUpButton>,
     resource_notice: Retained<NSTextField>,
     disk_size: Retained<NSPopUpButton>,
     disk_field: Retained<NSTextField>,
@@ -1002,6 +1003,14 @@ define_class!(
         #[unsafe(method(selectMemory:))]
         fn select_memory(&self, _sender: &AnyObject) {
             self.change_selected(|views| &views.preferences.memory, SettingsModel::select_memory);
+        }
+
+        #[unsafe(method(selectGraphicsMemory:))]
+        fn select_graphics_memory(&self, _sender: &AnyObject) {
+            self.change_selected(
+                |views| &views.preferences.graphics_memory,
+                SettingsModel::select_graphics_memory,
+            );
         }
 
         #[unsafe(method(selectDiskSize:))]
@@ -3927,12 +3936,12 @@ impl AppDelegate {
         let general = SettingsForm::new(
             mtm,
             frame,
-            1500.0,
+            1560.0,
             "General",
             "Hardware, storage, updates and privacy",
         );
         general.section("Hardware");
-        let group = general.group(2);
+        let group = general.group(3);
         let cpu_cores = self.bind_settings_choice(
             &general.choice(
                 &group,
@@ -3952,6 +3961,16 @@ impl AppDelegate {
                 &[] as &[&str],
             ),
             sel!(selectMemory:),
+        );
+        let graphics_memory = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                2,
+                "Graphics memory",
+                "Applies the next time Limen starts",
+                &[] as &[&str],
+            ),
+            sel!(selectGraphicsMemory:),
         );
         let resource_notice = general.note("", 34.0);
         general.section("Connections");
@@ -4589,6 +4608,7 @@ impl AppDelegate {
             refresh_target,
             cpu_cores,
             memory,
+            graphics_memory,
             resource_notice,
             disk_size,
             disk_field,
@@ -4979,6 +4999,11 @@ impl AppDelegate {
                 model.selected_memory_index(),
             ),
             (
+                &views.graphics_memory,
+                model.graphics_memory_labels(),
+                model.selected_graphics_memory_index(),
+            ),
+            (
                 &views.resolution,
                 model.resolution_choice_labels(),
                 model.selected_resolution_index(),
@@ -5031,6 +5056,7 @@ impl AppDelegate {
             ("refresh", &views.refresh_target),
             ("cpu_cores", &views.cpu_cores),
             ("memory_mib", &views.memory),
+            ("graphics_memory", &views.graphics_memory),
             ("disk", &views.disk_size),
             ("network", &views.networking),
             ("developer_ssh", &views.developer_ssh),

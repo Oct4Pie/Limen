@@ -109,6 +109,13 @@ impl AppPreferences {
 pub struct VmPreferences {
     pub cpus: u8,
     pub memory_mib: u32,
+    /// Graphics memory games may use, in MiB; 0 means Automatic. Linux RAM
+    /// and graphics memory share the Mac's unified memory, so Settings sizes
+    /// both from one budget; the guest receives the effective value as the
+    /// kernel argument `limen.graphics_memory_mib`. Automatic isn't written,
+    /// so an older Limen still reads a file that never chose a size.
+    #[serde(default, skip_serializing_if = "is_automatic_graphics_memory")]
+    pub graphics_memory_mib: u32,
     pub networking: bool,
     /// Let the guest reach devices on the Mac's local network (LAN games,
     /// local servers). Off by default; the Mac's loopback, cloud metadata
@@ -142,6 +149,17 @@ pub struct VmPreferences {
     pub disk_gib: u32,
 }
 
+/// `graphics_memory_mib` value meaning "size it from the Mac's RAM".
+pub const AUTOMATIC_GRAPHICS_MEMORY: u32 = 0;
+/// Smallest and largest explicit graphics memory sizes, in MiB.
+pub const MIN_GRAPHICS_MEMORY_MIB: u32 = 512;
+pub const MAX_GRAPHICS_MEMORY_MIB: u32 = 1 << 20;
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
+const fn is_automatic_graphics_memory(value: &u32) -> bool {
+    *value == AUTOMATIC_GRAPHICS_MEMORY
+}
+
 /// Disks are created at 32 GiB and a fresh preference keeps that size;
 /// players grow it in Settings when their library needs the room.
 pub const DEFAULT_DISK_GIB: u32 = 32;
@@ -171,6 +189,7 @@ impl Default for VmPreferences {
         Self {
             cpus: 4,
             memory_mib: 8192,
+            graphics_memory_mib: AUTOMATIC_GRAPHICS_MEMORY,
             networking: true,
             local_network: false,
             developer_ssh: false,
@@ -483,6 +502,14 @@ impl VmPreferences {
         }
         if self.memory_mib < 1024 {
             return Err(PreferencesError::InvalidMemory(self.memory_mib));
+        }
+        if self.graphics_memory_mib != AUTOMATIC_GRAPHICS_MEMORY
+            && !(MIN_GRAPHICS_MEMORY_MIB..=MAX_GRAPHICS_MEMORY_MIB)
+                .contains(&self.graphics_memory_mib)
+        {
+            return Err(PreferencesError::InvalidGraphicsMemory(
+                self.graphics_memory_mib,
+            ));
         }
         if !(MIN_DISK_GIB..=MAX_DISK_GIB).contains(&self.disk_gib) {
             return Err(PreferencesError::InvalidDiskSize(self.disk_gib));
@@ -1173,6 +1200,8 @@ pub enum PreferencesError {
     InvalidCpuCount(u8),
     #[error("Limen needs at least 1 GB of memory.")]
     InvalidMemory(u32),
+    #[error("That graphics memory size isn’t supported. Choose a size in Settings.")]
+    InvalidGraphicsMemory(u32),
     #[error("That disk size isn’t supported. Choose a size in Settings.")]
     InvalidDiskSize(u32),
     #[error(

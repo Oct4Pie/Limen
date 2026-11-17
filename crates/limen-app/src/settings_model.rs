@@ -53,7 +53,7 @@ pub struct SettingsModel {
     host: HostResources,
     // Invalid resource fields are displayed verbatim. Valid placeholders used
     // by the graphics resolver cannot be saved/launched until corrected.
-    invalid_resources: [Option<String>; 2],
+    invalid_resources: [Option<String>; 3],
     bundled_cgl: bool,
 }
 
@@ -430,7 +430,7 @@ impl SettingsModel {
             "desktop": Self::desktop_labels(), "visible_desktop_indices": self.desktop_choices(), "api_rows": api_rows, "options": options,
             "resolution": self.resolution_choice_labels(), "retina": Self::retina_scale_labels(),
             "fullscreen": Self::fullscreen_labels(), "resize": Self::resize_policy_labels(),
-            "refresh_target": Self::refresh_target_labels(), "cpu_cores": self.cpu_labels(), "memory_mib": self.memory_labels(), "resource_notice": self.resource_notice(), "disk_size": self.disk_size_choice_labels(),
+            "refresh_target": Self::refresh_target_labels(), "cpu_cores": self.cpu_labels(), "memory_mib": self.memory_labels(), "graphics_memory": self.graphics_memory_labels(), "resource_notice": self.resource_notice(), "disk_size": self.disk_size_choice_labels(),
             "network_audio_input": Self::enabled_labels(), "clipboard": Self::clipboard_labels(),
             "fex_cache": Self::fex_cache_policy_labels(), "game_logs": Self::game_log_labels(),
             "sharing": {"access": Self::shared_folder_access_labels(), "maximum_folders": 8},
@@ -683,12 +683,19 @@ impl SettingsModel {
     pub fn vm_summary(&self) -> String {
         let vm = &self.preferences.vm;
         format!(
-            "{} CPU cores · {} memory · Network {} · Audio {} · Input {} · Clipboard: {} · Shared folders: {} · Translation cache: {}",
+            "{} CPU cores · {} memory · {} graphics memory · Network {} · Audio {} · Input {} · Clipboard: {} · Shared folders: {} · Translation cache: {}",
             self.invalid_resources[0]
                 .clone()
                 .unwrap_or_else(|| vm.cpus.to_string()),
             self.invalid_resources[1].as_ref().map_or_else(
                 || crate::storage_capacity::memory_label(vm.memory_mib),
+                |raw| format!("invalid ({raw})")
+            ),
+            self.invalid_resources[2].as_ref().map_or_else(
+                || crate::storage_capacity::memory_label(
+                    self.host
+                        .effective_graphics_memory_mib(vm.memory_mib, vm.graphics_memory_mib)
+                ),
                 |raw| format!("invalid ({raw})")
             ),
             if vm.networking { "on" } else { "off" },
@@ -965,6 +972,45 @@ impl SettingsModel {
         (labels, values, selected)
     }
 
+    #[must_use]
+    pub fn graphics_memory_labels(&self) -> Vec<String> {
+        self.graphics_memory_choices().0
+    }
+
+    #[must_use]
+    pub fn selected_graphics_memory_index(&self) -> usize {
+        self.graphics_memory_choices().2
+    }
+
+    /// Automatic first, then the sizes that fit beside the chosen memory.
+    /// A saved size that no longer fits gets the warning row, never a
+    /// silent replacement.
+    fn graphics_memory_choices(&self) -> (Vec<String>, Vec<u32>, usize) {
+        let guest = self.preferences.vm.memory_mib;
+        let saved = self.preferences.vm.graphics_memory_mib;
+        let mut values = vec![limen_core::AUTOMATIC_GRAPHICS_MEMORY];
+        values.extend(self.host.graphics_memory_presets(guest));
+        let raw = self.invalid_resources[2].clone().or_else(|| {
+            (saved != limen_core::AUTOMATIC_GRAPHICS_MEMORY
+                && !self.host.memory_pair_fits(guest, saved))
+            .then(|| crate::storage_capacity::memory_label(saved))
+        });
+        let (mut labels, values, selected) = choices(values, saved, raw.as_deref());
+        for (label, mib) in labels.iter_mut().zip(&values) {
+            *label = if *mib == limen_core::AUTOMATIC_GRAPHICS_MEMORY {
+                format!(
+                    "Automatic ({})",
+                    crate::storage_capacity::memory_label(
+                        self.host.automatic_graphics_memory_mib(guest)
+                    )
+                )
+            } else {
+                crate::storage_capacity::memory_label(*mib)
+            };
+        }
+        (labels, values, selected)
+    }
+
     /// Also used before the next VM start: invalid saved values never launch.
     /// # Errors
     /// Requires explicit correction of every invalid resource field.
@@ -977,13 +1023,21 @@ impl SettingsModel {
             self.host.max_cpus(),
             crate::storage_capacity::memory_label(self.host.max_memory_mib())
         );
+        let guest = self.preferences.vm.memory_mib;
+        anyhow::ensure!(
+            self.host
+                .memory_pair_fits(guest, self.preferences.vm.graphics_memory_mib),
+            "Memory and graphics memory together leave too little for macOS. With {} of memory, choose up to {} of graphics memory, or Automatic. Changes are not saved until both fit.",
+            crate::storage_capacity::memory_label(guest),
+            crate::storage_capacity::memory_label(self.host.graphics_memory_limit_mib(guest))
+        );
         Ok(())
     }
 
     #[must_use]
     pub fn resource_notice(&self) -> String {
         let rule = format!(
-            "Limen can use up to {} of this Mac’s {} cores and {} of its {} memory, leaving the rest for macOS. Changes apply the next time Limen starts.",
+            "Limen can use up to {} of this Mac’s {} cores and {} of its {} memory, leaving the rest for macOS. Games’ graphics memory comes from the same memory. Changes apply the next time Limen starts.",
             self.host.max_cpus(),
             self.host.cores,
             crate::storage_capacity::memory_label(self.host.max_memory_mib()),
@@ -1296,6 +1350,19 @@ impl SettingsModel {
             .get(index)
             .context("Choose a valid memory size")?;
         self.invalid_resources[1] = None;
+        Ok(())
+    }
+
+    /// Choose graphics memory (Automatic or a size) without changing memory.
+    /// # Errors
+    /// Rejects invalid and stale picker entries.
+    pub fn select_graphics_memory(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.graphics_memory_mib = *self
+            .graphics_memory_choices()
+            .1
+            .get(index)
+            .context("Choose a valid graphics memory size")?;
+        self.invalid_resources[2] = None;
         Ok(())
     }
 
@@ -1889,7 +1956,7 @@ impl SettingsModel {
         self.prerelease.as_ref()?["sharing_disabled_reason"].as_str()
     }
 
-    fn selected_picker_indices(&self) -> [(&str, usize); 17] {
+    fn selected_picker_indices(&self) -> [(&str, usize); 18] {
         [
             ("desktop", self.selected_desktop_index()),
             ("resolution", self.selected_resolution_index()),
@@ -1899,6 +1966,7 @@ impl SettingsModel {
             ("refresh", self.selected_refresh_target_index()),
             ("cpu_cores", self.selected_cpu_index()),
             ("memory_mib", self.selected_memory_index()),
+            ("graphics_memory", self.selected_graphics_memory_index()),
             ("disk", self.selected_disk_size_index()),
             ("network", self.selected_networking_index()),
             ("developer_ssh", self.selected_developer_ssh_index()),
@@ -1974,14 +2042,14 @@ fn fresh_preferences(
 /// strict; the original file remains untouched until the player fixes both.
 fn load_resource_preferences(
     store: &PreferencesStore,
-) -> Result<(AppPreferences, [Option<String>; 2])> {
+) -> Result<(AppPreferences, [Option<String>; 3])> {
     let path = store.app_preferences_path();
     if !path.exists() {
-        return Ok((store.load_app()?, [None, None]));
+        return Ok((store.load_app()?, [None, None, None]));
     }
     let source = std::fs::read_to_string(path)?;
     let mut document: toml::Value = toml::from_str(&source)?;
-    let mut invalid = [None, None];
+    let mut invalid = [None, None, None];
     if let Some(vm) = document.get_mut("vm").and_then(toml::Value::as_table_mut) {
         for (index, name, min, max, default) in [
             (0, "cpus", 1, 64, 4),
@@ -1995,6 +2063,21 @@ fn load_resource_preferences(
                 invalid[index] = Some(value.to_string());
                 vm.insert(name.into(), toml::Value::Integer(default));
             }
+        }
+        // 0 is Automatic; explicit sizes have their own range.
+        if let Some(value) = vm.get("graphics_memory_mib")
+            && !value.as_integer().is_some_and(|number| {
+                number == i64::from(limen_core::AUTOMATIC_GRAPHICS_MEMORY)
+                    || (i64::from(limen_core::MIN_GRAPHICS_MEMORY_MIB)
+                        ..=i64::from(limen_core::MAX_GRAPHICS_MEMORY_MIB))
+                        .contains(&number)
+            })
+        {
+            invalid[2] = Some(value.to_string());
+            vm.insert(
+                "graphics_memory_mib".into(),
+                toml::Value::Integer(i64::from(limen_core::AUTOMATIC_GRAPHICS_MEMORY)),
+            );
         }
     }
     Ok((
@@ -2237,6 +2320,7 @@ mod tests {
     const TEST_HOST: HostResources = HostResources {
         cores: 16,
         memory_mib: 65_536,
+        gpu_working_set_mib: 49_152,
     };
 
     fn resource_model(root: &Path) -> SettingsModel {
@@ -2372,6 +2456,99 @@ mod tests {
     }
 
     #[test]
+    fn graphics_memory_is_automatic_by_default_and_never_overcommits_unified_memory() {
+        let root = tempdir().unwrap();
+        let mut model = resource_model(root.path());
+        model
+            .change_and_save(|model| {
+                model.preferences.vm.memory_mib = 16_384;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(model.selected_graphics_memory_index(), 0);
+        assert_eq!(model.graphics_memory_labels()[0], "Automatic (32 GB)");
+        assert!(
+            !std::fs::read_to_string(model.store.app_preferences_path())
+                .unwrap()
+                .contains("graphics_memory_mib")
+        );
+        // Every size offered fits; choosing one round-trips exactly.
+        let labels = model.graphics_memory_labels();
+        assert_eq!(labels.last().map(String::as_str), Some("32 GB"));
+        let index = labels.iter().position(|label| label == "4 GB").unwrap();
+        model
+            .change_and_save(|model| model.select_graphics_memory(index))
+            .unwrap();
+        assert_eq!(model.preferences.vm.graphics_memory_mib, 4096);
+        let reopened = resource_model(root.path());
+        assert_eq!(reopened.preferences(), model.preferences());
+        assert!(reopened.vm_summary().contains("4 GB graphics memory"));
+        // Raising Linux memory past what leaves room for a chosen size keeps
+        // the file and shows the pair as needing a correction.
+        let big = model
+            .graphics_memory_labels()
+            .iter()
+            .position(|label| label == "32 GB")
+            .unwrap();
+        model
+            .change_and_save(|model| model.select_graphics_memory(big))
+            .unwrap();
+        let largest = model.memory_choices().1.len() - 1;
+        model
+            .change_and_save(|model| model.select_memory(largest))
+            .unwrap();
+        assert!(model.validate_vm_resources().is_err());
+        assert!(
+            model
+                .resource_notice()
+                .contains("leave too little for macOS")
+        );
+        assert!(
+            model.graphics_memory_labels()[model.selected_graphics_memory_index()]
+                .starts_with("Saved: 32 GB")
+        );
+        assert_eq!(
+            resource_model(root.path())
+                .preferences
+                .vm
+                .graphics_memory_mib,
+            32_768
+        );
+        model
+            .change_and_save(|model| model.select_graphics_memory(0))
+            .unwrap();
+        assert!(model.validate_vm_resources().is_ok());
+        assert_eq!(
+            resource_model(root.path()).preferences.vm.memory_mib,
+            model.preferences.vm.memory_mib
+        );
+    }
+
+    #[test]
+    fn invalid_saved_graphics_memory_is_visible_until_corrected() {
+        let root = tempdir().unwrap();
+        let path = resource_model(root.path()).store.app_preferences_path();
+        let source = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("memory_mib = ", "graphics_memory_mib = 100\nmemory_mib = ");
+        std::fs::write(&path, &source).unwrap();
+        let mut model = resource_model(root.path());
+        assert!(model.validate_vm_resources().is_err());
+        assert!(model.vm_summary().contains("invalid (100)"));
+        model
+            .change_and_save(|model| model.select_graphics_memory(0))
+            .unwrap();
+        assert!(model.validate_vm_resources().is_ok());
+        assert_eq!(
+            resource_model(root.path())
+                .preferences
+                .vm
+                .graphics_memory_mib,
+            0
+        );
+    }
+
+    #[test]
     fn resource_invalid_fields_are_visible_and_require_explicit_correction() {
         for (cpu, memory) in [
             ("0", "0"),
@@ -2439,6 +2616,7 @@ mod tests {
         let small = HostResources {
             cores: 4,
             memory_mib: 8192,
+            gpu_working_set_mib: 5461,
         };
         let open = |root: &Path| {
             SettingsModel::open_with_host(
@@ -2450,10 +2628,16 @@ mod tests {
         };
         let fresh = tempdir().unwrap();
         let model = open(fresh.path());
+        // 8 GB: 3.5 GB of Linux memory and Automatic (2 GB) graphics memory.
         assert_eq!(
-            (model.preferences.vm.cpus, model.preferences.vm.memory_mib),
-            (2, 4096)
+            (
+                model.preferences.vm.cpus,
+                model.preferences.vm.memory_mib,
+                model.preferences.vm.graphics_memory_mib
+            ),
+            (2, 3584, 0)
         );
+        assert_eq!(model.graphics_memory_labels()[0], "Automatic (2 GB)");
         model.save().unwrap();
         // A file saved on a bigger Mac keeps its values for the player to fix.
         let root = tempdir().unwrap();
@@ -2506,6 +2690,7 @@ mod tests {
             HostResources {
                 cores: 8,
                 memory_mib: 16_384,
+                gpu_working_set_mib: 10_922,
             },
         )
         .unwrap();

@@ -46,12 +46,18 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// Linux RAM and graphics memory share the Mac's unified memory. Limen
+    /// Settings allows any graphics memory size up to physical RAM minus
+    /// guest RAM minus max(2 GiB, RAM / 8) for macOS
+    /// (`settings_resources::HostResources::graphics_memory_limit_mib`), and
+    /// the guest's Vulkan heaps report the chosen size. The device quota is
+    /// that same ceiling, so a size the player chose never meets a refusal
+    /// below it, and nothing beyond it reaches the renderer.
     fn for_host(host_bytes: u64, guest_bytes: u64) -> Self {
-        let reserve = (host_bytes / 4).max(2 * GIB);
+        let reserve = host_bytes.div_ceil(8).max(2 * GIB);
         let bytes = host_bytes
             .saturating_sub(guest_bytes)
-            .saturating_sub(reserve)
-            .min(8 * GIB);
+            .saturating_sub(reserve);
         Self {
             bytes,
             context_bytes: bytes,
@@ -455,9 +461,12 @@ mod tests {
 
     #[test]
     fn physical_capacity_subtracts_guest_and_host_reserve_without_a_floor() {
-        assert_eq!(Limits::for_host(16 * GIB, 8 * GIB).bytes, 4 * GIB);
+        const MIB: u64 = 1024 * 1024;
+        // Matches the largest graphics memory Settings offers.
+        assert_eq!(Limits::for_host(8 * GIB, 3584 * MIB).bytes, 2560 * MIB);
+        assert_eq!(Limits::for_host(16 * GIB, 8 * GIB).bytes, 6 * GIB);
         assert_eq!(Limits::for_host(8 * GIB, 7 * GIB).bytes, 0);
-        assert_eq!(Limits::for_host(64 * GIB, 16 * GIB).bytes, 8 * GIB);
+        assert_eq!(Limits::for_host(64 * GIB, 16 * GIB).bytes, 40 * GIB);
         assert_eq!(Limits::for_host(0, u64::MAX).bytes, 0);
     }
 

@@ -1126,6 +1126,7 @@ impl VmController {
                             || s.starts_with("limen.vulkan_lane=")
                             || s.starts_with("limen.graphics_profile=")
                             || s.starts_with("limen.virgl_host_gl=")
+                            || s.starts_with("limen.graphics_memory_mib=")
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),

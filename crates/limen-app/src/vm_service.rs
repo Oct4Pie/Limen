@@ -865,6 +865,28 @@ pub fn build_direct_boot_request(
     build_direct_boot_request_with_steam(preferences, stack, artifacts, false)
 }
 
+/// Graphics memory for this boot: Linux RAM and the GPU share the Mac's
+/// unified memory, and the guest's Vulkan heaps and DXGI report this size
+/// (Settings > Graphics memory). Automatic is sized from the Mac's RAM; an
+/// explicit size that no longer fits (fewer GB than when it was chosen) is
+/// reduced to what fits. `None` only when the Mac's memory can't be read and
+/// Automatic is selected: the guest then keeps the driver's own heaps.
+fn boot_graphics_memory_mib(vm: &limen_core::VmPreferences) -> Option<u32> {
+    match crate::settings_resources::HostResources::detect() {
+        Ok(host) => {
+            let effective =
+                host.effective_graphics_memory_mib(vm.memory_mib, vm.graphics_memory_mib);
+            Some(
+                effective
+                    .min(host.graphics_memory_limit_mib(vm.memory_mib))
+                    .max(limen_core::MIN_GRAPHICS_MEMORY_MIB),
+            )
+        }
+        Err(_) => (vm.graphics_memory_mib != limen_core::AUTOMATIC_GRAPHICS_MEMORY)
+            .then_some(vm.graphics_memory_mib),
+    }
+}
+
 /// Build a direct-HVF request and, when requested by the Library title path,
 /// ask the guest to open its native Steam client after the desktop starts.
 /// This is a boolean launch intent, not a user-controlled kernel fragment.
@@ -919,6 +941,9 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
         limen_core::RetinaScale::Standard => " limen.desktop_scale=1",
         limen_core::RetinaScale::Retina => " limen.desktop_scale=2",
     });
+    if let Some(graphics_mib) = boot_graphics_memory_mib(&preferences.vm) {
+        write!(command_line, " limen.graphics_memory_mib={graphics_mib}")?;
+    }
     command_line.push_str(
         if preferences.graphics.desktop == limen_core::DesktopProfile::VirglCgl {
             " limen.virgl_host_gl=cgl"
@@ -2180,6 +2205,50 @@ mod tests {
         ]);
 
         validate_zink_desktop_manifest(&source).unwrap();
+    }
+
+    #[test]
+    fn graphics_memory_reaches_the_guest_and_never_exceeds_what_fits() {
+        let host = crate::settings_resources::HostResources::detect().unwrap();
+        let mut vm = limen_core::VmPreferences {
+            memory_mib: 4096,
+            ..Default::default()
+        };
+        assert_eq!(
+            boot_graphics_memory_mib(&vm),
+            Some(host.automatic_graphics_memory_mib(4096))
+        );
+        vm.graphics_memory_mib = 1024;
+        assert_eq!(boot_graphics_memory_mib(&vm), Some(1024));
+        // The boot request carries it to the guest kernel.
+        let directory = tempdir().unwrap();
+        let base = valid_request(directory.path());
+        let artifacts = RuntimeArtifacts {
+            kernel: base.kernel,
+            initrd: base.initrd,
+            disk: base.disk.unwrap(),
+        };
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
+        let mut preferences = preferences_with_legacy_desktop();
+        preferences.vm.graphics_memory_mib = 1024;
+        let request =
+            build_direct_boot_request(&preferences, catalogue.stacks.first().unwrap(), artifacts)
+                .unwrap();
+        assert!(
+            request
+                .command_line
+                .split_whitespace()
+                .any(|argument| argument == "limen.graphics_memory_mib=1024")
+        );
+        // A size chosen on a larger Mac is reduced to what fits here.
+        vm.graphics_memory_mib = limen_core::MAX_GRAPHICS_MEMORY_MIB;
+        assert_eq!(
+            boot_graphics_memory_mib(&vm),
+            Some(host.graphics_memory_limit_mib(4096))
+        );
     }
 
     #[test]
