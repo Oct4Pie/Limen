@@ -12,6 +12,13 @@ pub(crate) trait GuestAddressSpace {
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;
     fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()>;
 
+    /// Return the host pages fully inside a range of guest RAM the guest has
+    /// reported free; returns the bytes released. Contents of the range are
+    /// undefined afterwards, which the free-page reporting contract allows.
+    fn discard_free_range(&mut self, _address: u64, _length: u64) -> Result<u64> {
+        bail!("guest address space does not support discarding free pages")
+    }
+
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn host_address(&self, _address: u64, _length: usize) -> Result<usize> {
         bail!("guest address space does not expose stable host addresses")

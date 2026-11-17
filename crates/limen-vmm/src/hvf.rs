@@ -42,19 +42,20 @@ use crate::{
     embedded_presentation::EmbeddedPresentationSink,
     machine::{
         self, DTB_START, DeviceTree, GICD_START, GICR_START, INITRD_START, RAM_START, UART_SIZE,
-        UART_START, VIRTIO_BLOCK_SIZE, VIRTIO_BLOCK_SPI_OFFSET, VIRTIO_BLOCK_START,
-        VIRTIO_CONSOLE_SIZE, VIRTIO_CONSOLE_SPI_OFFSET, VIRTIO_CONSOLE_START, VIRTIO_FS_SIZE,
-        VIRTIO_FS_SPI_OFFSET, VIRTIO_FS_START, VIRTIO_GPU_SIZE, VIRTIO_GPU_SPI_OFFSET,
-        VIRTIO_GPU_START, VIRTIO_INPUT_SIZE, VIRTIO_INPUT_SPI_OFFSETS, VIRTIO_INPUT_STARTS,
-        VIRTIO_NET_SIZE, VIRTIO_NET_SPI_OFFSET, VIRTIO_NET_START, VIRTIO_SOUND_SIZE,
-        VIRTIO_SOUND_SPI_OFFSET, VIRTIO_SOUND_START,
+        UART_START, VIRTIO_BALLOON_SIZE, VIRTIO_BALLOON_SPI_OFFSET, VIRTIO_BALLOON_START,
+        VIRTIO_BLOCK_SIZE, VIRTIO_BLOCK_SPI_OFFSET, VIRTIO_BLOCK_START, VIRTIO_CONSOLE_SIZE,
+        VIRTIO_CONSOLE_SPI_OFFSET, VIRTIO_CONSOLE_START, VIRTIO_FS_SIZE, VIRTIO_FS_SPI_OFFSET,
+        VIRTIO_FS_START, VIRTIO_GPU_SIZE, VIRTIO_GPU_SPI_OFFSET, VIRTIO_GPU_START,
+        VIRTIO_INPUT_SIZE, VIRTIO_INPUT_SPI_OFFSETS, VIRTIO_INPUT_STARTS, VIRTIO_NET_SIZE,
+        VIRTIO_NET_SPI_OFFSET, VIRTIO_NET_START, VIRTIO_SOUND_SIZE, VIRTIO_SOUND_SPI_OFFSET,
+        VIRTIO_SOUND_START,
     },
     presentation::MetalWindowSink,
     shutdown::{HostShutdownPolicy, ShutdownCoordinator},
     virtio::{
-        BlockDevice, ConsoleDevice, FsDevice, GpuDevice, GuestAddressSpace, HostInputEvent,
-        HostPresentationEvent, InputDevice, InterruptLine, NetDevice, ShareListWatcher,
-        SoundDevice,
+        BalloonDevice, BlockDevice, ConsoleDevice, FsDevice, GpuDevice, GuestAddressSpace,
+        HostInputEvent, HostPresentationEvent, InputDevice, InterruptLine, NetDevice,
+        ShareListWatcher, SoundDevice,
     },
 };
 
@@ -425,6 +426,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     // only in the existing explicit device-smoke fixture.
     let inject_scripted_input =
         command_line_has_flag(&request.command_line, "limen.device_smoke=1");
+    let free_page_reporting = free_page_reporting_enabled(&request.command_line)?;
     let dtb = machine::build_device_tree(&DeviceTree {
         cpu_count: request.cpus,
         memory_size: request.memory_bytes,
@@ -443,6 +445,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         has_sound_device: request.audio,
         has_shared_folders_device: !request.shared_folders.is_empty()
             || request.shared_folders_file.is_some(),
+        has_balloon_device: free_page_reporting,
     })?;
     validate_boot_layout(
         memory_bytes,
@@ -453,7 +456,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     )?;
 
     vm.create_gic(&gic)?;
-    let mut memory = GuestMemory::allocate(memory_bytes, GUEST_RAM_BASE)?;
+    let mut memory = GuestMemory::allocate_with(memory_bytes, GUEST_RAM_BASE, free_page_reporting)?;
     memory.write(kernel_start, &kernel)?;
     memory.write(INITRD_START, &initrd)?;
     memory.write(DTB_START, &dtb)?;
@@ -489,6 +492,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         request.network.then(NetDevice::deterministic)
     };
     let mut sound = request.audio.then(SoundDevice::host_output);
+    let mut balloon = free_page_reporting.then(BalloonDevice::free_page_reporting);
     let mut shares = (!request.shared_folders.is_empty() || request.shared_folders_file.is_some())
         .then(|| FsDevice::new(&request.shared_folders))
         .transpose()?;
@@ -525,6 +529,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         &mut inputs,
         &mut network,
         &mut sound,
+        &mut balloon,
         &mut shares,
         &mut share_watcher,
         &mut control,
@@ -637,6 +642,23 @@ fn command_line_has_flag(command_line: &str, flag: &str) -> bool {
 /// allowed to be visually idle, so this is never inferred from the presence of
 /// a graphics device. The timer begins only after the first host-presented
 /// frame; long initial loading therefore remains a separate condition.
+/// Free-page reporting is on unless `limen.free_page_reporting=0`.
+fn free_page_reporting_enabled(command_line: &str) -> Result<bool> {
+    const PREFIX: &str = "limen.free_page_reporting=";
+    let mut values = command_line
+        .split_ascii_whitespace()
+        .filter_map(|argument| argument.strip_prefix(PREFIX));
+    let enabled = match values.next() {
+        None | Some("1") => true,
+        Some("0") => false,
+        Some(value) => bail!("limen.free_page_reporting must be 0 or 1, got {value:?}"),
+    };
+    if values.next().is_some() {
+        bail!("limen.free_page_reporting was specified more than once");
+    }
+    Ok(enabled)
+}
+
 fn parse_presentation_stall_timeout(command_line: &str) -> Result<Option<Duration>> {
     const PREFIX: &str = "limen.presentation_stall_seconds=";
     let mut values = command_line
@@ -1795,6 +1817,7 @@ fn is_posted_mmio_write(address: u64, syndrome: u64, write_value: Option<u64>) -
         VIRTIO_NET_START,
         VIRTIO_SOUND_START,
         VIRTIO_FS_START,
+        VIRTIO_BALLOON_START,
     ];
     write_value.is_some()
         && syndrome & (1 << 24) != 0
@@ -1929,6 +1952,7 @@ fn run_vcpus(
     inputs: &mut Option<[Option<InputDevice>; 4]>,
     network: &mut Option<NetDevice>,
     sound: &mut Option<SoundDevice>,
+    balloon: &mut Option<BalloonDevice>,
     shares: &mut Option<FsDevice>,
     share_watcher: &mut Option<ShareListWatcher>,
     control: &mut Option<DirectControl>,
@@ -2002,6 +2026,13 @@ fn run_vcpus(
         add_line(
             VIRTIO_NET_START,
             VIRTIO_NET_SPI_OFFSET,
+            device.interrupt_line(),
+        );
+    }
+    if let Some(device) = balloon.as_ref() {
+        add_line(
+            VIRTIO_BALLOON_START,
+            VIRTIO_BALLOON_SPI_OFFSET,
             device.interrupt_line(),
         );
     }
@@ -2498,6 +2529,7 @@ fn run_vcpus(
                                     inputs,
                                     network,
                                     sound,
+                                    balloon,
                                     shares,
                                     serial,
                                 )
@@ -3066,6 +3098,7 @@ fn handle_mmio_access(
     inputs: &mut Option<[Option<InputDevice>; 4]>,
     network: &mut Option<NetDevice>,
     sound: &mut Option<SoundDevice>,
+    balloon: &mut Option<BalloonDevice>,
     shares: &mut Option<FsDevice>,
     serial: &mut SerialOutput,
 ) -> Result<MmioResult> {
@@ -3098,6 +3131,9 @@ fn handle_mmio_access(
         && sound.is_some();
     let is_share =
         (VIRTIO_FS_START..VIRTIO_FS_START + VIRTIO_FS_SIZE).contains(&address) && shares.is_some();
+    let is_balloon = (VIRTIO_BALLOON_START..VIRTIO_BALLOON_START + VIRTIO_BALLOON_SIZE)
+        .contains(&address)
+        && balloon.is_some();
     if !is_uart
         && !is_block
         && !is_console
@@ -3106,6 +3142,7 @@ fn handle_mmio_access(
         && !is_network
         && !is_sound
         && !is_share
+        && !is_balloon
     {
         bail!("unhandled MMIO at {address:#x}, esr={syndrome:#x}");
     }
@@ -3220,6 +3257,21 @@ fn handle_mmio_access(
             )?;
         } else {
             read_value = Some(share.read(offset, size)?);
+        }
+    } else if is_balloon {
+        let balloon = balloon
+            .as_mut()
+            .expect("balloon address requires a balloon device");
+        let offset = address - VIRTIO_BALLOON_START;
+        if is_write {
+            balloon.write(
+                offset,
+                size,
+                write_value.expect("validated MMIO write value"),
+                memory,
+            )?;
+        } else {
+            read_value = Some(balloon.read(offset, size)?);
         }
     } else {
         let sound = sound
@@ -3529,6 +3581,10 @@ struct GuestMemory {
     guest_address: u64,
     mapped: bool,
     allocated: bool,
+    /// Plain anonymous memory (mmap) rather than `hv_vm_allocate`. Only
+    /// anonymous memory honours `MADV_FREE_REUSABLE`, which free-page
+    /// reporting needs; `hv_vm_allocate` memory ignores every madvise.
+    anonymous: bool,
     #[cfg(feature = "venus")]
     external_mappings: ExternalMappings,
 }
@@ -3613,6 +3669,13 @@ impl ExternalMappings {
         Ok(())
     }
 
+    fn overlaps(&self, address: u64, length: usize) -> bool {
+        let end = address.saturating_add(length as u64);
+        self.0.iter().any(|(&start, mapping)| {
+            address < start.saturating_add(mapping.length as u64) && start < end
+        })
+    }
+
     fn get(&self, address: u64, length: usize) -> Result<ExternalMapping> {
         let Some(mapping) = self.0.get(&address).copied() else {
             bail!("external guest mapping at {address:#x} does not exist");
@@ -3689,17 +3752,42 @@ impl GuestMemory {
             })
     }
     fn allocate(size: usize, guest_address: u64) -> Result<Self> {
+        Self::allocate_with(size, guest_address, false)
+    }
+
+    fn allocate_with(size: usize, guest_address: u64, anonymous: bool) -> Result<Self> {
         if size == 0 {
             bail!("guest memory must not be empty");
         }
         let mut address = ptr::null_mut();
-        // SAFETY: `address` is valid output storage. Hypervisor.framework
-        // allocates page-aligned anonymous memory owned by this process.
-        check("hv_vm_allocate", unsafe {
-            hv_vm_allocate(&raw mut address, size, 0)
-        })?;
-        if address.is_null() {
-            bail!("hv_vm_allocate succeeded without returning an address");
+        if anonymous {
+            // SAFETY: an anonymous private mapping returns a page-aligned
+            // region owned by this value, or MAP_FAILED.
+            address = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    size,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if address == libc::MAP_FAILED {
+                bail!(
+                    "could not reserve {size} bytes of guest memory: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        } else {
+            // SAFETY: `address` is valid output storage. Hypervisor.framework
+            // allocates page-aligned anonymous memory owned by this process.
+            check("hv_vm_allocate", unsafe {
+                hv_vm_allocate(&raw mut address, size, 0)
+            })?;
+            if address.is_null() {
+                bail!("hv_vm_allocate succeeded without returning an address");
+            }
         }
 
         let flags = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
@@ -3708,7 +3796,7 @@ impl GuestMemory {
         let result = unsafe { hv_vm_map(address, guest_address, size, flags) };
         if result != HV_SUCCESS {
             // SAFETY: Mapping failed, so only the allocation needs cleanup.
-            let _ = unsafe { hv_vm_deallocate(address, size) };
+            unsafe { release_guest_allocation(address, size, anonymous) };
             check("hv_vm_map", result)?;
         }
 
@@ -3718,6 +3806,7 @@ impl GuestMemory {
             guest_address,
             mapped: true,
             allocated: true,
+            anonymous,
             #[cfg(feature = "venus")]
             external_mappings: ExternalMappings::default(),
         })
@@ -3740,11 +3829,11 @@ impl GuestMemory {
             self.mapped = false;
         }
         if self.allocated {
-            // SAFETY: This exact host allocation was returned by
-            // `hv_vm_allocate` and is no longer mapped.
-            check("hv_vm_deallocate", unsafe {
-                hv_vm_deallocate(self.address, self.size)
-            })?;
+            // SAFETY: This exact host allocation was made by `allocate_with`
+            // and is no longer mapped.
+            if unsafe { release_guest_allocation(self.address, self.size, self.anonymous) } != 0 {
+                bail!("could not release guest memory");
+            }
             self.allocated = false;
         }
         Ok(())
@@ -3806,6 +3895,70 @@ impl GuestAddressSpace for GuestMemory {
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
         Self::write(self, address, bytes)
+    }
+
+    fn discard_free_range(&mut self, address: u64, length: u64) -> Result<u64> {
+        let length = usize::try_from(length).context("free-page report length overflows")?;
+        let offset = self.checked_offset(address, length, "free-page discard")?;
+        #[cfg(feature = "venus")]
+        if self.external_mappings.overlaps(address, length) {
+            bail!("free-page report overlaps a renderer mapping at {address:#x}");
+        }
+        // SAFETY: sysconf has no preconditions.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .ok()
+            .filter(|page| page.is_power_of_two())
+            .context("could not read the host page size")?;
+        let host = self.address.cast::<u8>() as usize + offset;
+        let Some((skip, bytes)) = crate::virtio::covered_host_pages(host, length, page) else {
+            return Ok(0);
+        };
+        // SAFETY: the range lies inside the live guest RAM allocation and
+        // covers only whole host pages of a block the guest reported free.
+        // MADV_FREE_REUSABLE lets macOS reclaim the pages at once and drops
+        // them from this process's footprint; the guest's next touch faults
+        // in a fresh page through the HVF mapping.
+        //
+        // Pages the guest touched stay entered in its stage-2 tables, so
+        // madvise alone leaves them resident. Unmapping the range drops those
+        // entries; the guest never touches a reported block before the
+        // acknowledgement, so remapping it before acknowledging is safe.
+        let guest = address + skip as u64;
+        let flags = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
+        // SAFETY: the range is inside guest RAM, which `allocate_with` mapped
+        // with `flags`, and is restored below before returning.
+        check("hv_vm_unmap free range", unsafe {
+            hv_vm_unmap(guest, bytes)
+        })?;
+        let result = unsafe {
+            libc::madvise(
+                (host + skip) as *mut libc::c_void,
+                bytes,
+                libc::MADV_FREE_REUSABLE,
+            )
+        };
+        let advise_error = std::io::Error::last_os_error();
+        // The pages are gone now. MADV_FREE_REUSE ends the reusable state so
+        // the guest's next touches are charged to this process again;
+        // without it macOS undercounts refilled guest memory.
+        if result == 0 {
+            // SAFETY: same live range as above.
+            unsafe {
+                libc::madvise(
+                    (host + skip) as *mut libc::c_void,
+                    bytes,
+                    libc::MADV_FREE_REUSE,
+                );
+            }
+        }
+        // SAFETY: the same live host range is mapped back at its own IPA.
+        check("hv_vm_map free range", unsafe {
+            hv_vm_map((host + skip) as *mut c_void, guest, bytes, flags)
+        })?;
+        if result != 0 {
+            bail!("madvise(MADV_FREE_REUSABLE) failed: {advise_error}");
+        }
+        Ok(bytes as u64)
     }
 
     #[cfg(feature = "venus")]
@@ -3885,8 +4038,23 @@ impl Drop for GuestMemory {
         if self.allocated && !self.mapped {
             // SAFETY: Best-effort cleanup of the allocation owned by this
             // value after successfully removing its mapping.
-            let _ = unsafe { hv_vm_deallocate(self.address, self.size) };
+            let _ = unsafe { release_guest_allocation(self.address, self.size, self.anonymous) };
         }
+    }
+}
+
+/// Free guest RAM made by `GuestMemory::allocate_with`; returns 0 on success.
+///
+/// # Safety
+/// `address`/`size` must be exactly one live allocation of that kind that is
+/// no longer mapped into the VM.
+unsafe fn release_guest_allocation(address: *mut c_void, size: usize, anonymous: bool) -> i32 {
+    if anonymous {
+        // SAFETY: guaranteed by the caller.
+        unsafe { libc::munmap(address, size) }
+    } else {
+        // SAFETY: guaranteed by the caller.
+        unsafe { hv_vm_deallocate(address, size) }
     }
 }
 
@@ -4020,14 +4188,15 @@ mod tests {
     #[test]
     fn only_32_bit_virtio_queue_notify_writes_are_posted() {
         use super::{
-            VIRTIO_BLOCK_START, VIRTIO_FS_START, VIRTIO_GPU_START, VIRTIO_INPUT_STARTS,
-            is_posted_mmio_write,
+            VIRTIO_BALLOON_START, VIRTIO_BLOCK_START, VIRTIO_FS_START, VIRTIO_GPU_START,
+            VIRTIO_INPUT_STARTS, is_posted_mmio_write,
         };
         // ISV, SAS=word, WnR
         let write32 = (1_u64 << 24) | (2 << 22) | (1 << 6);
         for start in [
             VIRTIO_BLOCK_START,
             VIRTIO_GPU_START,
+            VIRTIO_BALLOON_START,
             VIRTIO_INPUT_STARTS[3],
             VIRTIO_FS_START,
         ] {
@@ -4053,7 +4222,7 @@ mod tests {
         }
         // UART and unmapped addresses never post.
         assert!(!is_posted_mmio_write(super::UART_START, write32, Some(0)));
-        assert!(!is_posted_mmio_write(0x0c00_a050, write32, Some(0)));
+        assert!(!is_posted_mmio_write(0x0c00_b050, write32, Some(0)));
     }
 
     #[test]

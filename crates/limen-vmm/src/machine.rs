@@ -34,6 +34,10 @@ pub(super) const VIRTIO_SOUND_SPI_OFFSET: u32 = 39;
 pub(super) const VIRTIO_FS_START: u64 = 0x0c00_9000;
 pub(super) const VIRTIO_FS_SIZE: u64 = 0x1000;
 pub(super) const VIRTIO_FS_SPI_OFFSET: u32 = 41;
+// Free-page reporting balloon, after the shared folders device.
+pub(super) const VIRTIO_BALLOON_START: u64 = 0x0c00_a000;
+pub(super) const VIRTIO_BALLOON_SIZE: u64 = 0x1000;
+pub(super) const VIRTIO_BALLOON_SPI_OFFSET: u32 = 42;
 
 const GIC_PHANDLE: u32 = 1;
 const CLOCK_PHANDLE: u32 = 2;
@@ -56,6 +60,7 @@ pub(super) struct DeviceTree<'a> {
     pub(super) has_network_device: bool,
     pub(super) has_sound_device: bool,
     pub(super) has_shared_folders_device: bool,
+    pub(super) has_balloon_device: bool,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -218,6 +223,14 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
         fdt.end_node(share)?;
     }
 
+    if config.has_balloon_device {
+        let balloon = fdt.begin_node(&format!("virtio_mmio@{VIRTIO_BALLOON_START:x}"))?;
+        fdt.property_string("compatible", "virtio,mmio")?;
+        fdt.property_array_u64("reg", &[VIRTIO_BALLOON_START, VIRTIO_BALLOON_SIZE])?;
+        fdt.property_array_u32("interrupts", &[0, VIRTIO_BALLOON_SPI_OFFSET, 4])?;
+        fdt.end_node(balloon)?;
+    }
+
     fdt.end_node(root)?;
     fdt.finish().context("could not finish FDT")
 }
@@ -243,6 +256,7 @@ mod tests {
             has_network_device: true,
             has_sound_device: true,
             has_shared_folders_device: true,
+            has_balloon_device: true,
         }
     }
 
@@ -267,6 +281,21 @@ mod tests {
                 (b"virtio_mmio@c008000\0".as_slice(), true),
             ] {
                 assert_eq!(tree.windows(node.len()).any(|part| part == node), present);
+            }
+        }
+    }
+
+    #[test]
+    fn balloon_node_is_optional_and_keeps_other_devices_in_place() {
+        for present in [false, true] {
+            let mut config = configuration();
+            config.has_balloon_device = present;
+            let tree = build_device_tree(&config).unwrap();
+            for (node, expected) in [
+                (b"virtio_mmio@c009000\0".as_slice(), true),
+                (b"virtio_mmio@c00a000\0".as_slice(), present),
+            ] {
+                assert_eq!(tree.windows(node.len()).any(|part| part == node), expected);
             }
         }
     }

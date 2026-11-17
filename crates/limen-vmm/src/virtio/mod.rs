@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod audio_queue;
+mod balloon;
 mod block;
 mod console;
 mod fs;
@@ -17,6 +18,9 @@ mod queue;
 mod slirp;
 mod sound;
 
+pub(crate) use balloon::BalloonDevice;
+#[cfg(target_os = "macos")]
+pub(crate) use balloon::covered_host_pages;
 pub(crate) use block::BlockDevice;
 pub(crate) use console::ConsoleDevice;
 pub(crate) use fs::{FsDevice, ShareListWatcher};
