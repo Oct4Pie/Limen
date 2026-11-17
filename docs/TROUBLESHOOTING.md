@@ -351,6 +351,15 @@ are set high, macOS swaps and games stutter. Keep **Graphics memory** on
 **Automatic** in Settings → General, or lower **Memory** or **Graphics
 memory** one step. Quit other large apps while playing.
 
+### A game window is cut off at the bottom
+
+Limen opens a game window full screen when it is too big to fit below the
+desktop bar with its title bar. If a game still shows a window with its
+bottom cut off, set the game to full screen or a smaller window size in its
+own settings. After you leave full screen in a game, Limen keeps the window
+the way you chose. With **Window resizing** set to **Match Window Size**, a
+larger Limen window gives the desktop room for a bigger game window.
+
 ### The pointer is stuck inside Limen
 
 Press **Command–Escape**, then use the Limen toolbar. If a game stops

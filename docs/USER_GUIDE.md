@@ -414,6 +414,11 @@ program.
   game keeps its own display mode. When a game changes mode, your window keeps
   its size and black bars keep the picture's shape. The desktop follows the
   window again after the game leaves full screen.
+- **Game windows larger than the desktop**: a game window too big to fit
+  below the desktop bar with its title bar opens full screen, so nothing is
+  cut off. Smaller game windows keep their title bar. To play in a window,
+  choose a smaller window size in the game, or make the Limen window larger
+  first. A game you switch back to windowed stays windowed.
 - **Full screen**: choose **View → Toggle Full Screen** (Control–Command–F) or
   **Full Screen** in the toolbar. The Mac menu bar, Dock and toolbar hide.
   **Start in** can open Limen in full screen.
