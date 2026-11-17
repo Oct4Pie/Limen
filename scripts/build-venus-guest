@@ -247,6 +247,13 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_common.c src/virtio/vulkan/vn_common.h \
     src/virtio/vulkan/vn_descriptor_set.c src/virtio/vulkan/vn_instance.c \
     src/virtio/vulkan/vn_ring.c src/virtio/vulkan/vn_ring.h | LC_ALL=C sort -u)
+# Heaps follow Settings > Graphics memory (kernel limen.graphics_memory_mib):
+# Linux RAM and graphics memory share the Mac's unified memory.
+graphics_memory_patch="$project_dir/patches/mesa/0035-venus-limen-graphics-memory-budget.patch"
+test "$(shasum -a 256 "$graphics_memory_patch" | awk '{print $1}')" = 0462ffb988641209e32a14e6b374b4fbb15dc0ba2031a4299c93116a396fe28a || {
+    echo 'Venus graphics memory patch hash mismatch' >&2; exit 1
+}
+patches="$patches $graphics_memory_patch"
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
     case "$experimental_root" in
