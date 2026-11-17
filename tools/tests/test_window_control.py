@@ -290,7 +290,7 @@ class WindowControlTests(unittest.TestCase):
         def fills(xid, title, app_id):
             checked.append(app_id)
             return app_id == 'steam_app_974630'
-        with patch.dict(os.environ, DISPLAY=':0'), patch.object(CONTROL, 'screen_sized_borderless', side_effect=fills):
+        with patch.dict(os.environ, DISPLAY=':0'), patch.object(CONTROL, 'game_needs_fullscreen', side_effect=fills):
             self.bridge.request({'action': 'list'})
             self.bridge.request({'action': 'list'})
         self.assertEqual(checked, ['steam_app_974630'])
@@ -301,14 +301,51 @@ class WindowControlTests(unittest.TestCase):
         handle = 0xff000001
         self.bridge.windows[handle]['app_id'] = 'game.exe'
         self.bridge.windows[0xff000002]['app_id'] = 'steamwebhelper'
-        with patch.dict(os.environ, DISPLAY=':0'), patch.object(CONTROL, 'screen_sized_borderless', return_value=False) as fills:
+        with patch.dict(os.environ, DISPLAY=':0'), patch.object(CONTROL, 'game_needs_fullscreen', return_value=False) as fills:
             for _ in range(8):
                 self.bridge.request({'action': 'list'})
         self.assertEqual(fills.call_count, CONTROL.Bridge.FULLSCREEN_ATTEMPTS)
         self.assertFalse(any(r[:2] == (handle, 8) for r in self.compositor.requests))
 
+    def test_game_window_is_rechecked_slowly_and_caught_after_a_late_resize(self):
+        handle = 0xff000001
+        self.bridge.windows[handle]['app_id'] = 'TmForever.exe'
+        self.bridge.windows[0xff000002]['app_id'] = 'steam'
+        attempts, recheck = CONTROL.Bridge.FULLSCREEN_ATTEMPTS, CONTROL.Bridge.FULLSCREEN_RECHECK
+        with patch.dict(os.environ, DISPLAY=':0'), \
+             patch.object(CONTROL, 'game_needs_fullscreen', return_value=False) as fits:
+            for _ in range(attempts + 3 * recheck):
+                self.bridge.request({'action': 'list'})
+        self.assertEqual(fits.call_count, attempts + 3)
+        # The game applies its saved 1280x720 resolution later: the next
+        # slow recheck makes it fullscreen, exactly once.
+        with patch.dict(os.environ, DISPLAY=':0'), \
+             patch.object(CONTROL, 'game_needs_fullscreen', return_value=True) as grows:
+            for _ in range(3 * recheck):
+                self.bridge.request({'action': 'list'})
+        self.assertEqual(grows.call_count, 1)
+        self.assertEqual(sum(1 for r in self.compositor.requests if r[:2] == (handle, 8)), 1)
+
+    def test_maximized_or_once_fullscreen_game_window_is_never_forced(self):
+        handle = 0xff000001
+        self.bridge.windows[handle]['app_id'] = 'steam_app_418370'
+        self.bridge.windows[0xff000002]['app_id'] = 'game.exe'
+        self.bridge.dispatch(handle, 4, struct.pack('=II', 4, 0))        # maximized
+        self.bridge.dispatch(0xff000002, 4, struct.pack('=II', 4, 3))    # fullscreen
+        with patch.dict(os.environ, DISPLAY=':0'), \
+             patch.object(CONTROL, 'game_needs_fullscreen', return_value=True) as checks:
+            self.bridge.request({'action': 'list'})
+            # The player leaves fullscreen and unmaximizes: the windowed
+            # choice stays; only the never-fullscreen window is checked.
+            self.bridge.dispatch(0xff000002, 4, struct.pack('=I', 0))
+            self.bridge.dispatch(handle, 4, struct.pack('=I', 0))
+            self.bridge.request({'action': 'list'})
+        self.bridge.roundtrip()
+        self.assertEqual(checks.call_count, 1)
+        self.assertEqual([r[0] for r in self.compositor.requests if r[1] == 8], [handle])
+
     def test_no_display_or_old_compositor_skips_fullscreen_checks(self):
-        with patch.object(CONTROL, 'screen_sized_borderless') as fills:
+        with patch.object(CONTROL, 'game_needs_fullscreen') as fills:
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop('DISPLAY', None)
                 self.bridge.request({'action': 'list'})
@@ -485,13 +522,47 @@ class WindowControlTests(unittest.TestCase):
             (None, borderless, (1280, 720), True),                 # resizable, screen-sized
             (fixed(1920, 1080), borderless, (1920, 1080), True),   # render size above the output
             (fixed(800, 600), borderless, (800, 600), False),      # small borderless window
-            (fixed(1280, 720), decorated, (1280, 720), False),     # decorated: windowed play
+            (fixed(1280, 720), decorated, (1280, 720), False),     # decorated: needs_fullscreen's case
             (fixed(1280, 720), None, (1280, 720), False),          # no Motif hints
             ([0, 0, 0, 0, 0, 0, 0, 0, 0], borderless, (1920, 1080), False),  # large but resizable
             (fixed(1920, 600), borderless, (1920, 600), False),    # wider, not taller
         ]
         for hints, motif, size, expected in cases:
             self.assertEqual(CONTROL.covers_screen(hints, motif, size, screen), expected, (hints, motif, size))
+
+    def test_game_window_that_cannot_fit_the_work_area_needs_fullscreen(self):
+        borderless, decorated, wine = [2, 0, 0, 0, 0], [2, 0, 1, 0, 0], [3, 0x24, 0x3a, 0, 0]
+        fixed = lambda w, h: [48, 0, 0, w, h, w, h, w, h]
+        resizable = [0] * 9
+        screen, workarea = (1280, 720), [0, 24, 1280, 658]  # 24 px bar, 38 px dock
+        cases = [
+            # Decorated game windows (labwc adds a 27-row titlebar inside the work area).
+            (fixed(1280, 720), decorated, (1280, 720), False, True),   # TrackMania windowed 1280x720
+            (resizable, wine, (1280, 720), False, True),               # Wine WS_OVERLAPPEDWINDOW
+            (None, None, (1280, 720), False, True),                    # no Motif hints: decorated
+            (fixed(1024, 768), decorated, (1024, 768), False, True),   # taller than the screen
+            (fixed(1280, 640), decorated, (1280, 640), False, True),   # fits the screen, not the work area
+            (fixed(1920, 1080), decorated, (1920, 1080), False, True),  # above the output size
+            (fixed(1280, 631), decorated, (1280, 631), False, False),  # largest that fits: keeps its titlebar
+            (fixed(800, 600), decorated, (800, 600), False, False),    # ordinary windowed play
+            (fixed(1280, 720), decorated, (1280, 720), True, False),   # a dialog (WM_TRANSIENT_FOR)
+            # Undecorated windows: the borderless rule plus the same fit test.
+            (fixed(1280, 720), borderless, (1280, 720), False, True),
+            (resizable, borderless, (1280, 700), False, True),         # under the bar, rows behind the dock
+            (resizable, borderless, (1920, 1080), False, True),        # large resizable borderless
+            (fixed(1280, 658), borderless, (1280, 658), False, False),  # exactly the work area
+            (fixed(800, 600), borderless, (800, 600), False, False),   # splash or launcher
+            (fixed(1280, 720), borderless, (1280, 720), True, False),  # transient popup
+        ]
+        for hints, motif, size, transient, expected in cases:
+            self.assertEqual(CONTROL.needs_fullscreen(hints, motif, size, screen, workarea, transient),
+                             expected, (hints, motif, size, transient))
+        # Without _NET_WORKAREA the screen is the limit; decorations still count.
+        self.assertTrue(CONTROL.needs_fullscreen(None, decorated, (1280, 700), screen))
+        self.assertFalse(CONTROL.needs_fullscreen(None, decorated, (1280, 690), screen))
+        # A larger guest output (the Mac window grew) lets the same window fit.
+        self.assertFalse(CONTROL.needs_fullscreen(None, decorated, (1280, 720), (1920, 1080),
+                                                  [0, 24, 1920, 1018]))
 
     def test_x11_class_matching_preserves_dots_in_wine_names(self):
         listing = [(0x05200001, 'Warframe', ('warframe.x64.exe', 'Warframe.x64.exe'))]

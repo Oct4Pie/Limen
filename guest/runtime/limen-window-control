@@ -174,13 +174,12 @@ def resolve_pid(title, app_id):
         return None
 
 
-def x11_screen_sized_borderless(xid, title, app_id):
-    """Whether one game window is undecorated, fixed-size and exactly screen-sized.
+def x11_needs_fullscreen(xid, title, app_id):
+    """Whether one game window cannot be shown whole inside the work area.
 
-    Such a window means borderless fullscreen, but it never asks for
-    _NET_WM_STATE_FULLSCREEN, so labwc keeps it inside the work area under
-    the top bar and cuts off its bottom rows. Only these exact hints
-    qualify; a resizable or decorated window keeps its placement.
+    Reads ICCCM/Motif hints, WM_TRANSIENT_FOR, the window size, the screen
+    size and _NET_WORKAREA, then decides with needs_fullscreen(). Runs in a
+    timeout-isolated subprocess like the other Xlib readers.
     """
     if not xid:
         matches = [x for x, name, classes in x11_windows()
@@ -193,6 +192,8 @@ def x11_screen_sized_borderless(xid, title, app_id):
     x11.XOpenDisplay.restype = C.c_void_p
     x11.XCloseDisplay.argtypes = [C.c_void_p]
     x11.XDefaultScreen.argtypes = [C.c_void_p]
+    x11.XDefaultRootWindow.argtypes = [C.c_void_p]
+    x11.XDefaultRootWindow.restype = C.c_ulong
     x11.XDisplayWidth.argtypes = [C.c_void_p, C.c_int]
     x11.XDisplayHeight.argtypes = [C.c_void_p, C.c_int]
     x11.XInternAtom.argtypes = [C.c_void_p, C.c_char_p, C.c_int]
@@ -206,15 +207,15 @@ def x11_screen_sized_borderless(xid, title, app_id):
     if not display:
         return False
 
-    def longs(name):
+    def longs(name, window=None):
         atom = x11.XInternAtom(display, name, 1)
         if not atom:
             return None
         actual, fmt = C.c_ulong(), C.c_int()
         count, remaining, data = C.c_ulong(), C.c_ulong(), C.c_void_p()
         try:
-            if x11.XGetWindowProperty(display, xid, atom, 0, 32, 0, 0, C.byref(actual),
-                    C.byref(fmt), C.byref(count), C.byref(remaining), C.byref(data)):
+            if x11.XGetWindowProperty(display, xid if window is None else window, atom, 0, 32, 0, 0,
+                    C.byref(actual), C.byref(fmt), C.byref(count), C.byref(remaining), C.byref(data)):
                 return None
             if fmt.value != 32 or not data.value:
                 return None
@@ -234,10 +235,17 @@ def x11_screen_sized_borderless(xid, title, app_id):
         if not x11.XGetGeometry(display, xid, C.byref(root), C.byref(gx), C.byref(gy),
                                 C.byref(width), C.byref(height), C.byref(border), C.byref(depth)):
             return False
-        return covers_screen(longs(b'WM_NORMAL_HINTS'), longs(b'_MOTIF_WM_HINTS'),
-                             (width.value, height.value), size)
+        return needs_fullscreen(longs(b'WM_NORMAL_HINTS'), longs(b'_MOTIF_WM_HINTS'),
+                                (width.value, height.value), size,
+                                longs(b'_NET_WORKAREA', x11.XDefaultRootWindow(display)),
+                                any(longs(b'WM_TRANSIENT_FOR') or ()))
     finally:
         x11.XCloseDisplay(display)
+
+
+def undecorated(motif):
+    """Motif decorations explicitly off; anything else gets labwc's titlebar."""
+    return bool(motif) and len(motif) >= 3 and bool(motif[0] & 2) and motif[2] == 0
 
 
 def covers_screen(hints, motif, window_size, screen_size):
@@ -245,9 +253,9 @@ def covers_screen(hints, motif, window_size, screen_size):
 
     Undecorated, and either exactly the screen size (fixed or resizable) or a
     fixed size at least as large as the screen, as when a game's resolution
-    is above the output's. Decorated or smaller windows are windowed play.
+    is above the output's.
     """
-    if not motif or len(motif) < 3 or not motif[0] & 2 or motif[2] != 0:
+    if not undecorated(motif):
         return False
     if window_size == screen_size:
         return True
@@ -257,10 +265,39 @@ def covers_screen(hints, motif, window_size, screen_size):
     return fixed and hints[5] >= screen_size[0] and hints[6] >= screen_size[1]
 
 
-def screen_sized_borderless(xid, title, app_id):
+# labwc's server-side frame adds this many rows above an X11 client: the Limen
+# theme's 26 px titlebar (window.button.height) plus its 1 px border. labwc
+# always keeps the titlebar inside the work area, so a client taller than the
+# work area minus this is pushed below the desktop bar and loses its bottom
+# rows.
+DECORATION_TOP = 27
+
+
+def needs_fullscreen(hints, motif, window_size, screen_size, workarea=None, transient=False):
+    """Whether a game window should be made fullscreen.
+
+    True for borderless fullscreen intent (covers_screen) and for any window
+    whose client, plus labwc's titlebar when it is decorated, cannot fit the
+    work area: labwc would cut it off under the desktop bar and the dock, and
+    Wine never asks for fullscreen because the window does not cover the
+    monitor. A window that fits keeps its titlebar and placement. Dialogs
+    (WM_TRANSIENT_FOR) are never touched.
+    """
+    if transient:
+        return False
+    if covers_screen(hints, motif, window_size, screen_size):
+        return True
+    area = screen_size
+    if workarea and len(workarea) >= 4 and workarea[2] > 0 and workarea[3] > 0:
+        area = (min(workarea[2], screen_size[0]), min(workarea[3], screen_size[1]))
+    title = 0 if undecorated(motif) else DECORATION_TOP
+    return window_size[0] > area[0] or window_size[1] + title > area[1]
+
+
+def game_needs_fullscreen(xid, title, app_id):
     """Isolated like resolve_xid: a hung XWayland must not stall the bridge."""
     try:
-        result = subprocess.run([sys.executable, __file__, '--screen-sized', str(xid or 0), title, app_id],
+        result = subprocess.run([sys.executable, __file__, '--needs-fullscreen', str(xid or 0), title, app_id],
                                 capture_output=True, text=True, timeout=1, check=True)
         return json.loads(result.stdout) is True
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -306,6 +343,7 @@ class Bridge:
         self.manager = self.seat = None
         self.manager_version = 0
         self.fullscreen_attempts = {}
+        self.maximized = set()
         self.send(1, 1, uint(2))  # wl_display.get_registry
         self.roundtrip()
         self.roundtrip()
@@ -379,11 +417,16 @@ class Bridge:
                 window['active'] = 2 in states
                 window['fullscreen'] = 3 in states
                 window['minimized'] = 1 in states
+                if 0 in states:
+                    self.maximized.add(obj)
+                else:
+                    self.maximized.discard(obj)
             elif opcode == 6:
                 self.windows.pop(obj)
                 self.closing.pop(obj, None)
                 self.process_metadata.pop(obj, None)
                 self.fullscreen_attempts.pop(obj, None)
+                self.maximized.discard(obj)
                 self.send(obj, 7)  # destroy closed handle
         return obj, kind
 
@@ -424,38 +467,49 @@ class Bridge:
             return None
         return resolve_pid(window['title'], window['app_id'])
 
+    # Check a new game window on each of its first polls (hints and the final
+    # size arrive just after map), then once every FULLSCREEN_RECHECK polls,
+    # so a window resized later (a game applying its saved resolution, or a
+    # resolution change in its settings) is still caught.
     FULLSCREEN_ATTEMPTS = 5
+    FULLSCREEN_RECHECK = 5
 
-    def fullscreen_borderless_games(self):
-        """Fullscreen screen-sized borderless game windows, once each.
+    def fullscreen_oversized_games(self):
+        """Fullscreen game windows that cannot be shown whole, once each.
 
-        Each window gets a few polls for its hints to appear. After the
-        request, or once a window has been fullscreen, it is never touched
-        again, so a game the player switches to windowed keeps that choice.
+        needs_fullscreen() decides: borderless fullscreen intent, or a client
+        (plus titlebar) larger than the work area. After the request, or once
+        a window has been fullscreen, it is never touched again, so a game the
+        player switches to windowed keeps that choice. Maximized windows are
+        already fitted by labwc and are left alone.
         """
         if self.manager_version < 2 or not os.environ.get('DISPLAY'):
             return
         for handle, window in list(self.windows.items()):
-            tries = self.fullscreen_attempts.get(handle, 0)
             if window['fullscreen']:
-                self.fullscreen_attempts[handle] = self.FULLSCREEN_ATTEMPTS
+                self.fullscreen_attempts[handle] = None
                 continue
-            if tries >= self.FULLSCREEN_ATTEMPTS or window['minimized'] or not is_game_window(window['app_id']):
+            polls = self.fullscreen_attempts.get(handle, 0)
+            if (polls is None or window['minimized'] or handle in self.maximized
+                    or not is_game_window(window['app_id'])):
                 continue
-            self.fullscreen_attempts[handle] = tries + 1
+            polls += 1
+            self.fullscreen_attempts[handle] = polls
+            if polls > self.FULLSCREEN_ATTEMPTS and (polls - self.FULLSCREEN_ATTEMPTS) % self.FULLSCREEN_RECHECK:
+                continue
             xid = 0
             if self.process_manager is not None:
                 self.process_metadata.pop(handle, None)
                 self.send(self.process_manager, 0, uint(handle))
                 self.roundtrip()
                 xid = self.process_metadata.get(handle, (0, 0))[1]
-            if handle in self.windows and screen_sized_borderless(xid, window['title'], window['app_id']):
+            if handle in self.windows and game_needs_fullscreen(xid, window['title'], window['app_id']):
                 self.send(handle, 8, uint(0))  # set_fullscreen on the current output
-                self.fullscreen_attempts[handle] = self.FULLSCREEN_ATTEMPTS
+                self.fullscreen_attempts[handle] = None
 
     def request(self, request):
         self.roundtrip()
-        self.fullscreen_borderless_games()
+        self.fullscreen_oversized_games()
         action = request['action']
         if action == 'list':
             result = []
@@ -887,8 +941,8 @@ def main():
 if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[1] == '--resolve-pid':
         print(json.dumps(x11_pid(sys.argv[2], sys.argv[3])))
-    elif len(sys.argv) == 5 and sys.argv[1] == '--screen-sized':
-        print(json.dumps(x11_screen_sized_borderless(int(sys.argv[2]), sys.argv[3], sys.argv[4])))
+    elif len(sys.argv) == 5 and sys.argv[1] == '--needs-fullscreen':
+        print(json.dumps(x11_needs_fullscreen(int(sys.argv[2]), sys.argv[3], sys.argv[4])))
     elif len(sys.argv) == 3 and sys.argv[1] == '--resolve-xid':
         xid = int(sys.argv[2])
         print(json.dumps(process_identity(xres_pid(xid), xid=xid)))
