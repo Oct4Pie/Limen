@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -1701,8 +1702,10 @@ def precompile_leased(appid, env):
     """Opt-in launch barrier using installed native replayers and route policy.
 
     Steam remains responsible for downloads. Missing inputs are not complete
-    coverage. Process failures stop launch; process success alone does not prove
-    exact enabled features, complete pipeline coverage or warm Metal PSOs.
+    coverage. Process failures stop launch, except a device recording whose
+    features this device no longer has: that set is removed and the launch
+    continues. Process success alone does not prove exact enabled features,
+    complete pipeline coverage or warm Metal PSOs.
     """
     mode = env.get('LIMEN_SHADER_PRECOMPILE', 'off')
     if mode == 'off':
@@ -1785,7 +1788,13 @@ def precompile_leased(appid, env):
               file=sys.stderr, flush=True)
         command = [sys.executable, '-I', str(policy), 'replay', appid,
                    str(selected), *map(str, job['databases'])]
-        if not run_within(command, run_env, deadline):
+        try:
+            finished = run_within(command, run_env, deadline,
+                                  exact_profile=job['profile'] is not None)
+        except UnsupportedDeviceProfile as error:
+            retire_unsupported_recording(job, appid, env, str(error))
+            continue
+        if not finished:
             print(f'LIMEN_SHADER_PRECOMPILE:budget-reached:seconds={budget}:'
                   f'replay-set={index}/{len(jobs)}:launching-with-partial-cache',
                   file=sys.stderr, flush=True)
@@ -1802,13 +1811,41 @@ def replay_budget(env):
     return int(value)
 
 
-def run_within(command, env, deadline):
+UNSUPPORTED_PROFILE = re.compile(r'^LIMEN_FOSSILIZE_PROFILE_ERROR (unsupported-[a-z-]+)\s*$')
+
+
+class UnsupportedDeviceProfile(Exception):
+    """The replayer could not create the recorded device on this device."""
+
+
+def run_within(command, env, deadline, *, exact_profile=False):
     """Run one replay set; False when the launch budget ran out first.
 
     A replay failure still stops the launch. At the budget the replay's whole
     process group is stopped (TERM, then KILL) and the launch continues.
+
+    With exact_profile the replayer's log is also read for its report that
+    this device lacks a feature the recording's device had; that failure
+    raises UnsupportedDeviceProfile instead.
     """
-    child = subprocess.Popen(command, env=env, start_new_session=True)
+    unsupported = []
+    reader = None
+    if exact_profile:
+        child = subprocess.Popen(command, env=env, start_new_session=True,
+                                 stderr=subprocess.PIPE, text=True, errors='replace')
+
+        def forward():
+            for line in child.stderr:
+                match = UNSUPPORTED_PROFILE.match(line)
+                if match:
+                    unsupported.append(match.group(1))
+                sys.stderr.write(line)
+            sys.stderr.flush()
+
+        reader = threading.Thread(target=forward, daemon=True)
+        reader.start()
+    else:
+        child = subprocess.Popen(command, env=env, start_new_session=True)
     try:
         code = child.wait(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
@@ -1823,9 +1860,32 @@ def run_within(command, env, deadline):
             except subprocess.TimeoutExpired:
                 continue
         return False
+    if reader is not None:
+        # A surviving grandchild may hold the pipe; the report precedes exit.
+        reader.join(timeout=5)
+    if code and unsupported:
+        raise UnsupportedDeviceProfile(unsupported[0])
     if code:
         raise subprocess.CalledProcessError(code, command)
     return True
+
+
+def retire_unsupported_recording(job, appid, env, reason):
+    """Remove a device recording this device can no longer replay.
+
+    Its profile lists features of the device that made it. After a driver
+    update, a changed graphics setting or a move to another Mac the device may
+    lack one, and the replay would fail before every launch. The game records
+    a new set on its next run.
+    """
+    directory = Path(job['profile']).parent
+    parent = recording_namespace(env, appid) / 'recordings'
+    if (directory.parent != parent or directory.is_symlink() or not directory.is_dir()
+            or not directory.name.startswith('capture-')):
+        raise ValueError('unsupported recording is outside the recording store')
+    shutil.rmtree(directory)
+    print(f'LIMEN_SHADER_RECORDING:retired=unsupported-device-profile:reason={reason}:'
+          f'set={directory.name}:launch-continues', file=sys.stderr, flush=True)
 
 
 if __name__ == '__main__':

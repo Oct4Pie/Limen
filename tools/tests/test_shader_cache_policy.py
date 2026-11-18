@@ -695,6 +695,62 @@ class ShaderCacheTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 CACHE['precompile']('42', env)
 
+    def test_unsupported_device_recording_is_retired_and_the_launch_continues(self):
+        with tempfile.TemporaryDirectory() as home:
+            env, _, result = self.replay_fixture(home)
+            tool = Path(env['LIMEN_STEAM_TOOL_ROOT'])
+            # Stand-in for the exact replayer: FAIL names its failure per set.
+            (tool / 'limen-steam-policy').write_text(
+                'import os,sys\nfrom pathlib import Path\n'
+                'name=Path(sys.argv[4]).parent.name\n'
+                'mode=os.environ.get("FAIL_" + name.replace("-", "_"), "")\n'
+                'with open(os.environ["RESULT"], "a") as log: log.write(name + "\\n")\n'
+                'if mode == "unsupported":\n'
+                '    print("LIMEN_FOSSILIZE_PROFILE_ERROR unsupported-core-feature", file=sys.stderr)\n'
+                '    print("Fossilize ERROR: Failed to create Vulkan device, bailing ...", file=sys.stderr)\n'
+                '    sys.exit(1)\n'
+                'if mode == "crash":\n'
+                '    print("Fossilize ERROR: something else", file=sys.stderr)\n'
+                '    sys.exit(1)\n')
+            store = CACHE['recording_namespace'](env, '42') / 'recordings'
+            sets = []
+            for name in ('capture-old-device', 'capture-current'):
+                directory = store / name
+                directory.mkdir(parents=True)
+                (directory / 'recording.foz').write_bytes(b'x' * 72)
+                (directory / 'profile.json').write_text('{}')
+                sets.append(directory)
+            jobs = [dict(databases=[d / 'recording.foz'], profile=d / 'profile.json',
+                         association='successful-vkCreateDevice') for d in sets]
+            scope = CACHE['precompile_leased'].__globals__
+            fakes = dict(retained_recordings=lambda *a, **k: ([j for j in jobs if j['profile'].exists()], 2, 2),
+                         exact_replayer=lambda env: tool / 'exact', reconcile_device_captures=lambda *a, **k: None)
+            stderr = io.StringIO()
+            with mock.patch.dict(scope, fakes), contextlib.redirect_stderr(stderr):
+                env['FAIL_capture_old_device'] = 'unsupported'
+                self.assertIsNone(CACHE['precompile']('42', env))
+                self.assertFalse(sets[0].exists())
+                self.assertTrue(sets[1].exists())
+                self.assertEqual(result.read_text().split(), ['capture-old-device', 'capture-current'])
+                self.assertIn('LIMEN_SHADER_RECORDING:retired=unsupported-device-profile:'
+                              'reason=unsupported-core-feature:set=capture-old-device:launch-continues',
+                              stderr.getvalue())
+                # The replayer's own log still reaches the game log.
+                self.assertIn('Failed to create Vulkan device', stderr.getvalue())
+                # Any other replay failure keeps stopping the launch and the set.
+                env['FAIL_capture_current'] = 'crash'
+                with self.assertRaises(subprocess.CalledProcessError):
+                    CACHE['precompile']('42', env)
+                self.assertTrue(sets[1].exists())
+                # A set outside the store is never removed.
+                outside = Path(home) / 'capture-elsewhere'
+                outside.mkdir()
+                with self.assertRaisesRegex(ValueError, 'outside the recording store'):
+                    CACHE['retire_unsupported_recording'](dict(profile=outside / 'profile.json'), '42',
+                                                         env | dict(LIMEN_SHADER_CACHE_ROOT=str(store.parent)),
+                                                         'unsupported-core-feature')
+                self.assertTrue(outside.exists())
+
     def test_precompile_reports_missing_downloads_without_claiming_coverage(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)
