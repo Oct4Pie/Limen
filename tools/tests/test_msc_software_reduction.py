@@ -17,13 +17,15 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# name, extra environment, converter expected, late upgrade expected
+# name, extra environment, converter expected (True, False or "refused"), late upgrade expected
 CASES = [
     ("hardware", {}, True, None),
     ("family8", {"LIMEN_KK_GPU_FAMILY": "8"}, True, True),
     ("family8-no-custom-border", {"LIMEN_KK_GPU_FAMILY": "8", "TEST_NO_CUSTOM_BORDER": "1"}, True, True),
     ("family8-full-emulation", {"LIMEN_KK_GPU_FAMILY": "8", "LIMEN_KK_MSC_LEAN": "0"}, True, False),
     ("family8-msl", {"LIMEN_KK_GPU_FAMILY": "8", "LIMEN_KK_SHADER_COMPILER": "msl"}, False, False),
+    # The A/B switch: the converter refuses again and the pipeline compiles as MSL.
+    ("family8-switch-off", {"LIMEN_KK_GPU_FAMILY": "8", "LIMEN_KK_MSC_SOFTWARE_REDUCTION": "0"}, "refused", False),
 ]
 
 
@@ -77,7 +79,8 @@ def main():
             "output": len(summaries) == 1 and summaries[0]["mismatches"] == 0 and summaries[0]["checked"] == 240,
             "driver": loaded == {(driver / "lib/libvulkan_kosmickrisp.dylib").resolve()},
             "family": software,
-            "converter": (msc and not msl) if converter else not msc,
+            "converter": ("reason=runtime sampler reduction may require MSL" in process.stderr and not msc)
+                         if converter == "refused" else (msc and not msl) if converter else not msc,
             "upgrade": upgrade is None or bool(upgrades) == upgrade,
             "no-failed-upgrade": "lean-upgrade-failed" not in process.stderr,
         }

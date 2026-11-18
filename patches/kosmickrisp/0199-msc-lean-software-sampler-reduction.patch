@@ -21,6 +21,9 @@ custom-border lowering's two samples agree. The preflight refusal goes
 away; the emulation no longer requires customBorderColors. Immutable
 reduction samplers still take MSL.
 
+LIMEN_KK_MSC_SOFTWARE_REDUCTION=0 restores the refusal, for A/B runs on
+M1/M2 hardware.
+
 LIMEN_KK_GPU_FAMILY=<7..> makes newer hardware take an older family's
 driver paths (features, software reduction, routing) so the M1/M2 route can
 be exercised on an M5. Hardware workarounds keep following the real family.
@@ -33,10 +36,10 @@ refusals are decided before the cache lookup, so cached shaders stay valid.
 
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
-index 09926e3..0a5c00e 100644
+index 09926e3..23cc1bb 100644
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m
-@@ -307,11 +307,22 @@ msc_lean(void)
+@@ -307,11 +307,36 @@ msc_lean(void)
     return lean;
  }
  
@@ -50,6 +53,20 @@ index 09926e3..0a5c00e 100644
 +   return !pdev || pdev->info.gpu_apple_family < 10;
 +}
 +
++/* LIMEN_KK_MSC_SOFTWARE_REDUCTION=0 restores the earlier routing for A/B
++ * runs: shaders that may meet a software reduction sampler compile as MSL. */
++static bool
++msc_refuse_software_reduction(struct kk_device *dev)
++{
++   static int emulate = -1;
++   if (emulate < 0) {
++      const char *value = getenv("LIMEN_KK_MSC_SOFTWARE_REDUCTION");
++      emulate = !value || strcmp(value, "0");
++   }
++   return !emulate && dev->vk.enabled_features.samplerFilterMinmax &&
++          msc_software_reduction(dev);
++}
++
  static uint32_t
  msc_supported_emulation(struct kk_device *dev)
  {
@@ -60,7 +77,7 @@ index 09926e3..0a5c00e 100644
            (dev->vk.enabled_features.minLod ? KK_MSC_EMULATE_VIEW_MIN_LOD : 0) |
            (dev->vk.enabled_features.sparseBinding ? KK_MSC_EMULATE_SPARSE : 0);
  }
-@@ -1040,9 +1051,14 @@ kk_msc_sampler_lod_finish(struct kk_device *dev, uint32_t index)
+@@ -1040,9 +1065,14 @@ kk_msc_sampler_lod_finish(struct kk_device *dev, uint32_t index)
  VkResult
  kk_msc_custom_border_init(struct kk_device *dev, struct kk_sampler *sampler)
  {
@@ -77,7 +94,7 @@ index 09926e3..0a5c00e 100644
        (sampler->filter_flags ? KK_MSC_EMULATE_CUSTOM_MINMAX : 0));
     simple_mtx_lock(&dev->msc->lock);
     uint32_t count = sampler->filter_flags ? 3 : 1;
-@@ -1063,18 +1079,19 @@ kk_msc_custom_border_init(struct kk_device *dev, struct kk_sampler *sampler)
+@@ -1063,18 +1093,19 @@ kk_msc_custom_border_init(struct kk_device *dev, struct kk_sampler *sampler)
        ((uint64_t)sampler->lod_min_fp16 << 32) |
        ((uint64_t)sampler->lod_max_fp16 << 48);
     samplers[slot] = (struct kk_msc_entry){
@@ -100,7 +117,7 @@ index 09926e3..0a5c00e 100644
           };
           min_lod[slot + 1 + p] = 0;
        }
-@@ -1763,9 +1780,6 @@ bool
+@@ -1763,9 +1794,6 @@ bool
  kk_msc_preflight_resources(struct kk_device *dev, const struct vk_shader_compile_info *info,
                            const char **reason)
  {
@@ -110,7 +127,7 @@ index 09926e3..0a5c00e 100644
     nir_foreach_function_impl(impl, info->nir) {
        nir_foreach_block(block, impl) {
           nir_foreach_instr(instr, block) {
-@@ -1799,11 +1813,12 @@ kk_msc_preflight_resources(struct kk_device *dev, const struct vk_shader_compile
+@@ -1799,8 +1827,13 @@ kk_msc_preflight_resources(struct kk_device *dev, const struct vk_shader_compile
                     * samples, so MSL and MSC both use the descriptor's
                     * clamp-to-1 hardware sampler. Rejecting here only moved
                     * the shader to MSL with identical results.
@@ -121,13 +138,11 @@ index 09926e3..0a5c00e 100644
 +                   * built once one exists.
                     */
 -                  if (software_reduction) {
--                     *reason = "runtime sampler reduction may require MSL";
--                     return false;
--                  }
-                   int source = nir_tex_instr_src_index(tex, nir_tex_src_sampler_deref);
-                   if (source >= 0) {
-                      nir_variable *var = nir_deref_instr_get_variable(nir_src_as_deref(tex->src[source].src));
-@@ -2308,11 +2323,11 @@ msc_compile_stage_uncached(struct kk_device *dev, struct vk_shader_compile_info
++                  if (msc_refuse_software_reduction(dev)) {
+                      *reason = "runtime sampler reduction may require MSL";
+                      return false;
+                   }
+@@ -2308,11 +2341,11 @@ msc_compile_stage_uncached(struct kk_device *dev, struct vk_shader_compile_info
     dxil_spirv_nir_lower_bindless(nir, &bindless);
     const uint32_t emulation = msc_effective_emulation(dev);
     msc_audit_lowering(nir, "before-texture-emulation");

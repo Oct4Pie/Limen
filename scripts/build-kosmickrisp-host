@@ -232,12 +232,13 @@ relaxed_math_patch="$project_dir/patches/kosmickrisp/0198-msl-relaxed-math-prese
 relaxed_math_patch_sha256=60428a4518359b4a775eddf09c0c511e13c96b5ad685db97f69e064c7741c30c
 # Pre-Apple10 min/max reduction samplers use the converter's lean emulation
 # instead of sending every textured shader to MSL. Routing and sampler
-# slots only; converter keys already carry the emulation mask. Adds the
-# LIMEN_KK_GPU_FAMILY test hook. codegen-class:
+# slots only; converter keys already carry the emulation mask.
+# LIMEN_KK_MSC_SOFTWARE_REDUCTION=0 restores the old routing;
+# LIMEN_KK_GPU_FAMILY is a test hook. codegen-class:
 # patches/kosmickrisp/0199-msc-lean-software-sampler-reduction.patch
 # diagnostic
 lean_reduction_patch="$project_dir/patches/kosmickrisp/0199-msc-lean-software-sampler-reduction.patch"
-lean_reduction_patch_sha256=6f46f8e5b8f6a2fac9667b043868b36d46c892275767069a184bc6908552982a
+lean_reduction_patch_sha256=cdbd643d662c8358f18cd9500db59bbc1d49238a512a31863dbc3234a8a91d49
 # Runtime batching only; the tessellation shaders and their keys are unchanged.
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
