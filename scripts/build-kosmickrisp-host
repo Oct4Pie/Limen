@@ -239,6 +239,13 @@ relaxed_math_patch_sha256=60428a4518359b4a775eddf09c0c511e13c96b5ad685db97f69e06
 # diagnostic
 lean_reduction_patch="$project_dir/patches/kosmickrisp/0199-msc-lean-software-sampler-reduction.patch"
 lean_reduction_patch_sha256=cdbd643d662c8358f18cd9500db59bbc1d49238a512a31863dbc3234a8a91d49
+# Converted vertex shaders use the pipeline's vertex layout as constants
+# instead of reading it from a buffer for every vertex. Changes vertex code
+# and converter keys. LIMEN_KK_MSC_STATIC_VERTEX=0 restores run-time layouts.
+# codegen-class: patches/kosmickrisp/0200-msc-static-vertex-layout.patch
+# codegen
+static_vertex_patch="$project_dir/patches/kosmickrisp/0200-msc-static-vertex-layout.patch"
+static_vertex_patch_sha256=494768fa3ef8b8e72b7b845714d995b1795f9982512e2c60e3da5d18b88a4de1
 # Runtime batching only; the tessellation shaders and their keys are unchanged.
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
@@ -1315,6 +1322,9 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$lean_reduction_patch" | awk '{print $1}')" = "$lean_reduction_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$lean_reduction_patch"
     git -C "$build_source_dir" apply "$lean_reduction_patch"
+    test "$(shasum -a 256 "$static_vertex_patch" | awk '{print $1}')" = "$static_vertex_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$static_vertex_patch"
+    git -C "$build_source_dir" apply "$static_vertex_patch"
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_event.c | LC_ALL=C sort -u)
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/libkk/kk_tessellation.cl | LC_ALL=C sort -u)
     if test "$gpu_trigger_test" = 1; then
@@ -1702,6 +1712,7 @@ test -z "$msc_sdk" || printf 'lazy_descriptor_patch_sha256=%s\n' "$lazy_descript
 test -z "$msc_sdk" || printf 'loader_pool_patch_sha256=%s\n' "$loader_pool_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'relaxed_math_patch_sha256=%s\n' "$relaxed_math_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'lean_reduction_patch_sha256=%s\n' "$lean_reduction_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'static_vertex_patch_sha256=%s\n' "$static_vertex_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$gpu_trigger_test" = 1 || printf 'tess_batch64_patch_sha256=%s\n' "$tess_batch64_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"

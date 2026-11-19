@@ -27,6 +27,8 @@ def main():
                    help="Also test conditional Z stores with a separately written W")
     p.add_argument("--gpl-separated", action="store_true",
                    help="Use four separate GPL libraries for the GPL output controls")
+    p.add_argument("--runtime-layout", action="store_true",
+                   help="LIMEN_KK_MSC_STATIC_VERTEX=0: vertex bodies read their layout at run time")
     p.add_argument("--legacy-admission", action="store_true",
                    help="Reproduce the committed build11 guard, before native vertex pulling")
     a = p.parse_args()
@@ -43,6 +45,8 @@ def main():
                 LIMEN_KK_CACHE_LOG="1", LIMEN_KK_GPL="1",
                 LIMEN_KK_MSC_VERTEX_LOG="1",
                 MESA_SHADER_CACHE_DISABLE="false")
+    if a.runtime_layout:
+        base["LIMEN_KK_MSC_STATIC_VERTEX"] = "0"
     files = [driver / "lib/libvulkan_kosmickrisp.dylib", driver / "build.lock",
              converter, executable, fixture / "build-manifest.json", Path(__file__).resolve(),
              Path(__file__).resolve().parents[1] / "msc_host_common.py",
@@ -145,10 +149,15 @@ def main():
                 app = proc.stderr.split("MSC_VERTEX_PIPELINE first=begin", 1)[-1]
                 if a.legacy_admission:
                     success = success and "LIMEN_METAL_CACHE:kind=render:archive-hit=0:" in app
-                else:
+                elif a.runtime_layout:
                     success = (success and app.count("LIMEN_KK_MSC_CACHE kind=air result=hit ") >= 2 and
                                "LIMEN_KK_MSC_CACHE kind=dxil result=miss " not in app and
                                "LIMEN_METAL_CACHE:kind=render:archive-hit=1:" in app)
+                else:
+                    # A pipeline's layout is folded into its vertex body: the new layout
+                    # converts one new vertex body and reuses the fragment body.
+                    success = (success and app.count("LIMEN_KK_MSC_CACHE kind=air result=miss ") == 1 and
+                               app.count("LIMEN_KK_MSC_CACHE kind=air result=hit ") >= 1)
             if warm:
                 app = proc.stderr.split("MSC_VERTEX_PIPELINE first=begin", 1)[-1]
                 success = (success and app.count("LIMEN_KK_MSC_CACHE kind=air result=hit ") >= 2 and
@@ -165,7 +174,7 @@ def main():
                "partial_position": partial_position, "depth_clip": depth_clip,
                "negative_depth": negative_depth,
                "cross_layout_cache_reuse": zero_stride and mode == "msc" and
-                   not warm and not a.legacy_admission,
+                   not warm and not a.legacy_admission and a.runtime_layout,
                "success": bool(success)}
         rows.append(row)
         (output / "results.json").write_text(json.dumps(rows, indent=2) + "\n")

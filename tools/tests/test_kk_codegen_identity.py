@@ -29,9 +29,9 @@ class CodegenIdentity(unittest.TestCase):
         classes = {r['path']: r['classification'] for r in current['records']}
         self.assertEqual(identity(current['mesa_revision'], current['converter_sha256'],
                                   inputs, classes)['codegen_identity'],
-                         '8b6e0cda7666609c1affa2f21a037f553690c3f4440c4930eca0e4ab33f4b8c4')
+                         '9d9d36e753d2d27d32d02f5f819ef03e29a887af3f93f29ab8be04451693dbf2')
         self.assertEqual(current['codegen_identity'],
-                            '8b6e0cda7666609c1affa2f21a037f553690c3f4440c4930eca0e4ab33f4b8c4')
+                            '9d9d36e753d2d27d32d02f5f819ef03e29a887af3f93f29ab8be04451693dbf2')
         self.assertEqual(classes['patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch'], 'shader-local')
 
     def test_diagnostics_stay_stable_but_codegen_context_and_metadata_are_bound(self):
