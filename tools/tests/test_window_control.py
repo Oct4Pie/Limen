@@ -564,6 +564,12 @@ class WindowControlTests(unittest.TestCase):
         self.assertFalse(CONTROL.needs_fullscreen(None, decorated, (1280, 720), (1920, 1080),
                                                   [0, 24, 1920, 1018]))
 
+    def test_game_windows_are_proton_and_wine_programs_only(self):
+        for app_id in ('steam_app_480', 'steam_proton', 'TmForever.exe', 'heaven.EXE'):
+            self.assertTrue(CONTROL.is_game_window(app_id), app_id)
+        for app_id in ('steam', 'steamwebhelper', 'steam_protontricks', 'chromium', 'sfwbar', ''):
+            self.assertFalse(CONTROL.is_game_window(app_id), app_id)
+
     def test_x11_class_matching_preserves_dots_in_wine_names(self):
         listing = [(0x05200001, 'Warframe', ('warframe.x64.exe', 'Warframe.x64.exe'))]
         fields = ['S'] + ['0'] * 18 + ['123']

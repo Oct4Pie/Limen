@@ -305,8 +305,13 @@ def game_needs_fullscreen(xid, title, app_id):
 
 
 def is_game_window(app_id):
-    """Proton games and other Wine programs; never Steam, the dock or a browser."""
-    return app_id.startswith('steam_app_') or app_id.lower().endswith('.exe')
+    """Proton games and other Wine programs; never Steam, the dock or a browser.
+
+    Proton names a window's class steam_app_<id>, or steam_proton when the
+    launch carries no app id (a program started straight through proton-run).
+    """
+    return (app_id.startswith('steam_app_') or app_id == 'steam_proton'
+            or app_id.lower().endswith('.exe'))
 
 
 def resolve_xid(xid):
