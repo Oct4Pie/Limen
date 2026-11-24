@@ -1,0 +1,10 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba16f) uniform image2D img;
+layout(push_constant) uniform P { uint iters; } pc;
+void main() {
+   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+   vec4 v = vec4(vec2(p) / vec2(imageSize(img)), 0.25, 1.0);
+   for (uint i = 0u; i < pc.iters; i++) v.xyz = fract(v.yzx * 1.6180339 + v.xyz * v.zxy + 0.1);
+   imageStore(img, p, v);
+}
