@@ -1,0 +1,192 @@
+Subject: [Limen] Finish short Winsock timeout polls without fetching a result buffer
+Base: ValveSoftware/wine 4c5e47d409a8012da3c678f09650acef4a7a27a1
+
+Use a private Winsock ioctl for finite relative waits up to 1 ms.
+Register with the existing wineserver poll before waiting and keep
+normal APC, readiness, close and cancellation processing. Only an
+expired poll can complete with status alone. Raw AFD keeps its
+timeout output. LIMEN_WINE_SOCKET_COMPLETION=0 opts out at DLL load.
+
+diff --git a/include/wine/afd.h b/include/wine/afd.h
+index 88aa768c846..a8cc4f6fdaa 100644
+--- a/include/wine/afd.h
++++ b/include/wine/afd.h
+@@ -291,6 +291,7 @@ C_ASSERT( sizeof(struct afd_get_events_params) == 56 );
+ #define IOCTL_AFD_WINE_SET_TCP_KEEPCNT                  WINE_AFD_IOC(302)
+ #define IOCTL_AFD_WINE_GET_TCP_KEEPINTVL                WINE_AFD_IOC(303)
+ #define IOCTL_AFD_WINE_SET_TCP_KEEPINTVL                WINE_AFD_IOC(304)
++#define IOCTL_AFD_WINE_POLL_STATUS_ONLY_TIMEOUT         WINE_AFD_IOC(305)
+ 
+ struct afd_iovec
+ {
+diff --git a/server/sock.c b/server/sock.c
+index 0337d8d3220..3e24f8053f6 100644
+--- a/server/sock.c
++++ b/server/sock.c
+@@ -176,6 +176,7 @@ struct poll_req
+     timeout_t orig_timeout;
+     int exclusive;
+     int pending;
++    int status_only_timeout;
+     unsigned int count;
+     struct
+     {
+@@ -476,7 +477,7 @@ static struct sock *accept_socket( struct sock *sock );
+ static int sock_get_ntstatus( int err );
+ static unsigned int sock_get_error( int err );
+ static void poll_socket( struct sock *poll_sock, struct async *async, int exclusive, timeout_t timeout,
+-                         unsigned int count, const struct afd_poll_socket_64 *sockets );
++                         unsigned int count, const struct afd_poll_socket_64 *sockets, int status_only_timeout );
+ 
+ static const struct object_ops sock_ops =
+ {
+@@ -1268,6 +1269,13 @@ static void async_poll_timeout( void *private )
+ 
+     if (req->iosb->status != STATUS_PENDING) return;
+ 
++    /* Winsock only needs the status when no sockets are ready. With no
++     * output buffer, the async APC can finish without get_async_result. */
++    if (req->status_only_timeout)
++    {
++        async_request_complete( req->async, STATUS_TIMEOUT, 0, 0, NULL );
++        return;
++    }
+     complete_async_poll( req, STATUS_TIMEOUT );
+ }
+ 
+@@ -2538,7 +2546,8 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+ 
+     assert( sock->obj.ops == &sock_ops );
+ 
+-    if (code != IOCTL_AFD_WINE_CREATE && code != IOCTL_AFD_POLL && (unix_fd = get_unix_fd( fd )) < 0)
++    if (code != IOCTL_AFD_WINE_CREATE && code != IOCTL_AFD_POLL &&
++        code != IOCTL_AFD_WINE_POLL_STATUS_ONLY_TIMEOUT && (unix_fd = get_unix_fd( fd )) < 0)
+         return;
+ 
+     switch(code)
+@@ -3522,7 +3531,10 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+     }
+ 
+     case IOCTL_AFD_POLL:
++    case IOCTL_AFD_WINE_POLL_STATUS_ONLY_TIMEOUT:
+     {
++        int status_only_timeout = code == IOCTL_AFD_WINE_POLL_STATUS_ONLY_TIMEOUT;
++
+         if (get_reply_max_size() < get_req_data_size())
+         {
+             set_error( STATUS_INVALID_PARAMETER );
+@@ -3540,7 +3552,8 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+                 return;
+             }
+ 
+-            poll_socket( sock, async, params->exclusive, params->timeout, params->count, params->sockets );
++            poll_socket( sock, async, params->exclusive, params->timeout, params->count,
++                         params->sockets, status_only_timeout );
+         }
+         else
+         {
+@@ -3563,7 +3576,8 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+                 sockets[i].status = params->sockets[i].status;
+             }
+ 
+-            poll_socket( sock, async, params->exclusive, params->timeout, params->count, sockets );
++            poll_socket( sock, async, params->exclusive, params->timeout, params->count,
++                         sockets, status_only_timeout );
+             free( sockets );
+         }
+ 
+@@ -3597,7 +3611,7 @@ static void handle_exclusive_poll(struct poll_req *req)
+ }
+ 
+ static void poll_socket( struct sock *poll_sock, struct async *async, int exclusive, timeout_t timeout,
+-                         unsigned int count, const struct afd_poll_socket_64 *sockets )
++                         unsigned int count, const struct afd_poll_socket_64 *sockets, int status_only_timeout )
+ {
+     BOOL signaled = FALSE;
+     struct poll_req *req;
+@@ -3614,6 +3628,7 @@ static void poll_socket( struct sock *poll_sock, struct async *async, int exclus
+ 
+     req->timeout = NULL;
+     req->pending = 0;
++    req->status_only_timeout = status_only_timeout;
+     if (timeout && timeout != TIMEOUT_INFINITE &&
+         !(req->timeout = add_timeout_user( timeout, async_poll_timeout, req )))
+     {
+diff --git a/dlls/ws2_32/socket.c b/dlls/ws2_32/socket.c
+index 04dc83456b0..5856d218aee 100644
+--- a/dlls/ws2_32/socket.c
++++ b/dlls/ws2_32/socket.c
+@@ -35,6 +35,8 @@ WINE_DECLARE_DEBUG_CHANNEL(winediag);
+ 
+ #define TIMEOUT_INFINITE _I64_MAX
+ 
++static BOOL status_only_poll_timeout = TRUE;
++
+ #define u64_from_user_ptr(ptr) ((ULONGLONG)(uintptr_t)(ptr))
+ 
+ static const WSAPROTOCOL_INFOW supported_protocols[] =
+@@ -627,7 +629,16 @@ BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, void *reserved )
+     switch (reason)
+     {
+     case DLL_PROCESS_ATTACH:
++    {
++        const UNICODE_STRING name = RTL_CONSTANT_STRING( L"LIMEN_WINE_SOCKET_COMPLETION" );
++        WCHAR buffer[2];
++        UNICODE_STRING value = {0, sizeof(buffer), buffer};
++
++        if (!RtlQueryEnvironmentVariable_U( NULL, &name, &value ) &&
++            value.Length == sizeof(WCHAR) && buffer[0] == '0')
++            status_only_poll_timeout = FALSE;
+         return !__wine_init_unix_call();
++    }
+ 
+     case DLL_THREAD_DETACH:
+         free_per_thread_data();
+@@ -2830,6 +2841,14 @@ static int add_fd_to_set( SOCKET fd, struct fd_set *set )
+ }
+ 
+ 
++static ULONG afd_poll_ioctl( LONGLONG timeout )
++{
++    /* Only the short relative waits benefit from this prototype. */
++    if (status_only_poll_timeout && timeout < 0 && timeout >= -10000)
++        return IOCTL_AFD_WINE_POLL_STATUS_ONLY_TIMEOUT;
++    return IOCTL_AFD_POLL;
++}
++
+ /***********************************************************************
+  *      select   (ws2_32.18)
+  */
+@@ -2922,7 +2941,7 @@ int WINAPI select( int count, fd_set *read_ptr, fd_set *write_ptr,
+     assert( params->count == poll_count );
+ 
+     status = NtDeviceIoControlFile( (HANDLE)poll_socket, sync_event, NULL, NULL, &io,
+-                                    IOCTL_AFD_POLL, params, params_size, params, params_size );
++                                    afd_poll_ioctl( params->timeout ), params, params_size, params, params_size );
+     if (status == STATUS_NOT_SUPPORTED) status = STATUS_INVALID_HANDLE;
+     if (status == STATUS_PENDING)
+     {
+@@ -2934,7 +2953,11 @@ int WINAPI select( int count, fd_set *read_ptr, fd_set *write_ptr,
+         }
+         status = io.Status;
+     }
+-    if (status == STATUS_TIMEOUT) status = STATUS_SUCCESS;
++    if (status == STATUS_TIMEOUT)
++    {
++        params->count = 0;
++        status = STATUS_SUCCESS;
++    }
+     if (!status)
+     {
+         /* pointers may alias, so clear them all first */
+@@ -3075,8 +3098,8 @@ int WINAPI WSAPoll( WSAPOLLFD *fds, ULONG count, int timeout )
+         return -1;
+     }
+ 
+-    status = NtDeviceIoControlFile( (HANDLE)poll_socket, sync_event, NULL, NULL, &io, IOCTL_AFD_POLL,
+-                                    params, params_size, params, params_size );
++    status = NtDeviceIoControlFile( (HANDLE)poll_socket, sync_event, NULL, NULL, &io,
++                                    afd_poll_ioctl( params->timeout ), params, params_size, params, params_size );
+     if (status == STATUS_PENDING)
+     {
+         if (wait_event_alertable( sync_event ) == WAIT_FAILED)

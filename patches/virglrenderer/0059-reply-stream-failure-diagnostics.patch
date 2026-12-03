@@ -1,0 +1,128 @@
+From: Limen local integration
+Subject: [PATCH] vkr: say which ring and resource a reply-stream failure hit
+
+A vkSetReplyCommandStreamMESA naming a resource the context no longer has
+makes the ring fatal (and, with Limen 0004, ends the worker). The log gave
+only the id. Remember each context's last 64 resource destroys and report
+the ring id (0 for the virtqueue) and how long ago the guest destroyed the
+resource, or that it was not among them. Diagnostic only: the failure stays
+fatal as before.
+
+
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -7,6 +7,7 @@
+ 
+ #include <sys/mman.h>
+ #include <sys/types.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ #include "util/anon_file.h"
+@@ -210,6 +211,15 @@
+    return entry;
+ }
+ 
++static uint64_t
++vkr_context_now_ns(void)
++{
++   struct timespec now;
++   if (clock_gettime(CLOCK_MONOTONIC, &now))
++      return 0;
++   return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
++}
++
+ static inline void
+ vkr_context_remove_resource(struct vkr_context *ctx, uint32_t res_id)
+ {
+@@ -218,8 +228,29 @@
+    if (likely(entry)) {
+       vkr_context_free_resource(entry);
+       _mesa_hash_table_remove(ctx->resource_table, entry);
++      const uint32_t slot =
++         ctx->destroyed_resource_next++ % ARRAY_SIZE(ctx->destroyed_resources);
++      ctx->destroyed_resources[slot].res_id = res_id;
++      ctx->destroyed_resources[slot].destroyed_ns = vkr_context_now_ns();
+    }
+    mtx_unlock(&ctx->resource_mutex);
++}
++
++int64_t
++vkr_context_resource_destroyed_ms(struct vkr_context *ctx, uint32_t res_id)
++{
++   int64_t age = -1;
++   const uint64_t now = vkr_context_now_ns();
++   mtx_lock(&ctx->resource_mutex);
++   for (uint32_t i = 0; i < ARRAY_SIZE(ctx->destroyed_resources); i++) {
++      if (ctx->destroyed_resources[i].res_id == res_id &&
++          ctx->destroyed_resources[i].destroyed_ns) {
++         age = (int64_t)((now - ctx->destroyed_resources[i].destroyed_ns) / 1000000);
++         break;
++      }
++   }
++   mtx_unlock(&ctx->resource_mutex);
++   return age;
+ }
+ 
+ static bool
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -89,6 +89,12 @@
+ 
+    mtx_t resource_mutex;
+    struct hash_table *resource_table;
++   /* Limen: recent resource destroys, for reply-stream failure reports. */
++   struct {
++      uint32_t res_id;
++      uint64_t destroyed_ns;
++   } destroyed_resources[64];
++   uint32_t destroyed_resource_next;
+ 
+    bool cs_fatal_error;
+    struct vkr_cs_encoder encoder;
+@@ -145,6 +151,11 @@
+ 
+ void
+ vkr_context_destroy_resource(struct vkr_context *ctx, uint32_t res_id);
++
++/* Milliseconds since this context destroyed res_id, or -1 when none of its
++ * last 64 destroys was res_id. */
++int64_t
++vkr_context_resource_destroyed_ms(struct vkr_context *ctx, uint32_t res_id);
+ 
+ static inline struct vkr_resource *
+ vkr_context_get_resource(struct vkr_context *ctx, uint32_t res_id)
+--- a/src/venus/vkr_transport.c
++++ b/src/venus/vkr_transport.c
+@@ -19,7 +19,30 @@
+    struct vkr_context *ctx = dispatch->data;
+    struct vkr_resource *res = vkr_context_get_resource(ctx, args->pStream->resourceId);
+    if (!res || res->fd_type != VIRGL_RESOURCE_FD_SHM) {
+-      vkr_log("failed to set reply stream: invalid res_id %u", args->pStream->resourceId);
++      /* Limen: name the ring and whether the guest destroyed the resource,
++       * so a log shows which side released it first. */
++      const uint32_t res_id = args->pStream->resourceId;
++      const bool virtqueue = dispatch == &ctx->dispatch;
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wpedantic"
++      const uint64_t ring_id =
++         virtqueue ? 0 : container_of(dispatch, struct vkr_ring, dispatch)->id;
++#pragma GCC diagnostic pop
++      const char *source = virtqueue ? "virtqueue" : "ring";
++      if (res) {
++         vkr_log("failed to set reply stream: invalid res_id %u: fd type %d, %s %" PRIu64,
++                 res_id, res->fd_type, source, ring_id);
++      } else {
++         const int64_t age = vkr_context_resource_destroyed_ms(ctx, res_id);
++         if (age >= 0)
++            vkr_log("failed to set reply stream: invalid res_id %u: destroyed %" PRId64
++                    " ms ago, %s %" PRIu64,
++                    res_id, age, source, ring_id);
++         else
++            vkr_log("failed to set reply stream: invalid res_id %u: not among the last 64 "
++                    "destroyed, %s %" PRIu64,
++                    res_id, source, ring_id);
++      }
+       vkr_context_set_fatal(ctx);
+       return;
+    }
