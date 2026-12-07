@@ -141,6 +141,10 @@ def session(source,app,package,runtime,target):
     # every earlier session's entries, often tens of thousands, whose manifest
     # exceeds the signed 2 MiB bound.
     shutil.rmtree(state/'machines/default/shader-caches/mesa',ignore_errors=True)
+    # Replay like a new player: the source's Metal caches hold KK's observed
+    # MSC emulation records (0171), and that mask is in every AIR key. A
+    # player's first replay has no record, so seeded AIR would never match.
+    shutil.rmtree(state/'machines/default/shader-caches/metal',ignore_errors=True)
     # Sharing choices are deliberately not inherited into a curator run, and
     # both are explicit No answers so the app asks nothing unattended.
     now=int(time.time());version=privacy_version()
