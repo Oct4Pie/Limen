@@ -44,7 +44,7 @@ def preflight(source,output):
 def check_clone_disk(state,app,log):
     """A copied active-session marker isn't a failed filesystem check.
 
-    Only our disposable clone is changed, and only after offline fsck exit 0.
+    Only the disposable clone is changed, and only after offline fsck exit 0.
     Failed checks keep their marker and clone for inspection.
     """
     if vms():raise ValueError('a VM started; clone disk has not been inspected')
@@ -105,7 +105,8 @@ class Session:
     def copy(self,source,target):
         subprocess.run(['scp','-q','-P','38722','-i',str(self.key),*SSH_OPTIONS,source,target],check=True,timeout=600)
     def build(self,appid):
-        return json.loads(self.shell("from pathlib import Path\nimport json,re\np=Path.home()/'.local/share/Steam/steamapps/appmanifest_%d.acf'\nt=p.read_text()\nm=re.search(r'\\\"buildid\\\"\\s+\\\"([0-9]+)\\\"',t,re.I)\nprint(json.dumps(m[1] if m else None))\n"%appid))
+        """The installed Steam build, or None when the game isn't installed."""
+        return json.loads(self.shell("from pathlib import Path\nimport json,re\np=Path.home()/'.local/share/Steam/steamapps/appmanifest_%d.acf'\nt=p.read_text() if p.is_file() else ''\nm=re.search(r'\\\"buildid\\\"\\s+\\\"([0-9]+)\\\"',t,re.I)\nprint(json.dumps(m[1] if m else None))\n"%appid))
     def collect_air(self,profile,target):
         """The replayed program's AIR cache, chosen by its name like the app does."""
         import shader_packages as packages
@@ -137,8 +138,8 @@ def session(source,app,package,runtime,target):
     if tomllib.loads((state/'preferences.toml').read_text()).get('vm',{}).get('shared_folders'):raise ValueError('remove custom shared folders in a separate curator source first; no VM started')
     check_clone_disk(state,app,target/'before-fsck.log')
     # Package only the AIR this replay compiles: a played source's cache holds
-    # every earlier session's entries, whose manifest exceeds the signed 2 MiB
-    # bound.
+    # every earlier session's entries, often tens of thousands, whose manifest
+    # exceeds the signed 2 MiB bound.
     shutil.rmtree(state/'machines/default/shader-caches/mesa',ignore_errors=True)
     # Sharing choices are deliberately not inherited into a curator run, and
     # both are explicit No answers so the app asks nothing unattended.
@@ -276,13 +277,15 @@ print(json.dumps(sorted(result,key=lambda r:r['bytes'],reverse=True)))
         if not receipt.exists():receipt.write_text(json.dumps(dict(state='skipped',reason='no package produced'))+'\n')
 
 
-def replay(appid,recording,source,app,package,components,output):
+def replay(appid,recording,source,app,package,components,output,build=None):
     """Compile an existing recording on a disposable clone of a source where
     the game's current build is installed. Writes key.json, air/ and replay.log.
 
     The recording keeps its own profile, so the package key's device profile
     is the recording's. The build is the source's installed build, which is
-    how an older build's recording seeds a newer one."""
+    how an older build's recording seeds a newer one. Replay runs no game
+    code, so a source without the game (a fresh curator root) works when
+    ``build`` names the build to key on; an installed build still wins."""
     import shader_packages as packages
     source=source.resolve();output=output.resolve();app=app.resolve();package=package.resolve();recording=recording.resolve()
     preflight(source,output)
@@ -295,7 +298,7 @@ def replay(appid,recording,source,app,package,components,output):
     packages.pipeline_count(recording/'recording.foz')
     packages.scan([recording])
     with session(source,app,package,runtime,output) as current:
-        build=current.build(appid)
+        build=current.build(appid) or build
         if not build:raise ValueError('game is not installed in the source')
         folder='/home/limen/build/limen/curator-replay/'+packages.digest(recording/'recording.foz')[:32]
         current.shell("from pathlib import Path\nPath(%r).mkdir(parents=True,exist_ok=True)\n"%folder)

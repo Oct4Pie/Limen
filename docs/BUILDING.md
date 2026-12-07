@@ -3,8 +3,8 @@
 Building Limen is a developer task. To play games, use a release instead; see
 [Getting started](GETTING_STARTED.md).
 
-These are component recipes, not a one-command setup. A complete build from a
-clean Mac hasn't been verified end to end yet.
+The scripts below build one component each; there is no one-command setup. A
+complete build from a clean Mac hasn't been verified end to end yet.
 
 ## Prerequisites
 
@@ -33,14 +33,12 @@ cargo test --workspace
 
 The guest-control builder creates local signing inputs for development, and
 the exports make its verification key available to the Cargo checks. These
-inputs are for source checks only; distribution scans reject development
-trust material.
+inputs are for source checks only; never ship them.
 
 ## Components
 
-The scripts pin source revisions and patch checksums. Run the matching
-builders rather than substituting libraries from your Mac. The main entry
-points are:
+The scripts pin source revisions and patch checksums. Use the matching
+builders; don't substitute libraries from your Mac. The main entry points are:
 
 - `scripts/build-proton-guest`: Limen's ARM64 Proton and its bundled
   translators.
@@ -58,14 +56,14 @@ points are:
 - `scripts/build-dmg`: the installation disk image.
 
 Read each recipe's input checks; some need separately prepared dependencies.
-The app, disk-image and export builders refuse to overwrite an existing
+The app and disk-image builders refuse to overwrite an existing
 output; some component builders, such as the MoltenVK and Proton ones, update
 their `build/runtime/` output in place.
 
 ## Metal Shader Converter SDK
 
-Limen uses the separate **Metal Shader Converter 4.0 beta 3** SDK
-(CLI **4.0.3**). Its universal
+Limen uses the separate Metal Shader Converter 4.0 beta 3 SDK
+(CLI 4.0.3). Its universal
 `libmetalirconverter.dylib` must remain unmodified, including Apple's
 signature and both slices. The approved dylib SHA-256 is
 `cc487a757f431c83483346c06a3ae8558910ecc510ce59b1e4f905d5d6d72bd4`.
@@ -77,10 +75,10 @@ with the app; only the dylib is.
 Open Apple's [Metal Shader Converter page](https://developer.apple.com/metal/shader-converter/)
 and follow its [downloads link](https://developer.apple.com/download/all/?q=metal+shader+converter).
 You sign in with your Apple Account and accept Apple's download terms
-yourself. Select the macOS **4.0 beta 3** distribution, whose package is
-named `Metal Shader Converter 4.0 beta 3.pkg`; the current/latest download
-label alone does not establish this pin. Limen does not automate account
-access or replace the pin with a newer release.
+yourself. Select the macOS 4.0 beta 3 distribution, whose package is named
+`Metal Shader Converter 4.0 beta 3.pkg`. A "current" or "latest" label on the
+download page doesn't tell you it matches this pin. Limen doesn't automate
+account access or move the pin to a newer release.
 
 A package can be inspected and expanded without running its installer:
 
@@ -99,12 +97,9 @@ pins are in `config/metal-shader-converter.json`.
 Preserve the original payload bytes and the package's EA1844 license text
 when preparing that tree. Do not thin, patch or re-sign either Mach-O file.
 
-**Fresh package expansion is not yet qualified.** The original package and
-its internal payload paths were not kept; only the migration of the already
-approved normalized SDK has been verified. A developer obtaining a new package
-must reconcile its expanded payload against the manifest before importing
-it. A mismatch requires investigation or an explicit pin update and fresh
-qualification; editing inputs to satisfy the checker is not supported.
+If you obtain a new package, check its expanded payload against the manifest
+before importing it. A mismatch needs investigation or an explicit pin update.
+Editing the inputs to make the checker pass isn't supported.
 
 ### Import and verify the pin
 
@@ -139,10 +134,10 @@ LIMEN_KOSMICKRISP_OUTPUT_DIR="$PWD/build/results/msc-backend-example/driver" \
 scripts/build-kosmickrisp-host
 ```
 
-Use an unused diagnostic output name. The builder records the SDK manifest/verifier identities and uses the
-manifest identity in the MSC compiler input identity. This step prepares
-source and build inputs only; bundling, compiler defaults and game testing are
-separate steps.
+Use an unused diagnostic output name. The builder records the SDK manifest
+and verifier identities and includes the manifest identity in the MSC compiler
+input identity. This step only prepares source and build inputs; bundling,
+compiler defaults and game testing are separate steps.
 
 ## Distribution builds
 
@@ -155,10 +150,8 @@ secret outside the source tree. Configure immutable package hosting and a
 matching runtime requirement record. Use `LIMEN_RELEASE_BUILD=1` and give the
 Developer ID identity in `LIMEN_CODESIGN_IDENTITY`.
 
-The recipes remap compiler source paths and check the assembled payloads,
-including nested archives and binary strings, for private paths, secrets and
-development material. Fix any scan failure before distributing; don't bypass
-it. Code signatures necessarily identify their signer.
+The recipes remap compiler source paths so build-machine paths stay out of
+the binaries. Code signatures always identify their signer.
 
 Notarization needs Apple credentials configured separately. Building doesn't
 authorize publishing, changing repository visibility or uploading files.

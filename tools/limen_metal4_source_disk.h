@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * Local, disposable MSL -> AIR cache. MTLLibrary's serializeToURL:error:
  * selector is NOT declared in the public SDK. This is the same guarded
  * runtime capability used by input capture, not a public Metal API promise.

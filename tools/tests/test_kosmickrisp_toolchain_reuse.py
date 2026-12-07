@@ -14,11 +14,11 @@ class ToolchainReuse(unittest.TestCase):
         start = source.index('    1)\n        test -f "$toolchain_dir/build.lock"')
         body = source[start + len('    1)\n'):source.index('        ;;', start)]
         for actual_python, actual_llvm, receipt_python, receipt_llvm, expected in (
-                ('3.14.9', '23.1.4', '3.14.9', '23.1.4', 0),
-                ('3.14.10', '23.1.4', '3.14.9', '23.1.4', 1),
-                ('3.14.9', '23.1.5', '3.14.9', '23.1.4', 1),
-                ('3.14.9', '23.1.4', '3.14.7', '23.1.4', 1),
-                ('3.14.9', '23.1.4', '3.14.9', '23.1.1', 1)):
+                ('3.14.9', '23.1.7', '3.14.9', '23.1.7', 0),
+                ('3.14.10', '23.1.7', '3.14.9', '23.1.7', 1),
+                ('3.14.9', '23.1.8', '3.14.9', '23.1.7', 1),
+                ('3.14.9', '23.1.7', '3.14.7', '23.1.7', 1),
+                ('3.14.9', '23.1.7', '3.14.9', '23.1.4', 1)):
             with self.subTest(python=actual_python, llvm=actual_llvm,
                               receipt=(receipt_python, receipt_llvm)):
                 with tempfile.TemporaryDirectory() as directory:

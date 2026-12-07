@@ -3,7 +3,7 @@
 
 No game/VM or GPU is started. Changes are applied only to a fresh disposable
 source copy. The original diagnostic capture source stays unchanged.
- SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT
 """
 import argparse
 import difflib

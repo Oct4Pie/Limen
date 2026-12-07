@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * Direct Metal 4 floor for draw_cost.c. Argument-table address updates are the
  * Metal equivalents, not Vulkan calls. Pixel readback is outside timing.
  */

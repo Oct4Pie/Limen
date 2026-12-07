@@ -1,5 +1,5 @@
 #version 450
-// SPDX-License-Identifier: MIT.
+// SPDX-License-Identifier: MIT
 // Per-sample shading reading SampleId and the sample-shifted FragCoord.
 layout(location = 0) out vec4 color;
 void main() {

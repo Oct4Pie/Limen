@@ -17,6 +17,8 @@ import tempfile
 # v2: the disk member is 0600 so a non-root extract is private under any umask.
 POLICY = "gnu-tar-zstd-9-long27-v2"
 ENCODER_VERSION = "1.5.7"
+# zstd's worker mode gives the same bytes for any worker count of one or more
+# (-T1 and -T0 give identical seeds), so use every core. `--single-thread` would be a different encoding.
 THREADS = "-T0"
 
 
@@ -31,8 +33,7 @@ def _is_encoder(program: str) -> bool:
 def check_encoder() -> str:
     """The pinned zstd: LIMEN_ZSTD_HOST_BINARY, PATH, then a kept Homebrew keg.
 
-    Homebrew upgrades replace PATH's zstd and keep the old keg, so a version
-    on PATH alone is no reason to fail.
+    Homebrew upgrades replace PATH's zstd and keep the old keg, so a version on PATH alone is no reason to fail.
     """
     candidates = [os.environ.get("LIMEN_ZSTD_HOST_BINARY"), shutil.which("zstd"),
                   *sorted(glob.glob(f"/opt/homebrew/Cellar/zstd/{ENCODER_VERSION}*/bin/zstd"))]

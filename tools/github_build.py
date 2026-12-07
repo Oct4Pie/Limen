@@ -215,11 +215,11 @@ def build_component(name):
 def source_archive(output):
     # This archive is the Limen source. Corresponding upstream sources are a
     # separate required release input; a source receipt is never a source offer.
-    require_public_checkout()
+    require_clean_checkout()
     run("git", "archive", "--format=tar.gz", "--prefix=limen/", "-o", output, "HEAD", cwd=ROOT)
 
 
-def require_public_checkout():
+def require_clean_checkout():
     top = Path(run("git", "rev-parse", "--show-toplevel", cwd=ROOT,
                    capture_output=True, text=True).stdout.strip()).resolve()
     if top != ROOT.resolve():

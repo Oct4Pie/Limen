@@ -1,6 +1,6 @@
 /* Regression for ANGLE 59adc1910597788676022adb154728a01227dd8e.
  * Exercise one interleaved record, then two, then one again under Metal validation.
- * Also cover the 200-byte stride / 184-byte offset seen in KSl's host crash.
+ * Also cover a 200-byte stride with a 184-byte offset, which crashed the host.
  */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -114,6 +114,6 @@ int main(void)
     CHECK(eglDestroyContext(display, context));
     CHECK(eglDestroySurface(display, surface));
     CHECK(eglTerminate(display));
-    puts("PASS: single/multiple interleaved vertices and instances, including KSl 200/184 layout");
+    puts("PASS: single/multiple interleaved vertices and instances, including 200/184 layout");
     return 0;
 }

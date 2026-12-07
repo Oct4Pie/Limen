@@ -91,8 +91,7 @@ scripts/limen-profile sample --wait-settled --seconds 10 --repeat 3 \
 Each window reports:
 
 - **fps**: frames the game committed to the Linux desktop, from the
-  compositor's counters. Gaps and restarts in those counters are reported, not
-  hidden.
+  compositor's counters, including any gaps and restarts in them.
 - **GPU**: the Mac's GPU utilization, sampled each second, and each process's
   share of GPU time.
 - **Host CPU**: CPU use per Mac process over the window, where 100% is one
@@ -113,7 +112,7 @@ To decide what to look at next:
 | GPU utilization clearly lower, Linux VM CPU high | The game's CPU work, Wine or FEX | `guest` |
 | Renderer CPU near one core, GPU often idle | Encoding Metal commands on the Mac | `gpu-trace`, then a Time Profiler recording of the renderer |
 
-These are starting points, not conclusions.
+Treat the table as a starting point.
 
 ### `compare`: before and after
 
@@ -172,7 +171,7 @@ Stages can overlap, so their totals can add up to more than the busy time.
 - Busy union well below 100%: the GPU waits for work. The limit is on the CPU
   side; see the `sample` table above.
 - Many very short intervals (under 20 µs): fixed per-pass or per-dispatch cost
-  dominates rather than shader work.
+  outweighs shader work.
 
 Intervals that Instruments does not attribute to a process are counted with the
 game's renderer and shown separately. Time used by other processes is listed at
@@ -312,18 +311,18 @@ folder you run it from.
 
 ## Pitfalls
 
-- **Window occlusion.** Another window over Limen, or Limen in the background,
-  changes the result. Compare only runs with the same frontmost state.
-- **Debug launch options and environment.** Launch options and logging
-  variables stay set between sessions. Run `guest` before measuring.
-- **Compile settling.** Results taken while shaders compile are not steady.
-  Use `--wait-settled`, and check again after moving to a new area.
-- **xctrace spill files.** Instruments writes multi-GB `instruments*` and
-  `.ktrace` files to your temporary folder. `gpu-trace` deletes the ones its
+- Another window over Limen, or Limen in the background, changes the result.
+  Compare only runs with the same frontmost state.
+- Launch options and logging variables stay set between sessions. Run `guest`
+  before measuring.
+- Results taken while shaders compile are not steady. Use `--wait-settled`,
+  and check again after moving to a new area.
+- Instruments writes multi-GB `instruments*` and `.ktrace` spill files to your
+  temporary folder. `gpu-trace` deletes the ones its
   run created. If a recording is interrupted, check with
   `ls -la "$TMPDIR" | grep -i -E 'instruments|ktrace'` and delete them.
   `gpu-trace` refuses to start with less than 30 GiB free.
-- **nice 5.** A Limen started from zsh with `&` runs at lower priority. `status`
+- A Limen started from zsh with `&` runs at nice 5, a lower priority. `status`
   shows it, and `compare` refuses it.
 
 ## Reporting a performance problem

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * Real Metal gate for metal-tt input capture (tools/limen_metal4_capture.h).
  *
  *   metal4_capture capture <source.metal> <data.metallib> <cache-dir>

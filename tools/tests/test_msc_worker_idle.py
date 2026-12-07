@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Count real compiler children before/after an otherwise idle VkDevice.
- Use with the same msc_worker_idle executable for both arms.
+Use with the same msc_worker_idle executable for both arms.
 """
 import argparse
 import json

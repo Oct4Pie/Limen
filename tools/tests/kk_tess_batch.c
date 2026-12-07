@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * Reuse the existing image/submit/reset fixture with eight distinct indirect
  * tessellated triangles. Check each triangle's position and colour, not just
  * a nonempty image. Batch 1 and 8 must render identical readbacks.

@@ -37,6 +37,9 @@ shasum() {
     if test "${3:-}" = -c; then return 0; fi
     printf 'fixture-digest  fixture\\n'
 }
+python3() {
+    case "$1" in */tools/patch_identity.py) printf 'fixture-digest  fixture\\n' ;; *) command python3 "$@" ;; esac
+}
 """ + source[start:stop]
 
     def write_lock(self, abi, patches):

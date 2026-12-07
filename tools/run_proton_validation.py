@@ -1000,7 +1000,7 @@ def run_one(
                 proton_marker,
                 *(["--presented-window"] if arguments.window_benchmark else []),
                 "--power-note",
-                "No privileged collector was run. See docs/POWER_MEASUREMENT.md.",
+                "No privileged collector was run.",
             ],
             check=False,
             timeout=20,

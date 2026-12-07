@@ -80,8 +80,8 @@ Copyright 2026 Limen contributors</copyright>
     </request>
     <event name="moving" since="5">
       <description summary="an interactive move began or ended">
-        identifier is the ext-foreign-toplevel identifier of the view the
-        player is dragging. moving is 1 when the move begins and 0 when it
+        identifier is the ext-foreign-toplevel identifier of the view being
+        dragged. moving is 1 when the move begins and 0 when it
         ends or is cancelled. x and y are where the pointer took hold,
         relative to the capture origin, in layout units.
       </description>

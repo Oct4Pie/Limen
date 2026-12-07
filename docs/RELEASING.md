@@ -1,13 +1,13 @@
 # Releasing
 
-This procedure applies to the public source export. It prepares GitHub release
-drafts; publication is a separate maintainer action.
+This page describes how GitHub release drafts are built. Publishing a draft
+is a separate maintainer action.
 
 ## Release policy
 
 Commit and pull-request checks run formatting, Clippy, CPU tests, guest policy
-tests, native view checks, dependency advisories and a scanned source export.
-They do not build a Linux distribution, sign code or create releases.
+tests, native view checks and dependency advisories. They do not build a Linux
+distribution, sign code or create releases.
 
 The Release workflow accepts existing tags:
 
@@ -20,8 +20,8 @@ The Release workflow accepts existing tags:
 Versions use [SemVer precedence](https://semver.org/): alpha.10 follows alpha.2,
 beta follows alpha, and the stable version follows its prereleases. Leading
 zeroes, other prerelease names and build metadata are rejected. A manual run
-requires an existing Alpha tag at the selected commit. Create a new tag for a
-failed candidate; do not move tags or replace published assets.
+requires an existing Alpha tag at the selected commit. Create a new tag after a
+failed build; do not move tags or replace published assets.
 
 Configure a ruleset denying tag updates and deletions for `v*`. Require reviewed
 changes to workflow files. Do not grant release write access to pull-request
@@ -35,7 +35,7 @@ administrator bypass. Allow `v*` tags. If using manual Alpha runs from a branch,
 allow only a protected release branch too; the manual tag must resolve to its
 checked-out commit. Environment protections are settings, not YAML.
 
-Store these **secrets only in that environment**:
+Store these secrets only in that environment:
 
 - `LIMEN_RUNTIME_MANIFEST_SIGNING_KEY`
 - `LIMEN_UPDATE_SIGNING_KEY`
@@ -51,7 +51,7 @@ existing manifest tool's base64 32-byte format. P12 and P8 files are base64
 encoded before being entered as secrets. The P8 key belongs to App Store
 Connect; use its Key ID and Issuer ID. Do not supply Apple ID passwords.
 
-Create these repository **variables**:
+Create these repository variables:
 
 - `LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY`
 - `LIMEN_RUNTIME_MANIFEST_KEY_ID`
@@ -95,7 +95,7 @@ source-delivery.json
 ```
 
 Use the existing pinned initrd, or regenerate it with
-`scripts/build-runtime-initrd` and qualify that replacement. The notice inventory
+`scripts/build-runtime-initrd` and verify that replacement. The notice inventory
 must have schema 1, kind `alpine-initrd`, complete notices and exactly one
 `initrd/initramfs-limen` artifact with the selected bytes' SHA-256 and size.
 The Alpine notice collector must have its matching APK, packaging and source
@@ -112,8 +112,9 @@ the workflow verifies its hashes, not legal conclusions.
 The sources directory must contain actual corresponding-source archives,
 including relevant upstream and distribution sources. The Limen source archive
 generated from the release tag supplements them. Package sources by component
-so each complete archive is smaller than 2 GiB; the scanner must inspect complete
-source archives. Keep source filenames distinct from
+so each complete archive stays below GitHub's 2 GiB asset limit.
+
+ Keep source filenames distinct from
 `Limen.dmg`, `runtime-inputs.json` and other generated assets.
 
 The existing Alpine collector reports an unresolved matching-kernel-packaging
@@ -125,8 +126,7 @@ rejects incomplete input before expensive builds.
 Linux jobs run natively on `ubuntu-24.04-arm`. Kernel, Mesa/Venus/Zink, FEX,
 coherent Proton/Wine/DXVK/VKD3D-Proton, Neptune PE components, fixture/tool
 components, prewarm tools, filesystem tools and initrd inputs are independent
-jobs. The coherent Proton recipe remains one component; its cold-build time
-and peak disk usage require first-run measurement.
+jobs. The coherent Proton recipe remains one component.
 
 A native x64 `ubuntu-24.04` job exports the existing Debian x86 compatibility
 root. ARM64 assembly consumes that archive and package inventory as data; it
@@ -146,7 +146,7 @@ GitHub's 2 GiB asset limit. An immutable HTTPS mirror may provide the same
 part bytes and hashes; changing hosts must not change trust or verification.
 The signed runtime receipt also binds the symbols archive; unchanged-runtime
 reuse downloads and verifies that archive with its notices. An older receipt
-without the symbols identity cannot qualify for reuse.
+without the symbols identity can't be reused.
 
 To prepare an optional delta, set `LIMEN_RUNTIME_DELTA_BASE_PACKAGE` to the
 exact reviewed previous full package when running `scripts/build-runtime-package`.
@@ -186,16 +186,12 @@ No converter bytes are modified.
 
 Each hosted build job stops after 350 minutes. Disk cleanup applies only to
 ephemeral hosted runners. Do not use these runner cleanup commands locally.
-Cold Proton and complete macOS builds are not yet measured against the hosted
-time/storage allowance. A timeout or insufficient disk is a failed candidate,
-not permission to silently substitute components.
+A timeout or a full disk fails the build; never substitute components
+silently to get past it.
 
-The current local Proton build uses roughly 4 GB of sources, 17 GB of build
-products and a 6.8 GiB SDK image. The hosted Proton stage therefore requires
-32 GiB free after cleanup and fails early below that. GitHub's advertised
-14 GB alone is insufficient: qualification must demonstrate actual available
-space or reduce the coherent build's peak working set before this target is
-considered complete.
+The Proton build uses roughly 4 GB of sources, 17 GB of build products and a
+6.8 GiB SDK image, so the hosted Proton stage requires 32 GiB free after
+cleanup and fails early below that. GitHub's advertised 14 GB is not enough.
 
 ## First release
 
@@ -206,8 +202,7 @@ considered complete.
    reviewers and artifact attestations before enabling releases.
 3. Resolve and stage the source/notice bundle, then enter its pinned URL and
    hash. Provision the exact private converter SDK and public-key variables.
-4. Run the source checks on public main. Review successful CPU/native checks
-   and the public export scan.
+4. Run the source checks on main and review the CPU and native results.
 5. From the reviewed public checkout, create an annotated Alpha tag and push
    that tag explicitly:
    `git tag -a v0.2.0-alpha.1 -m 'Limen 0.2.0 alpha 1'`, then
@@ -215,7 +210,8 @@ considered complete.
    These are maintainer commands; automation does not move tags.
 6. Approve the protected jobs after checking the commit and workflow diff.
    Record runner image, CPU/RAM, free disk before/after each component and
-   elapsed time. The first hosted run is qualification, not a published release.
+   elapsed time. Don't publish the first hosted build; use it to check that
+   the runners have enough time and space.
 7. Download the draft assets. Verify `SHA256SUMS`, production runtime/feed
    signatures, Developer ID signature, stapled tickets and attestations:
    `gh attestation verify Limen.dmg --repo OWNER/REPO`.
@@ -229,12 +225,8 @@ Draft assets include DMG, runtime parts, signed runtime input/requirement
 records, signed channel feed, SHA-256 checksums, SPDX dependency inventory,
 host/guest/kernel/initrd notices and source archives. The SPDX inventory uses
 NOASSERTION where a reviewed SPDX licence expression is unavailable; original
-licence texts remain in the notice archives. A draft is not source-delivery
-or gameplay approval.
-
-The release privacy gate verifies the signed runtime receipt and each part's
-size/hash, then scans the complete runtime package and every other asset.
-Compressed runtime fragments are not mistaken for standalone archives.
+licence texts remain in the notice archives. A draft doesn't approve source
+delivery or gameplay.
 
 ## Local acceptance
 
@@ -246,7 +238,8 @@ isolated local test installation and disposable disk, and record:
   runtime upgrade retains installed games and settings.
 - Correct desktop, Steam and live route matrix frames, input, resize and normal
   shutdown. Capture actual loader paths with one explicit Vulkan ICD.
-- User-played menu-to-gameplay, audio, save/relaunch and graphics changes.
+- A game played from its menu into gameplay, with audio, a save and relaunch,
+  and a graphics setting change.
 - Stable default, Beta/Alpha opt-in, settings persistence, manual update check,
   bad-signature rejection, a signed newer-version download revealed in
   Finder, and rejection of a DMG whose bytes differ from the signed feed.
@@ -275,6 +268,7 @@ publish at least one new tag per channel within that time (the quarterly
 security refresh release does this), or apps behind the latest release cannot
 update from the app.
 
+## GitHub limits
 
 | Resource | Current documented allowance |
 | --- | --- |
@@ -295,8 +289,7 @@ For private execution, current overage rates are $0.005/Linux ARM64 minute,
 $0.006/Linux x64 minute and $0.062/macOS minute. A provisional cold-release
 budget of 900 Linux ARM64 minutes, 15 x64 minutes and 180 macOS minutes is
 $15.75 before included minutes and storage. An app-only release with 15 ARM64
-minutes and 180 macOS minutes is about $11.24. These are planning assumptions,
-not measured Limen build times.
+minutes and 180 macOS minutes is about $11.24. Both are estimates.
 
 Primary references: [runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
 [ARM64 private availability](https://github.blog/changelog/2026-01-29-arm64-standard-runners-are-now-available-in-private-repositories/),

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT. */
+/* SPDX-License-Identifier: MIT */
 #ifndef LIMEN_HOST_COMPILATION_POLICY_H
 #define LIMEN_HOST_COMPILATION_POLICY_H
 

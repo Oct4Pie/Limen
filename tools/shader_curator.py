@@ -126,6 +126,11 @@ def grow(work: Path, quarantine: Path, routes: dict, seeds=(), trusted=(), min_s
         entry.update(shader_curate.curate(master, members, base.get("trusted", []), min_sources),
                      master=str(master))
         entry["state"] = "replay" if entry["pipelines_after"] > published(work, name(group)) else "unchanged"
+        refused = work / "masters" / (name(group) + ".unsupported.json")
+        if entry["state"] == "replay" and refused.exists():
+            # The profile enables a feature this curator's GPU lacks (an M5
+            # profile's depthBounds on an M3); another Mac must replay it.
+            entry["state"] = "profile unsupported on this curator: " + json.loads(refused.read_text())["error"]
     return report
 
 
@@ -138,6 +143,9 @@ def previous_for(key, seeds):
 
 def run(args) -> dict:
     import shader_prepare
+    if args.command == "run" and not packages.KEY.is_file():
+        # Building signs each package; don't boot a replay that can't be packaged.
+        raise ValueError(f"run needs the signing key at {packages.KEY}; grow needs none")
     app, runtime_package = args.app.resolve(), args.runtime_package.resolve()
     runtime, pins = shader_prepare.inputs(app, runtime_package, args.components.resolve())
     if args.codegen and pins["codegen_identity"] != args.codegen:
@@ -158,12 +166,19 @@ def run(args) -> dict:
         out = args.work / "replay" / f"{entry['group']}-{stamp}"
         try:
             key = shader_prepare.replay(entry["steam_app_id"], master, args.source_state, app, runtime_package,
-                                        args.components, out)
+                                        args.components, out,
+                                        build=entry["build_id"] if args.upload_build else None)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             # A clone kept for review stops the batch, as in prepare.
             if "retained" in str(error):
                 raise
             entry["state"] = f"replay failed: {error}"
+            log = out / "replay.log"
+            refused = re.search(r"LIMEN_FOSSILIZE_PROFILE_ERROR (unsupported-[a-z-]+)",
+                                log.read_text(errors="replace") if log.exists() else "")
+            if refused:
+                (args.work / "masters" / (entry["group"] + ".unsupported.json")).write_text(
+                    json.dumps(dict(error=refused[1])) + "\n")
             continue
         if key["build_id"] != entry["build_id"] and not args.allow_build_seed:
             entry["state"] = f"source has build {key['build_id']}, uploads are for {entry['build_id']}"
@@ -204,6 +219,8 @@ def main():
     parser.add_argument("--untagged-since", help="also use untagged uploads from this date (YYYY-MM-DD)")
     parser.add_argument("--codegen", help="refuse unless the pins name this codegen identity")
     parser.add_argument("--legacy", action="store_true", help="also key on the runtime package, for older apps")
+    parser.add_argument("--upload-build", action="store_true",
+                        help="key on the uploads' build when the source doesn't have the game installed")
     parser.add_argument("--allow-build-seed", action="store_true",
                         help="package an older build's uploads for the source's installed build")
     args = parser.parse_args()

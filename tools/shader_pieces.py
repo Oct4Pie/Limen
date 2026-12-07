@@ -32,7 +32,7 @@ FAMILIES = {1: "apple7", 2: "apple8", 3: "apple9", 4: "apple9", 5: "apple10"}
 
 
 def gpu_family(brand=None):
-    """The curator Mac's GPU family, from the CPU brand ("Apple M5 Max")."""
+    """The curator Mac's GPU family, from the CPU brand (e.g. "Apple M3 Pro")."""
     if brand is None:
         brand = subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, check=True).stdout
     match = re.match(r"Apple M([0-9]+)\b", brand.strip())

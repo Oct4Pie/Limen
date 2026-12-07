@@ -5,7 +5,7 @@ Default prepares exact extracted functions and the compile recipe only. --execut
 also builds a small Objective-C fixture against retained Mesa utility/NIR archives
 and runs two fresh processes. It never creates a Metal/Vulkan device or loads the
 converter. Device, converter and OS identities are synthetic input objects.
- SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT
 """
 import argparse
 import hashlib

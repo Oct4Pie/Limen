@@ -96,6 +96,43 @@ class Curator(unittest.TestCase):
         with self.assertRaises(ValueError):
             shader_prepare.inputs(self.root / "Limen.app", package, components)
 
+    def test_run_needs_the_key_and_can_key_on_the_upload_build(self):
+        import argparse
+        from unittest import mock
+        import shader_packages as packages
+        import shader_prepare
+        p1, p2 = (6, "1" * 16, b"p1"), (6, "2" * 16, b"p2")
+        self.upload("a", [p1, p2], "s1")
+        self.upload("b", [p2], "s2")
+        trusted = self.capture(self.root / "prepare" / "570" / "recording", [p1])
+        args = argparse.Namespace(command="run", app=self.root / "Limen.app", runtime_package=self.root / "r",
+                                  components=self.root / "c.json", quarantine=self.quarantine, work=self.root / "work",
+                                  source_state=self.root / "source", seed=[], trusted=[trusted], games=None,
+                                  min_sources=2, untagged_since=None, codegen=None, legacy=False,
+                                  upload_build=True, allow_build_seed=False)
+        with mock.patch.object(packages, "KEY", self.root / "missing.key"):
+            with self.assertRaisesRegex(ValueError, "signing key"):
+                curator.run(args)
+        key = self.root / "key"
+        key.write_text("k")
+        seen = {}
+
+        def replay(appid, master, source, app, package, components, out, build=None):
+            seen["build"] = build
+            out.mkdir(parents=True)
+            (out / "replay.log").write_text("LIMEN_FOSSILIZE_PROFILE_ERROR unsupported-core-feature\n")
+            raise ValueError("stop")
+        pins = dict(codegen_identity="a" * 64, shader_runtime=ROUTES)
+        with mock.patch.object(packages, "KEY", key), \
+                mock.patch.object(shader_prepare, "inputs", return_value=("f" * 64, pins)), \
+                mock.patch.object(shader_prepare, "replay", replay):
+            report = curator.run(args)
+        self.assertEqual(seen["build"], "123")
+        self.assertEqual(report["groups"][0]["state"], "replay failed: stop")
+        # A profile this GPU can't create isn't booted again.
+        again = curator.grow(args.work, self.quarantine, ROUTES, trusted=[trusted])
+        self.assertEqual(again["groups"][0]["state"], "profile unsupported on this curator: unsupported-core-feature")
+
 
 if __name__ == "__main__":
     unittest.main()

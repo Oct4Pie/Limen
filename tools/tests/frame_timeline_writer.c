@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT; */
+/* SPDX-License-Identifier: MIT */
 #define LFT_STREAM "writer-test"
 #include "../limen_frame_timeline.h"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed CPU controls for the C1 prewarm/pixel acceptance gate.
+"""Fail-closed CPU controls for the prewarm/pixel acceptance gate.
 
 No Metal, converter, compiler subprocess or GPU work.
 """

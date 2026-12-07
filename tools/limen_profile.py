@@ -60,11 +60,8 @@ ENCODER_RATES = ('cmd_buffers', 'render_encoders', 'compute_encoders', 'compute_
 VOLATILE_ENV = re.compile(r'SOCKET|SESSION|_PID$|_FD$|RELAY_SLOT|CONFIGURATION$')
 COUNTER_WRAP = 2 ** 32
 GAP_MS = 1500
-RETENTION_NOTE = ('Recordings are large. Keep the JSON results, summaries and report.md as evidence, '
+RETENTION_NOTE = ('Recordings are large. Keep the JSON results and summaries, '
                   'and delete the .trace/.gputrace when you no longer need it.')
-if (ROOT / 'tools/results_retention.py').is_file():  # checkouts that prune their results directory
-    RETENTION_NOTE += (' tools/results_retention.py deletes unclaimed recordings; claim one in '
-                       'retention.json (path, until <= 7 days, reason) to keep it.')
 
 
 # ---------------------------------------------------------------- utilities
@@ -469,7 +466,7 @@ def compile_events(lines: list, worker=None) -> dict:
 
 
 def session_stack(session: Path) -> dict:
-    """Selected stack and renderer options from session.txt (identity for A/B)."""
+    """Selected stack and renderer options from session.txt (identity for comparisons)."""
     result = {}
     path = session / 'session.txt'
     if not path.is_file():
@@ -2146,7 +2143,7 @@ def xor_planes(a: bytes, b: bytes) -> bytes:
     return (int.from_bytes(a, 'little') ^ int.from_bytes(b, 'little')).to_bytes(len(a), 'little')
 
 
-ISOLATED_FLAG_SHARE = 0.0005  # 0.05% of pixels: 460 at 1280x720 (TrackMania showed ~14,000)
+ISOLATED_FLAG_SHARE = 0.0005  # 0.05% of pixels: 460 at 1280x720
 
 
 def frame_stats(width: int, height: int, r: bytes, g: bytes, b: bytes) -> dict:

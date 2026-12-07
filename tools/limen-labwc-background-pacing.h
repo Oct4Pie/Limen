@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Limen-local experiment, built against labwc 0.9.8 and wlroots 0.19.0.
+/* Limen-local extension, built against labwc 0.9.8 and wlroots 0.19.0.
  * Included by output.c. Keep the socket and timers on the Wayland event loop.
  */
 #include <errno.h>

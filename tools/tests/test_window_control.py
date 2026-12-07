@@ -623,7 +623,7 @@ class WindowControlTests(unittest.TestCase):
         fixed = lambda w, h: [48, 0, 0, w, h, w, h, w, h]
         screen = (1280, 720)
         cases = [
-            (fixed(1280, 720), borderless, (1280, 720), True),     # borderless fullscreen (SotTR)
+            (fixed(1280, 720), borderless, (1280, 720), True),     # borderless fullscreen
             (None, borderless, (1280, 720), True),                 # resizable, screen-sized
             (fixed(1920, 1080), borderless, (1920, 1080), True),   # render size above the output
             (fixed(800, 600), borderless, (800, 600), False),      # small borderless window
@@ -642,7 +642,7 @@ class WindowControlTests(unittest.TestCase):
         screen, workarea = (1280, 720), [0, 24, 1280, 658]  # 24 px bar, 38 px dock
         cases = [
             # Decorated game windows (labwc adds a 27-row titlebar inside the work area).
-            (fixed(1280, 720), decorated, (1280, 720), False, True),   # TrackMania windowed 1280x720
+            (fixed(1280, 720), decorated, (1280, 720), False, True),   # windowed at the output size
             (resizable, wine, (1280, 720), False, True),               # Wine WS_OVERLAPPEDWINDOW
             (None, None, (1280, 720), False, True),                    # no Motif hints: decorated
             (fixed(1024, 768), decorated, (1024, 768), False, True),   # taller than the screen
@@ -670,7 +670,7 @@ class WindowControlTests(unittest.TestCase):
                                                   [0, 24, 1920, 1018]))
 
     def test_game_windows_are_proton_and_wine_programs_only(self):
-        for app_id in ('steam_app_480', 'steam_proton', 'TmForever.exe', 'heaven.EXE'):
+        for app_id in ('steam_app_480', 'steam_proton', 'Game.exe', 'launcher.EXE'):
             self.assertTrue(CONTROL.is_game_window(app_id), app_id)
         for app_id in ('steam', 'steamwebhelper', 'steam_protontricks', 'chromium', 'sfwbar', ''):
             self.assertFalse(CONTROL.is_game_window(app_id), app_id)

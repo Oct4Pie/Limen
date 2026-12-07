@@ -112,7 +112,7 @@ def development_tool_path(
 
 
 def app_bundle_e2fsck(app_bundle: Path) -> Path:
-    """Return the fixed app-resource path Agent 1 can consume."""
+    """Return the fixed e2fsck path inside the app bundle."""
 
     return Path(app_bundle) / APP_RESOURCE_RELATIVE / APP_E2FSCK_RELATIVE
 

@@ -56,7 +56,7 @@ def main():
     parser.add_argument("--mode", choices=("msl", "msc"), required=True)
     parser.add_argument("--expect", choices=("pass", "reject"), default="pass")
     parser.add_argument("--diagnostic-label",
-                        default="A1c baseline/0104 private candidate with old helper; not integrated build19",
+                        default="unlabelled",
                         help="Provenance label only; does not alter compiler or output requirements")
     args = parser.parse_args()
     if args.expect == "reject" and args.mode != "msc":

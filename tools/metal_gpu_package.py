@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT.
+# SPDX-License-Identifier: MIT
 """Build GPU binary archives from Limen's Metal capture with Apple's metal-tt.
 
 A capture directory (LIMEN_KK_METAL_CAPTURE=1, tools/limen_metal4_capture.h)

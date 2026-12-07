@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT. */
+/* SPDX-License-Identifier: MIT */
 #define main existing_xfb_fixture_main
 #include "geometry_xfb.c"
 #undef main

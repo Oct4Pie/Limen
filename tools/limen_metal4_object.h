@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT. */
+/* SPDX-License-Identifier: MIT */
 #include <Metal/MTL4MeshRenderPipeline.h>
 
 mtl_render_pipeline_state *

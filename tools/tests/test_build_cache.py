@@ -54,6 +54,7 @@ class BuildCacheTests(unittest.TestCase):
             (root / "crates/limen-app/src/main.rs").write_text("second\n")
             (root / "docs/notes.md").write_text("second\n")
             (root / "stray-note.md").write_text("untracked, not an input\n")
+            (root / "guest/AGENTS.md").write_text("contributor notes, not an input\n")
             git("add", "crates/limen-app"); git("commit", "-q", "-m", "app only")
             self.assertEqual(build_cache.runtime_input_changes(base, root), [])
             # An uncommitted guest edit, a committed shared-crate edit and a

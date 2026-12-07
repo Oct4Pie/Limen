@@ -215,8 +215,8 @@ def transform_device(text):
 
 
 def transform_replay(text):
-    # A native capture must make the same module calls as the game. Detroit
-    # declares DrawParameters without enabling the logical feature, yet KK
+    # A native capture must make the same module calls as the game. Some games
+    # declare DrawParameters without enabling the logical feature, yet KK
     # accepts it. Keep vkCreateDevice byte-for-byte faithful; do not add a
     # feature merely to satisfy Fossilize's extra SPIR-V capability prefilter.
     # The ordinary/community replayer retains that filter. Driver failures

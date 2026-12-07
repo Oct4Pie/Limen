@@ -25,7 +25,7 @@ IMAGE = 'sha256:' + 'a' * 64
 
 class PrewarmToolchainTests(unittest.TestCase):
     def setUp(self):
-        results = ROOT / 'build/results/prerelease-prewarm-capture-20261023/builder-tests'
+        results = ROOT / 'build/results/test-scratch/prewarm-toolchain'
         results.mkdir(parents=True, exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=results)
         self.addCleanup(self.temporary.cleanup)

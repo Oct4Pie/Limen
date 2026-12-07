@@ -1,5 +1,5 @@
 #version 450
-// SPDX-License-Identifier: MIT.
+// SPDX-License-Identifier: MIT
 // A float output bound to an R32_UINT attachment; the stored bits are compared.
 layout(location = 0) out vec4 color;
 void main() {

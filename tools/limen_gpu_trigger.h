@@ -1,5 +1,5 @@
-/* SPDX-License-Identifier: MIT.
- * Private test-build capture: poll a per-process file in the selected cache.
+/* SPDX-License-Identifier: MIT
+ * Test-build capture: poll a per-process file in the selected cache.
  * Capture encoding, not only queue commits, and stop after two seconds or
  * 256 command buffers. No injection or change to the game's shader compiler.
  */

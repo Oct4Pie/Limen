@@ -3,7 +3,7 @@
 
 Uses retained Mesa archives and compiles only one serializer translation unit and
 the test fixture. No Vulkan/Metal device or converter is created.
- SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT
 """
 import argparse
 import hashlib

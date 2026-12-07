@@ -5,7 +5,8 @@ someone helping you asks which graphics setting a game used.
 
 ## The short version
 
-Windows games can't run on macOS directly. Limen solves this in three steps:
+Windows games can't run on macOS directly, so Limen puts three things between
+them:
 
 1. **A small Linux computer inside your Mac.** Limen starts a lightweight
    virtual machine: a Linux system that runs in its own protected space, using
@@ -32,8 +33,8 @@ runs the ARM64 Linux system and provides its virtual devices: storage,
 network, graphics, input, sound and shared folders. Only that program has
 the permission to run a virtual machine.
 
-Decisions about games and graphics are made by the app and by Limen's
-launchers inside Linux, not by the virtual machine itself.
+The app and Limen's launchers inside Linux decide how each game runs and
+which graphics it uses. The virtual machine only provides the hardware.
 
 ### Linux and Windows games
 
@@ -48,9 +49,8 @@ Rosetta, and it doesn't depend on QEMU or UTM.
 Limen's Linux system is downloaded as a fixed, signed package and checked
 before it's installed. Your writable game disk is created separately, so
 games and saves survive updates to that package. Signed manifests tie each
-Linux component to its exact source revision and file hash. App signing,
-manifest checks and package checksums each protect a different part of the
-download.
+Linux component to its exact source revision and file hash, and package
+checksums cover the download itself.
 
 Developer access is off by default. Shared folders and the clipboard follow
 your settings. Games are treated as untrusted: the virtual machine and the
@@ -86,8 +86,8 @@ Limen may ask before changing one (see
 [App settings](USER_GUIDE.md#app-settings)). History records
 what each program actually used.
 
-A shorter route isn't automatically faster or more compatible. Which route is
-best depends on the game, its version and your Mac.
+A route with fewer layers isn't automatically faster or more compatible. The
+best route depends on the game, its version and your Mac.
 
 ### Defaults
 
@@ -115,7 +115,7 @@ earlier stay as they are.
 | Wine vkd3d / Venus / KosmicKrisp or MoltenVK | Direct3D 12 | Experimental | Wine's own, simpler Direct3D 12 translator |
 | WineD3D / Zink / KosmicKrisp | OpenGL, Direct3D 8–10 | Experimental | The default for OpenGL games |
 | Neptune / DXMT | Direct3D 11 | Experimental · Not recommended | Some scenes may draw incorrectly. Needs the default desktop graphics |
-| WineD3D / Zink | Direct3D 11 | Experimental · Not recommended | Slow in recent tests |
+| WineD3D / Zink | Direct3D 11 | Experimental · Not recommended | Slow |
 | Venus / KosmicKrisp, Venus / MoltenVK | Vulkan | Experimental | For Vulkan games; KosmicKrisp is the default, and Settings marks MoltenVK as the fallback |
 | WineD3D / VirGL / Apple OpenGL | OpenGL, Direct3D 8–11 | Experimental | Needs **OpenGL 4.1 · Apple OpenGL** desktop graphics |
 | WineD3D / VirGL / ANGLE | OpenGL, Direct3D 8, 9 and 11 | Troubleshooting | Older OpenGL games; needs **OpenGL 2.1 (Most compatible)** desktop graphics. Choose DXVK for newer Direct3D games |
@@ -127,7 +127,8 @@ What the status words mean:
   shows anything.
 - **Not recommended**: works for some games but has known problems. Limen
   never picks these by default.
-- **Troubleshooting**: there to help find where a problem is, not for playing.
+- **Troubleshooting**: for finding which layer causes a problem. Use another
+  route to play.
 - No route is marked stable yet.
 
 Settings only offers routes that work with your Mac and your current

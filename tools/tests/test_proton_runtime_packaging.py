@@ -35,6 +35,9 @@ shasum() {
     if test "${3:-}" = -c; then return 0; fi
     printf 'fixture-digest  fixture\\n'
 }
+python3() {
+    case "$1" in */tools/patch_identity.py) printf 'fixture-digest  fixture\\n' ;; *) command python3 "$@" ;; esac
+}
 """ + source[start:stop]
         self.lock = ("proton_revision=5b89db940e0ebe3a137a6009a3589232fe084c09\n"
                      "fex_revision=1cc4b93e7a71c883ec021b71359f136394dc1f3c\n"

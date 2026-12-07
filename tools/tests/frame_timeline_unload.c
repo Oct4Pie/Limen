@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT; */
+/* SPDX-License-Identifier: MIT */
 #define LFT_STREAM "unload-test"
 #include "../limen_frame_timeline.h"
 

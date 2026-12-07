@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Record the Foundation-only control required by msc_cache_identity.py.
 
- SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT
 """
 import argparse
 import hashlib

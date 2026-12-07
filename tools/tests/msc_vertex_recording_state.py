@@ -3,7 +3,7 @@
 
 Uses retained Mesa headers/static libraries. Never creates a Vulkan/Metal
 device, calls the converter, rebuilds Mesa, or measures recording time.
- SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT
 """
 import argparse
 import hashlib

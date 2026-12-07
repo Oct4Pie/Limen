@@ -24,7 +24,7 @@
 // Derived from Mesa src/poly/cl/tessellator.h at f5cb8ee032adabef599ae892ec4e42d796b84da9.
 // Rechecked bffd91947efc1932da99aca69fc540d6d4201b0c: algorithm unchanged;
 // only upstream heap alignment changed, and this fixture replaces that allocator.
-// Metal address spaces/bounded scratch adapter:
+// Metal address spaces/bounded scratch adapter.
 #include <metal_stdlib>
 using namespace metal;
 typedef uint uint32_t;

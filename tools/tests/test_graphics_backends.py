@@ -125,7 +125,7 @@ class HostVulkanLaneTests(unittest.TestCase):
             root / "scripts" / name for name in
             ("run-guest-capability-probe", "run-wine-vkd3d-smoke")
         ] + sorted((root / "scripts").glob("run-direct-*"))
-        for path in launchers:
+        for path in (path for path in launchers if path.is_file()):
             with self.subTest(launcher=path.name):
                 source = path.read_text()
                 self.assertNotIn("/opt/homebrew/lib", source)

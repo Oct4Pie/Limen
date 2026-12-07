@@ -52,7 +52,7 @@ class ControllerPlanTests(unittest.TestCase):
             MODULE.checked_plan(self.bundle, self.data_root)
 
     def test_other_task_results_cannot_be_used(self):
-        other = self.root / "build/results/runtime4-real-copy-20261003"
+        other = self.root / "build/results/runtime-copy"
         other.mkdir()
         self.write_root(other)
         with self.assertRaisesRegex(ValueError, "app-controller"):

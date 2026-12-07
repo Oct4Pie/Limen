@@ -9,8 +9,8 @@ in the all-Macs result. Daily senders aren't a count of individual people.
 
 ## How results are counted
 
-“Worked” means the game ended normally after at least two minutes. It describes
-the session outcome; a player's rating adds what the experience was like.
+"Worked" means the game ended normally after at least two minutes of play.
+A player's rating adds what the session was like.
 Frame-rate bands use the game's presentation timing; they aren't a count of
 frames displayed on the Mac.
 
@@ -21,6 +21,6 @@ Fails takes priority; an Issues share of 30% overrides Runs. Known blocking
 anti-cheat takes priority over these numbers. Below the sample floors, Limen
 shows **Not enough reports**. Interrupted sessions don't count as failures.
 
-These are community observations, not a guarantee that a game will work on
-your Mac. See [Games and compatibility](COMPATIBILITY.md) for Limen's graphics
+These are community observations, and a game may still behave differently
+on your Mac. See [Games and compatibility](COMPATIBILITY.md) for Limen's graphics
 support and [Using Limen](USER_GUIDE.md) for sharing and rating sessions.

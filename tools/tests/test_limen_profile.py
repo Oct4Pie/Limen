@@ -355,11 +355,11 @@ class CompareRules(unittest.TestCase):
                           game_worker_driver=[f'/{root}.app/Contents/Frameworks/libvulkan_kosmickrisp.dylib'],
                           game_worker_driver_sha256={'libvulkan_kosmickrisp.dylib': driver_hash},
                           game_worker_env={'VK_DRIVER_FILES': f'/{root}.app/Contents/Resources/icd.json'})
-        self.assertEqual(lp.compare_rules(copy('build14', 'k1'), copy('build15', 'k1')), ([], []))
-        refusals, _ = lp.compare_rules(copy('build14', 'k1'), copy('build15', 'k2'))
+        self.assertEqual(lp.compare_rules(copy('A', 'k1'), copy('B', 'k1')), ([], []))
+        refusals, _ = lp.compare_rules(copy('A', 'k1'), copy('B', 'k2'))
         self.assertEqual(len(refusals), 1)
         self.assertIn('driver differs', refusals[0])
-        refusals, _ = lp.compare_rules(copy('build14', 'k1'), copy('build15', 'k1', 'app2'))
+        refusals, _ = lp.compare_rules(copy('A', 'k1'), copy('B', 'k1', 'app2'))
         self.assertTrue(any('app_bundle differs' in r for r in refusals))
 
     def test_warnings(self):
@@ -603,7 +603,7 @@ class GuestMemory(unittest.TestCase):
                                                 compressed_mib=256, ram_used_mib=272))
         self.assertEqual(guest['graphics_memory_mib'], 2048)
         self.assertEqual(guest['psi']['some']['avg10'], 12.5)
-        self.assertEqual(guest['top'][0]['comm'], 'TmForever.exe')
+        self.assertEqual(guest['top'][0]['comm'], 'Game.exe')
 
     def test_problems(self):
         problems = ' | '.join(lp.guest_memory_problems(lp.guest_memory_breakdown(self.parsed)))
@@ -640,7 +640,7 @@ class MemoryCommand(unittest.TestCase):
                 lines = ['LIMEN_FREE_PAGE_REPORTING:reports=1:reported_bytes=1073741824:returned_bytes=1073741824:refused_bytes=0']
 
                 def identity(self):
-                    return dict(host={'model': 'Mac14,2'}, guest_app='steam_app_11020')
+                    return dict(host={'model': 'Mac1,1'}, guest_app='steam_app_480')
 
             def guest(session, remote, script, timeout=60):
                 self.assertIn('smaps_rollup', script)
@@ -689,7 +689,7 @@ def memory_result(**configured):
                 rates=dict(swapins_per_s=10.0, swapouts_per_s=20.0, decompressions_per_s=3000.0, compressions_per_s=1.0),
                 compressor_mib=dict(end=900.0), free_mib=dict(min=60.0), disk_free_gib=dict(min=5.0),
                 gpu_memory=dict(in_use_mib=700.0))
-    identity = dict(host={'model': 'Mac14,2'}, guest_app='steam_app_11020', display_size='1280x720',
+    identity = dict(host={'model': 'Mac1,1'}, guest_app='steam_app_480', display_size='1280x720',
                     game_worker_driver=['/a/libvulkan_kosmickrisp.dylib'], stack={'Selected stack': 'x'},
                     runtime='r', app_bundle='/A.app', game_worker_env={})
     return dict(kind='memory', host=host, identity=identity, configured=base,
@@ -838,10 +838,10 @@ class FrameAnalysis(unittest.TestCase):
     def test_window_choice(self):
         windows = lp.parse_window_tree((FIXTURES / 'xwininfo.txt').read_text())
         self.assertEqual(len(windows), 6)
-        self.assertEqual(windows[1], dict(id='0x600010', name='TrackMania Nations Forever', instance='tmforever.exe',
-                                          klass='steam_app_11020', width=1280, height=720))
+        self.assertEqual(windows[1], dict(id='0x600010', name='Example Game', instance='game.exe',
+                                          klass='steam_app_480', width=1280, height=720))
         self.assertEqual(windows[2]['name'], None)
-        ids = [w['id'] for w in lp.game_window_candidates(windows, 'steam_app_11020')]
+        ids = [w['id'] for w in lp.game_window_candidates(windows, 'steam_app_480')]
         self.assertEqual(ids, ['0x600010', '0x600030'])  # largest first, 1x1 IME window skipped
         self.assertEqual([w['id'] for w in lp.game_window_candidates(windows)], ['0x600010', '0x600030'])
         self.assertEqual(lp.game_window_candidates(windows, 'steam_app_1'), [])
@@ -873,10 +873,10 @@ class FrameAnalysis(unittest.TestCase):
 
             class FakeSession:
                 warnings, session = [], Path(raw)
-                display = [dict(app_name='steam_app_11020')]
+                display = [dict(app_name='steam_app_480')]
 
                 def identity(self):
-                    return dict(host={'model': 'Mac14,2'})
+                    return dict(host={'model': 'Mac1,1'})
             args = argparse.Namespace(from_png=None, window=None, window_class=None, count=2, interval=0.5,
                                       reference=str(reference), tolerance=0, out=str(out), name=None, label='m2',
                                       json=None)
@@ -889,7 +889,7 @@ class FrameAnalysis(unittest.TestCase):
             self.assertEqual(calls[1][5:], ['0x600010', '0x600030'])
             first, second = result['frames']
             self.assertEqual((first['window_class'], first['stats']['black'], first['stats']['isolated_black']),
-                             ('steam_app_11020', 1, 1))
+                             ('steam_app_480', 1, 1))
             self.assertEqual(first['reference']['differing'], 1)
             self.assertTrue((out / 'frame-1.png').is_file() and (out / 'diff-1.png').is_file())
             self.assertEqual(lp.read_png(out / 'frame-1.png')[2][0], 30)  # red channel from BGRX

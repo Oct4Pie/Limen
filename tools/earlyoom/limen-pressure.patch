@@ -1,9 +1,13 @@
 Subject: [LOCAL] earlyoom 1.9.0: PSI relief and comm-only diagnostics
  
-Enable only via LIMEN_EARLYOOM_PSI=1 / LIMEN_EARLYOOM_NO_CMDLINE=1.
-LIMEN_EARLYOOM_SAFE_DESKTOP=1 also exempts native desktop/Steam executables.
-Limen policy lives in the separately hashed limen-pressure.h. License: MIT
-(same as earlyoom).
+earlyoom 1.9.0 has no PSI trigger, and fill_informative_fields reads
+cmdline before a kill. That read can block behind FEX's mmap lock. Enable
+only via LIMEN_EARLYOOM_PSI=1 / LIMEN_EARLYOOM_NO_CMDLINE=1.
+LIMEN_EARLYOOM_SAFE_DESKTOP=1 also exempts native desktop/Steam
+executables. Limen policy lives in the separately hashed limen-pressure.h.
+ 
+Upstream: https://github.com/rfjakob/earlyoom/releases/tag/v1.9.0 License: MIT (same
+as earlyoom).
  
 --- a/main.c
 +++ b/main.c

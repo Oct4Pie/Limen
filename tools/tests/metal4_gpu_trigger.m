@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT. */
+/* SPDX-License-Identifier: MIT */
 #define LIMEN_KK_TEST_GPU_TRIGGER 1
 #include "limen_gpu_trigger.h"
 #include <assert.h>

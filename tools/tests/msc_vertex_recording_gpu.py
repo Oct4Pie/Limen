@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Scoped MSC-B3 GPU snapshots. Preparation never builds or submits work.
+"""Scoped MSC vertex-recording GPU snapshots. Preparation never builds or submits work.
+Each native build and GPU execution phase needs explicit authorization.
 """
 import argparse
 import hashlib

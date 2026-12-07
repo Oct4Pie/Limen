@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * Output check for MSC fragment admission (patch 0216).
  *
  *   msc-fragment-admission retype   vert.spv retype.frag.spv

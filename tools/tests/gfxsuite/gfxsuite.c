@@ -10,8 +10,7 @@
  * difference between two drivers points at one piece of driver code.
  * Version 2: initialized attachments, explicit dependencies, optional GPU
  * progress timestamps and an untimed output checksum. --validate renders
- * visible diagnostic geometry; it is never a performance sample.
- * */
+ * visible diagnostic geometry; it is never a performance sample. */
 #include <vulkan/vulkan.h>
 #include <time.h>
 #include <stdio.h>

@@ -101,29 +101,29 @@ Limen shows "Choose Another Proton Version".
 
 ### What to expect
 
-- **First launches are slow.** A game's graphics (its *shaders*) are prepared
-  the first time they're used. A game can take minutes to reach its menu and
-  can stutter in new areas. Later launches are usually faster, but a second
-  launch isn't guaranteed to be fully prepared.
-- **Let Steam's "Processing Vulkan shaders" finish when you can.** It prepares
+- First launches are slow. A game's graphics (its *shaders*) are prepared
+  the first time they're used, so a game can take minutes to reach its menu
+  and can stutter in new areas. Later launches are usually faster, though a
+  second launch may still not be fully prepared.
+- Let Steam's "Processing Vulkan shaders" finish when you can. It prepares
   graphics before you play, so there are fewer pauses later. Large downloads
   can take a long time; **Skip** starts the game sooner but may stutter more.
   See [Troubleshooting](TROUBLESHOOTING.md#steams-processing-vulkan-shaders-is-extremely-slow-or-stuck-at-0).
-- **Steam Launch Options work.** You can set options for one game in Steam's
-  **Launch Options** box, for example `VKD3D_FEATURE_LEVEL=12_1 %command%`
+- Steam's **Launch Options** box works for setting options for one game, for
+  example `VKD3D_FEATURE_LEVEL=12_1 %command%`
   (see [Troubleshooting](TROUBLESHOOTING.md#gpu-not-supported-or-direct3d-12-feature-level-12_1-required)).
-  Options that would switch a game's graphics setting are ignored; use the
-  game's [App settings](#app-settings) in Limen.
-- **Anti-cheat games are not expected to work.** See
+  Limen ignores options that would switch a game's graphics setting; use the
+  game's [App settings](#app-settings) instead.
+- Games with anti-cheat are not expected to work. See
   [Games that are unlikely to work](COMPATIBILITY.md#games-that-are-unlikely-to-work).
-- **Controllers.** Connect an Xbox, DualSense or MFi controller to your Mac
-  with Bluetooth or USB, then bring Limen's window to the front. Limen passes
-  up to four controllers to Steam and games while its window is active; check
-  Steam → **Settings** → **Controller**. If one doesn't appear, disconnect it
-  and connect it again. Vibration isn't supported yet.
-- **Linux versions of games (optional).** Settings → General → **Linux Games**
-  → **Download** adds support for running a game's Linux version instead. In
-  that game's settings, **Version** then offers **Linux**. **Windows
+- To use a controller, connect an Xbox, DualSense or MFi controller to your
+  Mac with Bluetooth or USB, then bring Limen's window to the front. Limen
+  passes up to four controllers to Steam and games while its window is active;
+  check Steam → **Settings** → **Controller**. If one doesn't appear,
+  disconnect it and connect it again. Vibration isn't supported yet.
+- Some games also have a Linux version. Settings → General → **Linux Games**
+  → **Download** adds optional support for running it instead; that game's
+  settings then offer **Linux** under **Version**. **Windows
   (Recommended)** stays the default.
 
 ### Wait for graphics preparation before a game starts
@@ -192,11 +192,11 @@ Use the buttons at the top to show **All**, **Installed**, **Recent** or
 Type in **Search** (**Command–F**) to find a game by name.
 
 Click a cover to see its details on the right: when you last played it, your
-total play time, its size and its graphics. **Play**, the play button that
-appears on a cover when you point at it or select it, Return or a
-double-click starts it. If Limen isn't running
-yet, **Play** starts it first; apps you added yourself need Limen to be
-running. The arrow keys move between covers.
+total play time, its size and its graphics. To start it, choose **Play**,
+press Return, double-click the cover, or click the play button that appears
+on a cover when you point at it or select it. If Limen isn't running yet,
+**Play** starts it first; apps you added yourself need Limen to be running.
+The arrow keys move between covers.
 
 Right-click a cover, or use the **…** button, for **Add to Favorites**,
 **History…**, **Windows Components…**, **Show Logs in Finder** and
@@ -219,10 +219,9 @@ Select a game in the Library and choose **App Settings…** to open its
 **App Settings**. Changes apply the next time the game starts. If it's
 running, the window says so.
 
-Limen slows frame production by default when Home is hidden or minimized
-and the guest runtime supports background pacing. Turn on **Keep full
-speed in background** for a game that needs to keep running at full speed
-while Home is hidden.
+By default, Limen slows a game's frame rate while Home is hidden or
+minimized, if the installed Linux runtime supports it. Turn on **Keep full
+speed in background** for a game that needs full speed while Home is hidden.
 
 - **Graphics** lists the kinds of graphics the game was seen using. Each menu
   starts on **Default**, which names what the game uses now, for example
@@ -247,8 +246,8 @@ Limen prefers players' working settings once they have at least 20 sessions,
 then its tested list, then smaller public results. It ignores settings that
 this version or your Mac can't use, and routes that failed for this game on
 your Mac. Without a recommendation, the game uses your global settings.
-Frame-rate bands describe reported sessions; reaching a menu doesn't prove
-that a game plays well for a whole session.
+Frame-rate bands come from reported sessions. A game that reaches its menu
+may still not play well for a whole session.
 
 **Reset to Defaults** removes this game's changes. Your saves and Windows
 setup stay. These settings also apply to Windows programs started outside
@@ -281,11 +280,12 @@ available. A game started before preparation finishes runs normally.
 
 When a matching package exists, the game's Library detail shows **Preparing
 shaders…** with a percentage, **Shaders ready**, or **Shaders partly ready**.
-No label appears when there isn't a matching package. Ready means the package
-finished preparing, not that it covers every scene. New areas can still need
-shaders. Packages match the game's build and graphics settings; changing them
-can require more preparation. Only signed packages prepared and checked by
-Limen's curator are used. Final preparation happens on your Mac.
+No label appears when there isn't a matching package. **Shaders ready** means
+the package finished preparing. It may not cover every scene, and new areas
+can still need shaders. Packages match the game's build and graphics
+settings, so changing either can require more preparation. Limen uses only
+signed packages that its curator prepared and checked, and does the final
+preparation on your Mac.
 
 The first packages cover captured startup shaders for Warframe, Resident Evil
 Revelations Demo, Shadow of the Tomb Raider Trial, Detroit Demo, Black Myth's
@@ -357,10 +357,12 @@ ends. When something goes wrong (a game crashes, hangs or doesn't start, its
 graphics stop working or aren't supported, or Limen or its Linux system quits
 unexpectedly), Limen also sends a short problem note right away: the kind of
 problem, the game, its graphics settings and versions, never logs or text. If
-you're offline, it's sent later, and each problem is sent once. Summaries carry no account details, serial numbers, file names or logs,
-and the service keeps no addresses. They include your chip family, a rounded
-memory class, macOS major version, coarse performance conditions and Limen's
-health and shader-wait counts. Missing measurements stay empty. To limit
+you're offline, it's sent later, and each problem is sent once. Summaries
+carry no account details, serial numbers, file names or logs, and the service
+keeps no addresses. They include your chip family, a rounded
+memory class, macOS major version, coarse performance conditions, the
+graphics that actually ran, CPU, GPU and memory use by Limen and the game, and
+Limen's health and shader-wait counts. Missing measurements stay empty. To limit
 misuse, it turns your internet address into an anonymous code that changes
 every day. Totals for each game, such as which settings work and how often it
 crashes, are public once at least five sessions from at least three senders
@@ -441,23 +443,23 @@ program.
 
 ## Display, full screen and Retina
 
-- **Resizing**: with **Window resizing** set to **Match Window Size** (the
+- Resizing: with **Window resizing** set to **Match Window Size** (the
   default), drag the edge of the Limen window and the desktop changes to match
   when you let go. With **Fixed Resolution**, the desktop keeps the
   **Resolution** you chose and the window can't be resized.
-- **Full-screen games**: resizing the Mac window scales the picture while the
+- Full-screen games: resizing the Mac window scales the picture while the
   game keeps its own display mode. When a game changes mode, your window keeps
   its size and black bars keep the picture's shape. The desktop follows the
   window again after the game leaves full screen.
-- **Game windows larger than the desktop**: a game window too big to fit
+- Game windows larger than the desktop: a game window too big to fit
   below the desktop bar with its title bar opens full screen, so nothing is
   cut off. Smaller game windows keep their title bar. To play in a window,
   choose a smaller window size in the game, or make the Limen window larger
   first. A game you switch back to windowed stays windowed.
-- **Full screen**: choose **View → Toggle Full Screen** (Control–Command–F) or
+- Full screen: choose **View → Toggle Full Screen** (Control–Command–F) or
   **Full Screen** in the toolbar. The Mac menu bar, Dock and toolbar hide.
   **Start in** can open Limen in full screen.
-- **Picture in Picture**: choose **View → Enter Picture in Picture**
+- Picture in Picture: choose **View → Enter Picture in Picture**
   (Control–Command–P). The window shrinks to a corner, floats above other apps
   on every Space and shows the whole desktop. The desktop keeps its
   resolution. Clicks and keys still work; the mouse isn't captured. Drag the
@@ -466,10 +468,10 @@ program.
   bar to make it see-through. Exit with the bar's button or **View → Exit Picture in
   Picture**; the window returns to its earlier size and full screen.
   Size, position and opacity are kept for next time.
-- **Retina**: **Interface scale** → **Retina (2×)** makes text and controls
+- Retina: **Interface scale** → **Retina (2×)** makes text and controls
   sharper. A game's own resolution and scaling can differ. **Standard (1×)**
   is the default.
-- **Refresh rate**: **Display refresh** (30, 60 or 120 Hz) applies right away.
+- Refresh rate: **Display refresh** (30, 60 or 120 Hz) applies right away.
   It doesn't change your Mac display's own setting.
 - Limen shows one desktop in one window; multiple displays aren't supported.
 
@@ -495,8 +497,8 @@ buttons and horizontal scrolling work too.
 
 Switching to another Mac app also gives the mouse and keyboard back.
 
-**How Mac keys work in the desktop**: Command acts as Ctrl, Option acts as
-Alt, and Control stays Control, so Command–C and Command–V copy and paste.
+In the desktop, Command acts as Ctrl, Option acts as Alt, and Control stays
+Control, so Command–C and Command–V copy and paste.
 No Mac key sends the Windows key; use **Desktop** and **Windows** in the
 toolbar instead. Limen's own shortcuts (Command–, Command–L, Command–Q) stay
 with the Mac app.
@@ -539,7 +541,7 @@ always need your approval, and Limen never installs an update by itself.
 
 To update, replace Limen in Applications with the new version and open it.
 If the new version brings new supporting software, Limen shows
-"Updating Limen…" and updates your game disk **in place**: your home folder,
+"Updating Limen…" and updates your game disk in place: your home folder,
 Steam, installed games and saves stay. Large disks can take several minutes;
 don't quit during the update. If an update is interrupted, Limen finishes or
 repairs it the next time it opens. Updates never touch your games, but keep your own
@@ -552,14 +554,15 @@ it once the updated disk has started and shut down cleanly. There is no
 
 ## Disk space
 
-- The game disk starts at about **34 GB**. To make room for more games,
+- The game disk starts at 34 GB or more, depending on the size of your
+  Mac's drive (see **Disk size** below). To make room for more games,
   choose a larger **Disk size** in Settings → General before installing them.
   It applies the next time Limen starts.
-- The disk file only uses the Mac space that's actually filled, not its full
-  size, so its size can be more than your Mac has free, up to the size of
-  your Mac's drive. Growing it needs just 1 GB free on your Mac. Space freed
-  inside the desktop is returned to your Mac over time.
-- The disk can **only grow**; it can't be made smaller.
+- The disk file uses only as much Mac space as it has filled, so its size
+  can be more than your Mac has free, up to the size of your Mac's drive.
+  Growing it needs just 1 GB free on your Mac. Space freed inside the desktop
+  is returned to your Mac over time.
+- The disk can only grow; it can't be made smaller.
 - Limen warns you when less than about 2 GB is free on your Mac. At about
   1 GB free it pauses and says "Your Mac is almost out of space," so your Mac
   keeps room to work. Free up space and choose **Resume**.
@@ -636,7 +639,7 @@ Privacy. Hover over an unavailable control for a short explanation.
 | **Internet access** | Network access for games, downloads and the browser. On by default. Next start. | Turn off to play offline. |
 | **Sound** | Plays the desktop's sound through your Mac. On by default. Next start. | Turn off to rule out sound problems. |
 | **Clipboard** | Shares copied text; see [Shared folders and clipboard](#shared-folders-and-clipboard). **Off** by default. | To copy and paste between your Mac and the desktop. |
-| **Disk size** | The largest size the game disk can grow to. It starts at 32 GB on a 256 GB Mac, 64 GB on 512 GB and 128 GB on 1 TB or more, and only uses space as games fill it. Type a size in GB or TB, or use the arrows. | When games need more room. You can't make it smaller later. |
+| **Disk size** | The largest size the game disk can grow to. It starts at 34 GB on a 256 GB Mac, 69 GB on 512 GB and 137 GB on 1 TB or more, and only uses space as games fill it. Type a size in GB or TB, or use the arrows. | When games need more room. You can't make it smaller later. |
 | **Keep a backup before updates** | Keeps one copy of the game disk during an update, removed after Limen next shuts down normally. Off by default. | If you want an extra copy while updating. |
 | **Free up space** | **Delete Backup** removes the update backup; **Free Up Space…** removes older versions of the disk. | To get Mac space back after an update. |
 | **Cleanup** | **Retry Cleanup** runs storage cleanup again. | Only if cleanup reported a problem. |
@@ -683,8 +686,8 @@ you if it does.
 
 ### Advanced
 
-**Compatibility** options apply to **every game**, not just one. Changes
-apply to apps you start from then on; **Frame buffering** applies right away.
+**Compatibility** options apply to every game. Changes apply to apps you
+start from then on; **Frame buffering** applies right away.
 To change one game only, use the same choices under **Advanced** in
 that game's [App settings](#app-settings), or its Steam
 **Launch Options**, for example `VKD3D_FEATURE_LEVEL=12_1 %command%`; launch

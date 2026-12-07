@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: MIT. CPU-only request controls. */
+/* SPDX-License-Identifier: MIT
+ * CPU-only request controls. */
 #include <vulkan/vulkan.h>
 #include "limen_host_compilation_policy.h"
 #include <assert.h>

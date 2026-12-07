@@ -86,7 +86,7 @@ class MenuTests(unittest.TestCase):
         self.assertTrue(menu.rstrip().endswith("}"))
 
     def test_a_grouped_window_can_be_hidden_or_closed_on_its_own(self):
-        """0.1.71 acceptance gap: a two-window group had no per-window actions."""
+        """A two-window group offers per-window actions."""
         DOCK.request = FakeBridge([
             window(IDS[0], "First window"),
             window(IDS[1], "Second window", active=True),

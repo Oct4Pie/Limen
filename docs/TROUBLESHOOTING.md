@@ -33,9 +33,9 @@ setting* are explained in [Using Limen](USER_GUIDE.md).
 Check your internet connection and free storage, then choose **Try Again**
 (or **Resume**, if you paused setup). Limen keeps the part you've already
 downloaded and continues from there; if it can't, it starts a new download by
-itself. You don't need
-to remove your games or start over. Keep Limen open while it checks the
-download, and open **Details…** if the same problem returns.
+itself. You don't need to remove your games or start over. Keep Limen open
+while it checks the download, and open **Details…** if the same problem
+returns.
 
 An update may spend a few minutes preparing files after downloading. Leave
 Limen open. If it can't reuse an earlier download, it downloads a full copy;
@@ -106,8 +106,8 @@ game, and check before changing the next.
 **Cold-scene effects** only suits games, which redraw the whole picture every
 frame, so a skipped effect comes back a frame later. The desktop, browser,
 Files and Steam's own window always draw everything. If part of one of those
-stays blank until the pointer moves over it, that's a fault to report, not a
-setting to change.
+stays blank until the pointer moves over it, please report it; no setting
+fixes that.
 
 ### The first launch is very slow, or the game stutters at first
 
@@ -115,21 +115,20 @@ The first time a game uses a piece of graphics (a *shader*), Limen has to
 prepare it. A first launch can take minutes before the menu appears: one
 Direct3D 12 game took about 20 minutes and ignored input meanwhile. New areas
 stutter while their graphics are prepared. Later launches reuse that work
-and are much faster. Let the first launch finish rather than force-quitting
-it.
+and are much faster, so don't force-quit a slow first launch.
 
 If a matching package exists, leave **Download Prepared Shaders** on and look
 for **Shaders ready** in the Library before starting the game. **Shaders partly
 ready** means preparation didn't finish; the game can still prepare what it
 needs normally. A game update or changed graphics setting can need new work.
 An empty shader label means there isn't a matching package yet. See
-[Prepared shaders](USER_GUIDE.md#prepared-shaders). Shared recordings are private
-inputs for the curator, not an instant public package.
+[Prepared shaders](USER_GUIDE.md#prepared-shaders). Recordings you share can
+help build a later package; they don't become one straight away.
 
 Log-only driver rebuilds keep prepared work. A change to shader generation,
 the converter or the guest runtime can require preparation again. Limen also
-saves pending Metal work during compilation, so a game crash can retain useful
-progress; this doesn't guarantee that the next launch needs no new shaders.
+saves pending Metal work during compilation, so a game crash can keep some
+progress, though the next launch may still need new shaders.
 
 ### Graphics preparation counts in History
 
@@ -140,8 +139,6 @@ high count doesn't mean every item caused a pause. Missing counts stay
 
 ### A game is much slower than it should be
 
-If frame pacing regresses on a runtime with deadline waits, test `LIMEN_DEADLINE_WAIT=0 %command%` in the game's Steam **Launch Options**.
-
 - **Cold-scene effects** reduces freezes in new scenes by skipping effects
   while they're prepared. If effects stay missing, set it to **Off** and
   restart the game. **Protect one-off effects** keeps some effects at the cost
@@ -149,8 +146,8 @@ If frame pacing regresses on a runtime with deadline waits, test `LIMEN_DEADLINE
 - **Skip visibility-tested effects** can reduce more pauses but may briefly
   hide objects. It's off by default except for Warframe. Turn it off and
   restart if objects stay missing.
-- Keep **Extra shader preparation** off. In testing, both **On** and **Auto**
-  added stutter.
+- Keep **Extra shader preparation** off. Both **On** and **Auto** can add
+  stutter.
 - Check the game's Steam **Launch Options** (Properties → **General**) for
   leftover logging options such as `PROTON_LOG=1`, `VKD3D_DEBUG=…`,
   `DXVK_LOG_LEVEL=…`, `WINEDEBUG=…` or `+fex`. They can make a game several
@@ -158,6 +155,8 @@ If frame pacing regresses on a runtime with deadline waits, test `LIMEN_DEADLINE
   [diagnostics mode](USER_GUIDE.md#diagnostics-mode-for-one-game) when you need
   logs.
 - Check that Settings → Advanced → **Detailed app logs** is off.
+- If frame pacing got worse with a runtime that has frame deadline waits, try
+  `LIMEN_DEADLINE_WAIT=0 %command%` in the game's Steam **Launch Options**.
 - Lower the game's resolution and graphics quality, close other demanding Mac
   apps, and make sure your Mac has free storage.
 
@@ -178,15 +177,15 @@ diagnostics log.
 
 ### "GPU not supported" or "Direct3D 12 feature level 12_1 required"
 
-Limen tells Direct3D 12 games the truth about what your Mac supports:
+Limen reports to Direct3D 12 games what your Mac actually supports:
 **feature level 12_0** with the default **Direct3D 12 compatibility** setting,
 or 11_1 with it off. Games that require 12_1 or 12_2 refuse to start, often
 saying your graphics card isn't supported. The FINAL FANTASY XVI demo, for example, asks for 12_2, then
 12_1, and then shows "GPU not supported".
 
-You can make the game believe a higher level is available. This is a
-**pretence**: effects your Mac can't do are silently dropped or make the game
-fail later, so it may draw wrongly or crash. Try it for one game in Steam:
+You can make the game believe a higher level is available. Effects your Mac
+can't do are then silently dropped or make the game fail later, so it may draw
+wrongly or crash. Try it for one game in Steam:
 
 1. In Steam, right-click the game → **Properties** → **General**.
 2. In **Launch Options**, enter:
@@ -206,7 +205,7 @@ VKD3D_FEATURE_LEVEL=12_1 VKD3D_SHADER_MODEL=6_6 %command%
 ```
 
 Settings → Advanced also has **Direct3D 12 feature level** and
-**Direct3D 12 shader model 6.6**, but those apply to **every** game; the
+**Direct3D 12 shader model 6.6**, but those apply to every game; the
 game's **App Settings** has the same choices under **Advanced** for that
 game only. Launch options win over Settings. A shader that really uses
 64-bit atomic operations still fails, because Metal doesn't support them.
@@ -226,8 +225,8 @@ off.
 
 ### Game intro videos don't play
 
-Video support differs between games, desktop browsers and Steam. A video
-working in one doesn't guarantee it will work in another. Skip the video if
+Video support differs between games, desktop browsers and Steam, so a video
+that plays in one may not play in another. Skip the video if
 the game allows it; include the game name and whether picture or sound is
 missing when reporting the problem. DRM-protected streaming isn't supported.
 
@@ -237,8 +236,8 @@ Online games protected by anti-cheat are not expected to work, and some
 reviewed games start in an offline-practice mode. See
 [Games that are unlikely to work](COMPATIBILITY.md#games-that-are-unlikely-to-work).
 If community anti-cheat data marks a game as blocked, its **App Settings** says
-“This game's anti-cheat may stop it from running in Limen.” This warning isn't
-a claim that an unmarked game works or that protected online play is safe.
+"This game's anti-cheat may stop it from running in Limen." A game without
+this warning may still fail, and protected online play may still be unsafe.
 
 ### Windows installers and components
 
@@ -260,25 +259,25 @@ own Java launch options take priority.
 
 ### Full-screen games pause for about a second at a time
 
-Some older full-screen games (GTA IV was the test case) freeze for about a
-second at intervals. Windowed mode (often Alt+Enter, which is Option+Enter on
+Some older full-screen games, such as GTA IV, freeze for about a second at
+intervals. Windowed mode (often Alt+Enter, which is Option+Enter on
 your Mac keyboard) is smoother but not fully fixed.
 
 ### Known problems with specific games
 
-- **Path of Exile** can fail in Vulkan mode and switch to DirectX11 while its
+- Path of Exile can fail in Vulkan mode and switch to DirectX11 while its
   Renderer label still says Vulkan. In the game's **Options → Graphics**,
   select **DirectX11** under **Renderer**, then **Save** and restart the game.
   Changing Limen's Direct3D 11 graphics setting doesn't choose the game's API.
-- **Warframe** shows evenly spaced horizontal bands over large, steeply angled
+- Warframe shows evenly spaced horizontal bands over large, steeply angled
   surfaces that move as the camera turns, with both Direct3D 11 and 12. There
   is no workaround yet.
-- **Warframe on Direct3D 12** can lose keyboard input; Direct3D 11 works.
+- Warframe on Direct3D 12 can lose keyboard input; Direct3D 11 works.
   Separately, the first couple of key presses after a program starts can go
   missing. Click into the game window and try again.
-- **GTA IV**'s Rockstar launcher doesn't start with the DXMT graphics setting.
+- GTA IV's Rockstar launcher doesn't start with the DXMT graphics setting.
   Use the default.
-- **Dota 2** stays around 90 frames per second in a match. The cause isn't
+- Dota 2 stays around 90 frames per second in a match. The cause isn't
   known yet.
 
 ## Steam
@@ -393,7 +392,8 @@ the window.
 
 The desktop's browser draws about five times slower than a browser on macOS,
 can't use the graphics card for web graphics, and plays video without
-hardware help. It's fine for reading and downloads, not for heavy web apps.
+hardware help. It's fine for reading and downloads but too slow for heavy web
+apps.
 
 ### No sound
 
@@ -529,10 +529,10 @@ what each folder holds, including Limen's own logs.
 
 ### 3. Make a report
 
-An early exit without a game frame is recorded as a launch failure. A nonzero
-game exit is a game failure even when Windows supplies no exception code.
-Stopping Limen deliberately remains an interruption. These outcomes help the
-anonymous compatibility totals distinguish a refusal to start from normal play.
+The anonymous compatibility totals count a game that exits before showing a
+frame as a launch failure, and a nonzero game exit as a game failure even
+when Windows gives no exception code. Stopping Limen yourself counts as an
+interruption.
 
 When a game stops responding, its graphics stop working, it runs out of memory,
 or Limen quit unexpectedly last time, Limen shows a short notice with

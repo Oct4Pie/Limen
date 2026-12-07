@@ -76,8 +76,10 @@ HOST_ONLY = (
     "crates/limen-renderer/", "crates/limen-render-sandbox/", "crates/limen-host-tools/",
     "docs/", "tools/tests/", "scripts/build-macos-app", "scripts/build-runtime-package",
     "tools/build_cache.py", "tools/macos_distribution.py",
-    "README.md", "AGENTS.md",
+    "README.md",
 )
+# Contributor notes, in any directory.
+HOST_ONLY_NAMES = ("AGENTS.md",)
 
 
 def runtime_input_changes(commit: str, root: Path = ROOT) -> list[str]:
@@ -91,7 +93,8 @@ def runtime_input_changes(commit: str, root: Path = ROOT) -> list[str]:
     # root are not inputs.
     changed |= {path for path in git("ls-files", "--others", "--exclude-standard")
                 if path.startswith(("guest/", "scripts/", "tools/", "config/", "patches/", "crates/"))}
-    return sorted(path for path in changed if path and not path.startswith(HOST_ONLY))
+    return sorted(path for path in changed if path and not path.startswith(HOST_ONLY)
+                  and path.rsplit("/", 1)[-1] not in HOST_ONLY_NAMES)
 
 
 def reuse_allowed(environ=os.environ) -> bool:

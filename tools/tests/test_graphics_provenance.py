@@ -12,7 +12,6 @@ protect_guest_tests()
 
 
 import copy
-import hashlib
 from pathlib import Path
 import re
 import tempfile
@@ -32,9 +31,9 @@ class GraphicsProvenanceTests(unittest.TestCase):
             self.assertTrue(any(name.startswith(prefix) for name in names), prefix)
         with tempfile.TemporaryDirectory() as directory:
             lock = Path(directory) / 'build.lock'
-            lock.write_text('\n'.join(gate.sha(p) for p in required))
+            lock.write_text('\n'.join(gate.pid(p) for p in required))
             gate.check_lock('kosmickrisp', lock, required)
-            lock.write_text('\n'.join(gate.sha(p) for p in required if not p.name.startswith('0183')))
+            lock.write_text('\n'.join(gate.pid(p) for p in required if not p.name.startswith('0183')))
             with self.assertRaisesRegex(ValueError, '0183'):
                 gate.check_lock('kosmickrisp', lock, required)
 
@@ -54,7 +53,7 @@ class GraphicsProvenanceTests(unittest.TestCase):
             expected = re.search(r'^' + variable + r'_sha256=([a-f0-9]{64})$', source, re.MULTILINE)
             path = gate.ROOT / relative
             if expected and path.is_file():
-                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), expected[1], relative)
+                self.assertEqual(gate.pid(path), expected[1], relative)
                 checked += 1
         self.assertGreaterEqual(checked, 5)
 
@@ -74,10 +73,10 @@ class GraphicsProvenanceTests(unittest.TestCase):
         required = gate.recipe_patches('build-venus-guest')
         with tempfile.TemporaryDirectory() as directory:
             lock = Path(directory) / 'build.lock'
-            lock.write_text('\n'.join(gate.sha(p) for p in required if p.name[:4] != '0018'))
+            lock.write_text('\n'.join(gate.pid(p) for p in required if p.name[:4] != '0018'))
             with self.assertRaisesRegex(ValueError, '0018-venus-constructor-errors'):
                 gate.check_lock('venus', lock, required)
-            lock.write_text('\n'.join(gate.sha(p) for p in required))
+            lock.write_text('\n'.join(gate.pid(p) for p in required))
             record = gate.check_lock('venus', lock, required)
             self.assertEqual(len(record['patches']), len(required))
 
@@ -101,7 +100,7 @@ class GraphicsProvenanceTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'current renderer')
             lock = root / 'limen-artifacts.lock'
-            lock.write_text('\n'.join(f'{gate.sha(p)}  {p}' for p in paths)
+            lock.write_text('\n'.join(f'{gate.pid(p)}  {p}' for p in paths)
                             + '\n' + '0' * 64 + '  lib/EGL.framework/Versions/A/EGL\n')
             self.assertEqual(len(gate.check_renderer_artifacts(lock, root)), 2)
             paths[0].write_bytes(b'changed renderer')
@@ -112,7 +111,7 @@ class GraphicsProvenanceTests(unittest.TestCase):
         pin = gate.re.search(r'guest_mesa_stable_revision=(\w+)',
                             (gate.ROOT / 'config/guest-mesa-stable.env').read_text())[1]
         def patches(builder, excluded):
-            return [{'id': p.name, 'sha256': gate.sha(p)}
+            return [{'id': p.name, 'sha256': gate.pid(p)}
                     for p in gate.recipe_patches(builder) if p.name[:4] not in excluded]
         record = {'schema_version': 1, 'components': {
             'venus': {'source_revision': pin, 'patches': patches('build-venus-guest', ('0010',))},
@@ -152,7 +151,7 @@ class GraphicsProvenanceTests(unittest.TestCase):
         pin = gate.re.search(r'guest_mesa_stable_revision=(\w+)',
                             (gate.ROOT / 'config/guest-mesa-stable.env').read_text())[1]
         def patches(builder, excluded):
-            return [{'id': p.name, 'sha256': gate.sha(p)}
+            return [{'id': p.name, 'sha256': gate.pid(p)}
                     for p in gate.recipe_patches(builder) if p.name[:4] not in excluded]
         base = {'schema_version': 1, 'components': {
             'venus': {'source_revision': pin, 'patches': patches('build-venus-guest', ('0010', '0007', '0008'))},
@@ -184,7 +183,7 @@ class GraphicsProvenanceTests(unittest.TestCase):
                 omitted = profile_only - profile
                 wanted = [p for p in all_paths if p.name not in omitted]
                 record['components']['proton'] = {'source_revision': revision,
-                    'patches': [{'id': p.name, 'sha256': gate.sha(p)} for p in wanted]}
+                    'patches': [{'id': p.name, 'sha256': gate.pid(p)} for p in wanted]}
                 gate.check_guest_record(record)
                 for name in ({p.name for p in wanted if p.name[:4] in ('0010', '0011', '0012')} | profile):
                     old = copy.deepcopy(record)
@@ -195,7 +194,7 @@ class GraphicsProvenanceTests(unittest.TestCase):
                 for name in omitted:
                     wrong = copy.deepcopy(record)
                     other = next(p for p in all_paths if p.name == name)
-                    wrong['components']['proton']['patches'].append({'id': other.name, 'sha256': gate.sha(other)})
+                    wrong['components']['proton']['patches'].append({'id': other.name, 'sha256': gate.pid(other)})
                     with self.assertRaisesRegex(ValueError, 'different source pin'):
                         gate.check_guest_record(wrong)
 

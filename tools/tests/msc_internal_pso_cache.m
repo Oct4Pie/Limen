@@ -1,5 +1,5 @@
 /*
- * C2 correctness probe using the production bridge translation unit and the
+ * Correctness probe using the production bridge translation unit and the
  * generated libkk tables. Run each mode in a fresh process; no timing claims.
  * SPDX-License-Identifier: MIT
  */

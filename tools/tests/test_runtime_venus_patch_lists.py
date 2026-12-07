@@ -4,7 +4,7 @@
 checks a reused Venus build against its own list and writes another list into
 the seed's provenance manifest, which the package step compares with the
 builder. A patch added to the builder but not to both runtime lists fails the
-package step after a full runtime build.
+package step only after a full runtime build.
 """
 from pathlib import Path
 import re

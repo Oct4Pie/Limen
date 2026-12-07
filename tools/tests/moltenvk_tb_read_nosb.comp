@@ -1,6 +1,6 @@
 // Limen variant of fxgl/steamac 6ef3992 host/moltenvk/repro/shaders/tb_read.comp (Apache-2.0).
 // The SSBO-array arrayLength word is a constant: that read hits a pre-existing robust2
-// descriptor-array MSL error (patches/moltenvk/candidates/0025), not the texel offsets tested here.
+// descriptor-array MSL error in MoltenVK, not the texel offsets tested here.
 #version 450
 // Texel buffer views at offsets that are not 16-byte aligned (single texel alignment, required by vkd3d-proton),
 // in an argument buffer descriptor set (texel_buffer.c). Output words in order, see texel_buffer.c.

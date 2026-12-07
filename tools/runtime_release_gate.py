@@ -394,8 +394,7 @@ def pack_stage(stage: Path, output: Path) -> dict:
                 with path.open("rb") as stream:
                     archive.addfile(info, stream)
         completed = subprocess.run(
-            # Any worker count >= 1 gives the same bytes; -T1 took 137 s for the
-            # 1.2 GB package and -T0 22 s with an identical hash.
+            # Any worker count >= 1 gives the same bytes, so use every core.
             [zstd, "-q", "-19", "-T0", "-f", tar_name, "-o", zst_name],
             capture_output=True,
             text=True,
@@ -460,7 +459,7 @@ def shader_identity(app: Path) -> dict:
     Limen embeds the bundled KosmicKrisp's codegen-identity.json at build time
     (LIMEN_KOSMICKRISP_OUTPUT_DIR); unset, it embeds {} and the shader worker
     returns at once. Uploads are tagged with the guest provenance's per-route
-    shader_runtime. R30-R33 shipped without both.
+    shader_runtime.
     """
     config = app / "Contents/Resources/config"
     data = (app / "Contents/MacOS/Limen").read_bytes()
@@ -585,7 +584,7 @@ def inspect_bundle(app: Path) -> dict:
             raise GateError('embedded runtime package checksum mismatch')
         inspect_package(embedded, version=version)
 
-    # Limen's own bundle; component fixtures (msc_bundle_fixture) have no Home.
+    # Only Limen's own bundle has Home; component fixtures don't.
     shaders = shader_identity(app) if (contents / "MacOS/Limen").is_file() else None
 
     return {

@@ -7,8 +7,8 @@ binary needs must either be on that list too or already exist on the disk
 being refreshed. Otherwise refresh installs something that cannot load.
 
 This resolves every carried Debian path's dynamic dependencies inside the
-pinned container image, subtracts the allowlist, and — with
-`--baseline-image` — subtracts what an older sealed image already has. What
+pinned container image, subtracts the allowlist and, with
+`--baseline-image`, what an older sealed image already has. What
 remains is a real delivery gap, and the audit exits nonzero.
 
   tools/audit_refresh_closure.py --image limen-runtime-arm64:debian-trixie \

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * Real GPU test: clear survives a skipped draw; repeat submission re-encodes
  * the original command buffer and restores its draw after the future is ready.
  * The existing colour oracle checks every pixel of that final submission.

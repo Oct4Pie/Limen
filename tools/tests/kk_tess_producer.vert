@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT.
+// SPDX-License-Identifier: MIT
 #version 450
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require

@@ -14,7 +14,7 @@ from tools import alpine_initrd_notices as alpine
 from tools import third_party_notices as notices
 
 ROOT = Path(__file__).resolve().parents[2]
-RESULTS = ROOT / "build/results/prerelease-notices-20261023/tests"
+RESULTS = ROOT / "build/results/test-scratch/initrd-notices"
 
 
 def cpio(entries):

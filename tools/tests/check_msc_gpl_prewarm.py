@@ -3,10 +3,10 @@
 
 This is a small host correctness control, not a game recording, fast-link
 qualification, or throughput benchmark. The existing separate-library fixture
-is unchanged. Compilation in the prewarm process is expected. C1 rejects any
-request from the verified device-ready marker through draw/readback/teardown.
-A separate whole-process verdict retains device-initialization source requests;
-passing C1 never turns that broader failure into a zero-compilation claim.
+is unchanged. Compilation in the prewarm process is expected. The gate rejects
+any request from the verified device-ready marker through draw/readback/teardown.
+A separate whole-process verdict keeps device-initialization source requests,
+so passing the gate is never a zero-compilation claim.
 """
 import argparse
 from collections import Counter
@@ -241,10 +241,10 @@ def main():
              driver / "lib/libSPIRV-Tools.dylib", driver / "loader/lib/libvulkan.dylib",
              converter, fixture / "build-manifest.json", *fixture_files]
     inputs = dict(
-        scope="known self-authored complete pairs; not F4 game recording acceptance",
+        scope="known self-authored complete pairs; not game recording acceptance",
         profiles=profiles, phases=PHASES, no_timing_gate=True,
         request_scopes=["whole process (reported independently)",
-                        "C1: after fixture device-ready marker through process exit"],
+                        "after fixture device-ready marker through process exit"],
         fresh="new process for every row, empty Vulkan pipeline cache, no saved Vulkan cache blob",
         prewarm="four separate GPL parts plus final join, no draw",
         reuse="same shaders, complete state, device feature profile, nonce, private Mesa and Metal caches",

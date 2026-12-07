@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import patch_identity
 from public_material import provenance
 from linux_games_source import repack_gcc_source, verify_dsc
 
@@ -56,7 +57,7 @@ def stage(project, out, version):
         fields = line.split(None, 1)
         if len(fields) == 2 and '/patches/mesa/' in fields[1]:
             path = Path(fields[1])
-            assert digest(path) == fields[0]
+            assert patch_identity.sha256(path) == fields[0]
             patches.append(path)
     patches += [project / 'patches/mesa' / name for name in (
         '0005-zink-update-pipeline-on-vertex-elements-change.patch',

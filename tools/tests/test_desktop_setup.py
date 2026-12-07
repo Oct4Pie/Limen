@@ -32,15 +32,17 @@ def tree_from(body: str) -> ET.ElementTree:
 
 
 class WindowRuleTests(unittest.TestCase):
-    """The audited X11 rule set, and the shape check_guest_display relies on."""
+    """The X11 rule set and the shape diagnostic tools rely on."""
 
     def rules(self):
         config = ET.parse(ROOT / "guest/runtime/labwc-rc.xml")
         return config.findall("windowRules/windowRule")
 
     def test_only_steam_s_own_windows_get_a_border_and_header_drag(self):
-        # Steam draws its own titlebar, so it gets a resize border rather than
-        # a second titlebar.
+        # Every other X11 client Limen ships accepts the default server
+        # decoration, so a rule for it would only risk putting a titlebar on a
+        # game or a popup. Steam draws its own titlebar, so it
+        # gets a resize border rather than a second titlebar.
         shapes = []
         for rule in self.rules():
             action = rule.find("action")
@@ -66,8 +68,7 @@ class WindowRuleTests(unittest.TestCase):
             self.assertFalse(identifier.startswith("steam_app"))
 
     def test_the_rules_block_stays_injectable(self):
-        # tools/check_guest_display.py adds its own frame-event rule by
-        # replacing this closing tag.
+        # Diagnostic tools add their own rules by replacing this closing tag.
         self.assertIn("</windowRules>",
                       (ROOT / "guest/runtime/labwc-rc.xml").read_text())
 
@@ -102,7 +103,7 @@ class DockTests(unittest.TestCase):
 
     def test_the_terminal_declares_one_wm_class_for_both_halves(self):
         # labwc 0.9.8 turns the WM_CLASS instance into the app_id and labwc
-        # after commit d564394 (2026-06-10) takes the class, so a client whose
+        # after commit d564394 takes the class, so a client whose
         # two strings differ matches the pin on only one of them.
         terminal = (ROOT / "guest/runtime/limen-terminal").read_text()
         self.assertIn("-class LimenTerminal", terminal)

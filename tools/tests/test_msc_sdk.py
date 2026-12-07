@@ -71,7 +71,7 @@ def main():
 
         header = "include/metal_irconverter/ir_version.h"
         original_header = (candidate / header).read_bytes()
-        (candidate / header).write_bytes(original_header + b"\n/* E1 rejection control */\n")
+        (candidate / header).write_bytes(original_header + b"\n/* rejection control */\n")
         check("tampered source rejected even when destination is valid",
               lambda: reject(lambda: sdk.install(candidate, destination), "checksum mismatch"))
         assert all(sdk.digest(destination / p) == sdk.digest(source / p)

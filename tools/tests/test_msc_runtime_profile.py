@@ -27,7 +27,7 @@ class RuntimeProfileTests(unittest.TestCase):
         cls.source = ROOT / "build/upstream/fossilize"
         cls.headers = ROOT / "build/upstream/vulkan-headers"
         cls.reg = runtime.registry(cls.headers / "registry/vk.xml")
-        base = ROOT / "build/results/prerelease-prewarm-capture-20261023"
+        base = ROOT / "build/results/test-scratch/msc-runtime-profile"
         base.mkdir(parents=True, exist_ok=True)
         cls.temporary = tempfile.TemporaryDirectory(prefix="parser-tests-", dir=base)
         cls.out = Path(cls.temporary.name)

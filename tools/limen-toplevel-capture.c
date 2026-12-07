@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only Capture build only. Upstream:
+// labwc #2968 and #3519.
 #include <limits.h>
 #include <unistd.h>
 #include <string.h>

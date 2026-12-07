@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT. */
+/* SPDX-License-Identifier: MIT */
 #ifndef LIMEN_VKR_DECODE_H
 #define LIMEN_VKR_DECODE_H
 #include <stdbool.h>

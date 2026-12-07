@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * Local KK bridge helper. Exact source libraries can be reused in memory;
  * archive hits alone do not prove zero source compiler-service work.
- * Async task admission additions:
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>

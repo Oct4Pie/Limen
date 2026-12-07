@@ -18,10 +18,10 @@ import urllib.request
 from urllib.parse import urlparse, unquote
 
 try:
-    from tools.github_build import ROOT, CACHE, digest, runtime_inputs, tag_info, run, require_public_checkout
+    from tools.github_build import ROOT, CACHE, digest, runtime_inputs, tag_info, run, require_clean_checkout
     from tools import runtime_requirement, runtime_release_gate, runtime_delta
 except ImportError:
-    from github_build import ROOT, CACHE, digest, runtime_inputs, tag_info, run, require_public_checkout
+    from github_build import ROOT, CACHE, digest, runtime_inputs, tag_info, run, require_clean_checkout
     import runtime_requirement
     import runtime_release_gate
     import runtime_delta
@@ -154,7 +154,7 @@ def plan(tag, output):
     info = tag_info(tag)
     if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and info["channel"] != "alpha":
         raise ValueError("manual builds can only create alpha drafts")
-    require_public_checkout()
+    require_clean_checkout()
     for name in ("LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY", "LIMEN_UPDATE_PUBLIC_KEY"):
         if len(base64.b64decode(os.environ[name].strip(), validate=True)) != 32:
             raise ValueError("invalid release public key: " + name)

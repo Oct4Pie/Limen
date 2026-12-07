@@ -5,30 +5,35 @@ public results and explains what they mean.
 
 ## Tested games
 
-| Game | Result | Limen version tested |
-| --- | --- | --- |
-| Team Fortress 2 | Main menu shown; gameplay not checked | 0.1.0 pre-release |
-| Path of Exile | Main menu shown; gameplay not checked | 0.1.0 pre-release |
-| Dota 2 | Intro shown; gameplay not checked | 0.1.0 pre-release |
-| Warframe | Sign-in screen shown; gameplay not checked | 0.1.0 pre-release |
-| Grand Theft Auto IV | Starts, then asks you to choose between local and cloud saves; gameplay not checked | 0.1.0 pre-release |
+These results are for the 0.1.0 pre-release.
 
-Exact game versions weren't recorded for every check, so a game update can
-change the result. Games that aren't in this table have no public result yet.
+| Game | Result |
+| --- | --- |
+| Team Fortress 2 | Main menu shown; gameplay not checked |
+| Path of Exile | Main menu shown; gameplay not checked |
+| Dota 2 | Intro shown; gameplay not checked |
+| Warframe | Sign-in screen shown; gameplay not checked |
+| Grand Theft Auto IV | Starts, then asks you to choose between local and cloud saves; gameplay not checked |
+
+A game update can change a result. Games that aren't in this table have no
+public result yet.
 
 Limen can recommend startup settings in each game's **App Settings…** sheet.
 The shipped list currently covers Windows Teeworlds (OpenGL through
 Zink/KosmicKrisp), Warframe and Path of Exile (D3D11 through DXVK/KosmicKrisp),
-and GTA IV (D3D9 through DXVK/KosmicKrisp). PoE's native Vulkan path has no
-recommendation. See [per-game settings](USER_GUIDE.md#app-settings) for how
-recommendations and your own choices interact.
+and GTA IV (D3D9 through DXVK/KosmicKrisp). These games reach their menus and
+exit cleanly, but longer play and frame rates haven't been checked, so they
+appear as **Runs with some issues**, with no frame-rate claim. Path of Exile's
+native Vulkan mode has no recommendation. See
+[per-game settings](USER_GUIDE.md#app-settings) for how recommendations
+and your own choices interact.
 
 ## What a result means
 
 - A result applies only to the Limen version and settings that were tested.
-- Reaching a menu or sign-in screen shows that the game starts. It doesn't
-  show that it plays well for a whole session.
-- A demo or benchmark result applies to that download only, not the full game.
+- Reaching a menu or sign-in screen shows that the game starts, and says
+  nothing yet about a whole play session.
+- A demo or benchmark result applies to that download only.
 - Nothing here promises performance on your Mac.
 
 ## Games that are unlikely to work

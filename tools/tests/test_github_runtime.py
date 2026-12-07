@@ -17,7 +17,7 @@ from tools.runtime_release_gate import GateError
 from tools.stage_github_runtime import preflight_release_inputs, read_source_review, stage
 
 ROOT = Path(__file__).resolve().parents[2]
-RESULTS = ROOT / "build/results/prerelease-notices-20261023/staging-tests"
+RESULTS = ROOT / "build/results/test-scratch/github-runtime"
 
 
 @unittest.skipUnless(shutil.which("zstd"), "zstd is required for runtime packages")

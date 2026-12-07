@@ -4,7 +4,7 @@
 Uses an already-installed immutable ARM64 Docker toolchain. Reads pinned Git
 objects without checking out or editing the shared upstream source. No GPU,
 game, guest VM, source download, or implicit layer installation is performed.
- SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT
 """
 import argparse
 import datetime

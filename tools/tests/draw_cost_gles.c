@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * GLES 3 counterpart of draw_cost.c. Flush groups are reported separately:
  * GL has no application command-buffer boundary. No software fallback allowed.
  */

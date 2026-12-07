@@ -13,7 +13,7 @@ machine disks while testing.
 User-facing pages are `README.md`, the Markdown files at the top of `docs/`,
 `CONTRIBUTING.md`, `SECURITY.md` and `CHANGELOG.md`. They are also published
 as a website, so keep links relative. Give each topic one home page and link
-to it from elsewhere rather than repeating it. Write for someone who knows Steam but not Linux or
+to it from the others. Write for someone who knows Steam but not Linux or
 graphics drivers, and keep technical detail in
 [How it works](docs/HOW_IT_WORKS.md).
 
@@ -27,15 +27,20 @@ not replace copyright attribution or third-party licence requirements.
 
 ## Upstream changes
 
-Check the owning project’s current work and contribution rules before carrying
+Check the owning project's current work and contribution rules before carrying
 a local patch. Preserve source revisions, upstream links, attribution and patch
 checksums. Reuse upstream fixes where practical.
 
 Mesa requires disclosure trailers for machine-assisted changes and human-written
 published text, and restricts changes to its Asahi drivers. FEX and DXMT prohibit
-machine-written code contributions. Follow each project’s current rules before
+machine-written code contributions. Follow each project's current rules before
 submitting anything. Automated tooling must not open upstream contributions or
 post comments on behalf of this project.
+
+## Coding agents
+
+Coding agents should follow `AGENTS.md` at the top of the repository and the
+`AGENTS.md` in the directory they change.
 
 ## Performance changes
 

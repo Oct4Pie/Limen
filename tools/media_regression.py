@@ -32,9 +32,9 @@ AUDIO_APIS = {('xaudio', 'pcm.wav'), ('xaudio', 'adpcm-ms.wav'), ('xaudio', 'adp
 AUDIO_ONLY = {'aac.m4a', 'mp3.mp3', 'opus.ogg', 'vorbis.ogg', 'flac.flac',
               'pcm.wav', 'adpcm-ms.wav', 'adpcm-ima.wav'}
 AUDIO_CODECS = {'aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm-u8', 'pcm-s16', 'pcm-s24', 'pcm-s32', 'pcm-f32'}
-# Limen ships Debian's browsers unmodified. A known failure that passes is
-# reported so the entry can be removed. Never add a row here to hide a new
-# regression.
+# Limen ships Debian's browsers unmodified. These upstream defects stay
+# visible as failed rows but don't fail the gate. A known failure that passes
+# is reported so the entry can be removed. Never add a row here to hide a new regression.
 KNOWN_FAILURES = {
     # RemovePlanar() omits kSampleFormatS24 and traps the renderer, so it isn't run.
     'chromium': {'audio_webcodecs': {'pcm-s24'}},

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  *
  * Opt-in capture of the inputs Apple's offline translator (metal-tt) needs to
  * rebuild this session's GPU binaries: Metal's pipelines script and every

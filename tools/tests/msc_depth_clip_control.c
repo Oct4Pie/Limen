@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * Reuse the vertex colour/guard oracle with depthClipControl enabled.
  * --negative-one-to-one also selects that viewport convention; otherwise the
  * Vulkan zero-to-one convention stays active on the same feature profile.

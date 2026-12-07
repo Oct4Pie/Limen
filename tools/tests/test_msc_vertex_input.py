@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Expected-pixel controls for native MSC vertex pulling and backend transitions.
- Self-authored shader inputs only.
+Self-authored shader inputs only.
 """
 import argparse
 from collections import Counter

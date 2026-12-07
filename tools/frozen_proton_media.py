@@ -5,6 +5,11 @@ import hashlib
 from pathlib import Path
 import subprocess
 
+try:
+    from tools import patch_identity
+except ImportError:
+    import patch_identity
+
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -43,7 +48,7 @@ def verify(root: Path, proton: Path, repo: Path) -> None:
         elif name == "plugins":
             patches = list((repo / "patches/gstreamer").glob("*.patch"))
         for patch in patches:
-            if digest(component / "source" / patch.name) != digest(patch):
+            if patch_identity.sha256(component / "source" / patch.name) != patch_identity.sha256(patch):
                 raise ValueError(f"{name}: stale patch {patch.name}")
         subprocess.run(["shasum", "-a", "256", "-c", "artifacts.sha256"],
                        cwd=component, check=True, stdout=subprocess.DEVNULL)

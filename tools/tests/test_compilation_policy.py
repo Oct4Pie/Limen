@@ -51,11 +51,11 @@ class CompilationPolicy(unittest.TestCase):
 
     def publish(self, fast='1', draw='skip-until-ready'):
         self.env.update(LIMEN_FASTER_SHADER_PREPARATION=fast, LIMEN_COLD_DRAW_MODE=draw)
-        subprocess.run([str(self.directory / 'guest'), 'Revelations'], env=self.env, check=True)
+        subprocess.run([str(self.directory / 'guest'), 'ExampleGame'], env=self.env, check=True)
         return next(self.path.glob('*.policy'))
 
     def host(self):
-        return subprocess.run([str(self.directory / 'host'), 'Revelations'], env=self.env,
+        return subprocess.run([str(self.directory / 'host'), 'ExampleGame'], env=self.env,
                               capture_output=True, text=True)
 
     def test_independent_choices_keep_one_idempotent_cache(self):
@@ -112,7 +112,7 @@ class CompilationPolicy(unittest.TestCase):
 
     def test_desktop_compositor_never_skips_cold_draws(self):
         self.env.update(LIMEN_FASTER_SHADER_PREPARATION='1', LIMEN_COLD_DRAW_MODE='skip-until-ready')
-        for name, expected in [('labwc', 'off'), ('Xwayland', 'off'), ('Revelations', 'skip-until-ready')]:
+        for name, expected in [('labwc', 'off'), ('Xwayland', 'off'), ('ExampleGame', 'skip-until-ready')]:
             subprocess.run([str(self.directory / 'guest'), name], env=self.env, check=True)
             run = subprocess.run([str(self.directory / 'host'), name], env=self.env,
                                  capture_output=True, text=True)

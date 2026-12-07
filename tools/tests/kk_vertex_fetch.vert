@@ -1,8 +1,7 @@
 #version 450
 /* kk_vertex_fetch vertex shader. Mode 0 times the fetch: every attribute feeds a position
  * outside the clip volume, so the points are clipped and almost no fragment work runs.
- * Modes 1-4 write one attribute per vertex into a pixel of a WIDTH-wide float target.
- * */
+ * Modes 1-4 write one attribute per vertex into a pixel of a WIDTH-wide float target. */
 layout(location = 0) in vec3 pos;
 layout(location = 1) in vec4 nrm;
 layout(location = 2) in vec2 uv;

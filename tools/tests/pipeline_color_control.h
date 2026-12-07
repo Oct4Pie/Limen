@@ -1,7 +1,7 @@
-/* Reuses shader_pipelines.c's device/module harness. Read every rendered pixel,
- * including a zero-write-mask control. The integer shader output and attachment
- * match; only blendEnable asks for unsupported behavior (tolerated by current
- * upstream). No displayed-frame claim.
+/* Offscreen integer color-attachment regression. Reuses shader_pipelines.c's device/module harness.
+ * Read every rendered pixel, including a zero-write-mask control. The integer
+ * shader output and attachment match; only blendEnable asks for unsupported
+ * behavior (tolerated by current upstream). No displayed-frame claim.
  */
 static void color_control(VkPhysicalDevice physical, VkDevice device, uint32_t family,
                           const char *vertex_path, const char *fragment_path) {

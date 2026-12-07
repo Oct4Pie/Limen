@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT. */
+/* SPDX-License-Identifier: MIT */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <assert.h>

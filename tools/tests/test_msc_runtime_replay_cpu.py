@@ -6,7 +6,7 @@ only VulkanDevice::init_device in a disposable copy: after profile admission it
 uses upstream's CPU null-device double at the loader boundary. Production
 sources/binary remain unchanged.
 All archives contain application metadata only, never pipelines.
- SPDX-License-Identifier: MIT
+SPDX-License-Identifier: MIT
 """
 import argparse
 import copy

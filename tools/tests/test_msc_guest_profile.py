@@ -151,6 +151,8 @@ class GuestProfileValidation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from reviewed"):
             transform_fossilize("arbitrary source", self.value)
 
+    @unittest.skipUnless((Path(__file__).parents[1] / "msc_fossilize_host.py").is_file(),
+                         "host replay harness not in this checkout")
     def test_harness_rejects_incomplete_profile_options_before_compiling(self):
         import msc_fossilize_host as harness
         with tempfile.TemporaryDirectory() as tmp:

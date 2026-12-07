@@ -12,7 +12,7 @@ from unittest.mock import patch
 from tools import prepare_debian_sources as sources
 
 ROOT = Path(__file__).resolve().parents[2]
-RESULTS = ROOT / "build/results/prerelease-notices-20261023/tests"
+RESULTS = ROOT / "build/results/test-scratch/debian-sources"
 
 
 class DebianSourcePreparationTests(unittest.TestCase):

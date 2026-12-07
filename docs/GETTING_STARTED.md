@@ -1,7 +1,7 @@
 # Getting started
 
 Limen lets you play Windows games from Steam on a Mac with Apple silicon.
-This page takes you from download to your first game in about five steps.
+This page takes you from download to your first game in five steps.
 
 ## What you need
 
@@ -10,15 +10,15 @@ This page takes you from download to your first game in about five steps.
 - macOS 27 or later.
 - An internet connection for setup, Steam and game downloads.
 - Free storage. Setup needs about 7 GB free: Limen itself takes about 5 GB,
-  and the rest keeps room for your Mac. The game disk starts at about 34 GB,
-  which fits Steam and a small game, but it only uses the Mac space that's
-  actually filled. You can make it bigger in Settings before installing
+  and the rest keeps room for your Mac. The game disk starts at 34 GB or more,
+  depending on your Mac's drive, and it only takes up as much Mac space as it
+  actually holds. You can make it bigger in Settings before installing
   larger games. Updates need extra room, so keep some space free.
 - Enough memory for macOS and your games. Limen always leaves some for macOS;
   see **Memory** in [Settings explained](USER_GUIDE.md#general).
 
-Limen is a pre-release and has mostly been tested on recent high-end Macs.
-Reports from other models are especially welcome.
+Limen is a pre-release, and older and smaller Macs have had the least
+testing. Reports from them are especially welcome.
 
 ## 1. Install Limen
 
@@ -35,11 +35,11 @@ protections to run a copy from somewhere else.
 
 The first time Limen opens, it asks two questions. **Help improve Limen?**
 is whether to share anonymous summaries of how games run. **Share shaders?**
-is whether to share the shaders your games prepare, so games stutter less for
-other players. Choose **Share** or **Don't Share** for each. If you choose
+is whether to share the shaders your games prepare, which helps the same
+games stutter less for other players. Choose **Share** or **Don't Share** for each. If you choose
 **Don't Share** for both, Limen uploads nothing; it still downloads updates
-and other players' shaders, which you can also turn off in Settings. You can change either
-answer later in Settings (see
+and other players' shaders, which you can also turn off in Settings. You can
+change either answer later in Settings (see
 [Sharing anonymous summaries](USER_GUIDE.md#sharing-anonymous-summaries) and
 [Prepared shaders](USER_GUIDE.md#prepared-shaders)).
 

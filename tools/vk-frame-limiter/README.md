@@ -19,8 +19,8 @@ source hashes, header notice, package versions and output hashes.
 
 Runtime assembly installs the library, manifest and shell policy together
 under `/opt/limen/frame-limiter`, within the existing refresh allowlist and
-Steam's read-only container bind. It does **not** install a manifest into
-the loader's standard search directories. Both a game-only search path and
+Steam's read-only container bind. It installs no manifest into the
+loader's standard search directories. Both a game-only search path and
 `LIMEN_FRAME_LIMITER_ENABLE=1` are required. `proton-run` and the native Linux
 compatibility tools source the policy after resolving the title's settings;
 the desktop and Steam never source it.
@@ -43,15 +43,15 @@ export DXVK_CONFIG='dxgi.maxFrameRate=0; d3d9.maxFrameRate=0'
 The loaded layer reports `LIMEN_FRAME_LIMITER:engine=dxvk:hz=<rate>` when
 the opt-in is active. The switch targets DXVK only.
 
-Pacing uses absolute monotonic deadlines, sleeping **after** Present so a
-finished frame isn't held before display. Each swapchain keeps its own
+Pacing uses absolute monotonic deadlines, sleeping after Present so a finished
+frame isn't held before display. Each swapchain keeps its own
 deadline; a batch sleeps only once. Late frames reset the cadence instead
 of paying back missed frames. Maps and pacers are locked; independent devices
 can pace concurrently. All present arguments/results pass through unchanged;
 errors don't consume a pacing slot. No busy wait, present-mode rewrite, GPU
 readback, telemetry or driver patch is involved.
 
-The first frame is unpaced. This is a frequency cap, not display phase locking
-or a guarantee of lower input latency. Driver/compositor backpressure can
+The first frame is unpaced. The layer caps frequency; it doesn't lock to the
+display's phase or promise lower input latency. Driver/compositor backpressure can
 still produce a lower delivered rate. Use `LIMEN_DISPLAY_REPORT` and guest
 screenshots for live qualification; the CPU fixtures cannot prove presentation.

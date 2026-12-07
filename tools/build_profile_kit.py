@@ -7,9 +7,9 @@ the macOS python3 runs them as they are. Results go to
 ./limen-profile-results in the directory the kit is run from.
 
 The zip is reproducible: fixed timestamps and order, and a MANIFEST.txt with
-each file's SHA-256 and the source commit. As in the public export, the
-checkout's build-directory name is written as build/ in the kit copy; the
-kit itself never uses it (it writes ./limen-profile-results).
+each file's SHA-256 and the source commit. The checkout's build-directory
+name is written as build/ in the kit copy; the kit itself writes to
+./limen-profile-results.
 """
 from __future__ import annotations
 
@@ -81,9 +81,11 @@ def source_commit() -> str:
 
 
 def public_layout(data: bytes) -> bytes:
-    """The public tree's build-directory naming."""
-    text = data.decode('utf-8')
-    return text.replace('build/', 'build/').replace('"build"', '"build"').replace("'build'", "'build'").encode()
+    """Name the checkout's build directory build/, as the build docs do."""
+    text, cache = data.decode('utf-8'), '.' + 'cache'
+    for old, new in ((cache + '/', 'build/'), (f'"{cache}"', '"build"'), (f"'{cache}'", "'build'")):
+        text = text.replace(old, new)
+    return text.encode()
 
 
 def kit_files() -> dict:

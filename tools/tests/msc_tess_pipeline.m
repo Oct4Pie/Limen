@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT.
+// SPDX-License-Identifier: MIT
 // Builds Metal 4 mesh render pipelines from MSC tessellation-emulation
 // libraries dumped by KK patch 0219 (LIMEN_KK_MSC_EMULATION_PROBE_DIR), the
 // way the converter's companion IRRuntimeNewGeometryTessellationEmulationPipeline

@@ -43,7 +43,7 @@ console=ttyAMA0 root=/dev/vda rw limen.graphics_memory_mib=2048 limen.control=1
 /proc/108/smaps_rollup:Pss:                5120 kB
 /proc/109/smaps_rollup:Pss:                1024 kB
 @@cmd
-100	TmForever.exe	S:\steamapps\common\TrackMania Nations Forever\TmForever.exe
+100	Game.exe	S:\steamapps\common\Example Game\Game.exe
 101	steamwebhelper	/home/limen/.local/share/Steam/ubuntu12_64/steamwebhelper -lang=en_US
 102	steam	/home/limen/.local/share/Steam/ubuntu12_32/steam -srt-logger-opened
 103	wineserver	/opt/limen/proton/files/bin-arm64/wineserver

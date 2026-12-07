@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * Real Metal 4 gate: requested async compiles through Limen's archive cache.
  * On macOS 27.0.1 an MTL4CompilerTask on a compiler with a pipeline data set
  * serializer crashes Metal's request encoder for libraries created from data.

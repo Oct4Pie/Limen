@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT.
+/* SPDX-License-Identifier: MIT
  * Pixel check for KK tessellation through the converter's mesh emulation.
  *
  *   msc-tess-draw tri|quad static|dynamic|sample|indirect|count vert.spv tesc.spv tese.spv frag.spv

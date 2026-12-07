@@ -71,9 +71,9 @@ ASSETS = {
 
 # These are runtime dependencies rather than source-controlled desktop files,
 # so a byte-for-byte source comparison cannot catch a seed that was assembled
-# from an older container image.  Keep this list focused on product-critical
-# desktop/Steam closure that has previously caused a packaged app to look
-# healthy while failing only after the native Steam updater completed.
+# from an older container image.  Keep this list to the desktop/Steam closure
+# whose absence lets a packaged app look healthy until the native Steam
+# updater completes.
 REQUIRED_PATHS = (
     "/usr/local/bin/launcher-process-watch.exe",
     "/opt/limen/steam-compat/limen-launcher-lifecycle",

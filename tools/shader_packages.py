@@ -46,7 +46,8 @@ R2_LOCAL = os.environ.get("LIMEN_SHADER_R2_PERSIST")
 if (_local is None) != (R2_LOCAL is None):
     raise SystemExit("set LIMEN_SHADER_SERVICE and LIMEN_SHADER_R2_PERSIST together")
 PROTO = "=http" if _local else "=https"
-OPENSSL = "/opt/homebrew/bin/openssl"
+# OpenSSL 3 or later (Ed25519 -rawin); the system LibreSSL lacks it.
+OPENSSL = os.environ.get("LIMEN_OPENSSL", "/opt/homebrew/bin/openssl")
 
 
 def digest(path):

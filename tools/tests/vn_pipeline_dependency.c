@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Compile against the header from the prepared Venus patch stack.
- * */
+/* Compile against the header from the prepared Venus patch stack. */
 #include "vn_pipeline_dependency.h"
 #include <pthread.h>
 #include <stdio.h>

@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Acceptance checks for GPL compiler-free joins; no GPU or compiler execution.
-
-"""
+"""Acceptance checks for GPL compiler-free joins; no GPU or compiler execution."""
 import copy
 import unittest
 

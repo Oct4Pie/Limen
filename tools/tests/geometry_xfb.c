@@ -1,5 +1,5 @@
 /* Native Vulkan diagnostic: no guest, no game state. The geometry SPIR-V is
- * supplied by the caller; use the local KSl dump to reproduce its compiler bug.
+ * supplied by the caller; pass a game's dumped module to reproduce a compiler bug.
  * --draw checks three point-geometry invocations in exact primitive order;
  * --triangles switches that draw and the matching SPIR-V to one triangle
  * emitting three vertices. Neither
