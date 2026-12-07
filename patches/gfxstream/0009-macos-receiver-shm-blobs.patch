@@ -5,9 +5,9 @@ covers blob ownership only; Vulkan image imports and GPU synchronization
 are separate. No features are masked.
 
 Base: google/gfxstream 07ee40efb0e7037a9a9b7fe59071e7c4997e7cbe + 0006.
-Upstream: https://github.com/google/gfxstream/pull/168. Mesa !44884,
-!44885 and !44886 cover guest modifier and import classification, not
-this host receiver.
+Upstream: https://github.com/google/gfxstream/pull/168 (open). Mesa
+!44884, !44885 and !44886 cover guest modifier and import
+classification, not this host receiver.
 diff --git a/common/base/SharedMemory_posix.cpp b/common/base/SharedMemory_posix.cpp
 --- a/common/base/SharedMemory_posix.cpp
 +++ b/common/base/SharedMemory_posix.cpp

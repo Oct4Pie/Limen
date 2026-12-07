@@ -6,8 +6,8 @@ empty-output wrapper loses its writes. Consuming the existing
 discard-status channel keeps the opaque call live. Ordinary non-discarding
 shaders with outputs keep the 0047 behavior, which Metal depth clamp needs.
 
-Upstream: Mesa main 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a. This
-corrects the local GPL path, not an upstream driver implementation.
+Upstream: Mesa main 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a. This corrects
+the local GPL path, not an upstream driver implementation.
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
 --- a/src/kosmickrisp/compiler/nir_to_msl.c

@@ -9,9 +9,9 @@ bounded 64-entry history retains its events so a freed and reused object
 address cannot create a false same-queue match; binary payload moves keep
 the old event and give the new cycle a distinct event.
 
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches
-through 0141. Upstream: Mesa !39067, !43697 and !42334 (merged) have
-no equivalent same-queue history optimization.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0141.
+Upstream: Mesa !39067, !43697 and !42334 (merged) have no equivalent
+same-queue history optimization.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/39067
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/42334

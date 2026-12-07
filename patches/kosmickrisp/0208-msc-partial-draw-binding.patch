@@ -37,9 +37,11 @@ loop or execute it through ICBs. Apply after 0207.
 The compiler, shader ABI and shader cache keys are unchanged.
 
 Upstream: no equivalent in Mesa main afcfe21a2b90 or open and recently
-merged kk: MRs. Open !46247 (barrier rework), !46361 (indirect-count ICBs)
-and !46515 (load/store pass stitching) are not duplicated; this patch takes
-none of their barrier or compiler/pipeline ABI changes. ---
+merged kk: MRs. Open !46247 (barrier rework), !46361
+(indirect-count ICBs) and !46515 (load/store pass stitching) are not
+duplicated; this patch takes none of their barrier or compiler/pipeline ABI
+changes.
+---
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -485,6 +485,19 @@

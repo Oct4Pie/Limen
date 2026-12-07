@@ -11,8 +11,9 @@ that leave devices alive at process exit don't lose their last shaders.
 No periodic timer or wakeup is added (upstream 788b37e1 removed that
 approach).
 
-Upstream: HEAD 6689ca92f0f9 and the pinned a6764047e587 both retain the inverted
-test. No matching fix in the cache commit history or in PR 5694's review responses.
+Upstream: HEAD 6689ca92f0f9 and the pinned a6764047e587 both retain the
+inverted test. No matching fix in the cache commit history or in PR
+5694's review responses.
 
 --- a/src/dxvk/dxvk_shader_cache.cpp
 +++ b/src/dxvk/dxvk_shader_cache.cpp

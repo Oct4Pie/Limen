@@ -4,7 +4,7 @@
  * removes the native SONAME directory from LD_LIBRARY_PATH, trusting this
  * cache. Correct the tags using each actual ELF header after ldconfig runs.
  * Keep the stock tool as ldconfig.real: pressure-vessel imports that sibling
- * along with ldconfig. See steam-runtime-tools !1075 and the report.
+ * along with ldconfig. See steam-runtime-tools !1075.
  */
 #define _GNU_SOURCE
 #include <errno.h>

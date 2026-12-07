@@ -13,12 +13,14 @@ Pass the window manager's geometry through when it matches the new
 unscaled output. Keep the existing filter for other WM corrections.
 LIMEN_WINE_FOLLOW_FULLSCREEN_OUTPUT=0 keeps the unpatched behavior.
 
-Base: Valve Wine 4c5e47d409a8. Upstream: !9203 is the intentional
-anti-flicker guard. !10620 covers fullscreen monitor
-acknowledgement, and !12820 concerns OpenGL FBO updates.
+Base: Valve Wine 4c5e47d409a8.
+Upstream: !9203 is the intentional anti-flicker
+guard. !10620 covers fullscreen monitor acknowledgement, and !12820
+concerns OpenGL FBO updates.
 https://gitlab.winehq.org/wine/wine/-/merge_requests/9203
 https://gitlab.winehq.org/wine/wine/-/merge_requests/10620
-https://gitlab.winehq.org/wine/wine/-/merge_requests/12820 ---
+https://gitlab.winehq.org/wine/wine/-/merge_requests/12820
+---
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
 @@ -2059,6 +2059,28 @@

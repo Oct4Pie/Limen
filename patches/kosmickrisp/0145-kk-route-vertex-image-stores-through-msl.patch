@@ -16,9 +16,10 @@ feature advertisement is unchanged.
 
 Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0144.
 Upstream: merged Mesa !38880 (vertexPipelineStoresAndAtomics), !43749
-(four-component image stores), !22289 (DXIL image readability) and !12048
-(DXIL loop continues) are already present; none implements an MSC admission
-boundary or identifies the converter/Metal mechanism behind this failure.
+(four-component image stores), !22289 (DXIL image readability) and
+!12048 (DXIL loop continues) are already present; none implements an MSC
+admission boundary or identifies the converter/Metal mechanism behind
+this failure.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38880
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43749
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/22289

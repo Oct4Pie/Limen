@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-2.0-only Local labwc extension.
-// Upstream: labwc/labwc#3519.
+// SPDX-License-Identifier: GPL-2.0-only
+// Local labwc extension. Upstream: labwc/labwc#3519.
 #include <unistd.h>
 #include <string.h>
 #include <poll.h>

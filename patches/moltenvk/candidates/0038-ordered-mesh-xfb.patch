@@ -10,7 +10,8 @@ tessellation and general indirect capture are not covered. Archive schema
 Applied only when the experimental Zink MoltenVK build sets
 LIMEN_MOLTENVK_XFB4=1.
 
-Upstream: MoltenVK 1943/2786, SPIRV-Cross 2169/2654/1573 and KK !44928.
+Upstream: MoltenVK 1943/2786, SPIRV-Cross 2169/2654/1573
+and KK !44928.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 index 0569aeb..63df0ae 100644

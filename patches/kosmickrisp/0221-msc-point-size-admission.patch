@@ -4,7 +4,7 @@ Subject: [PATCH] kk: Keep point-list pipelines that write a point size on MSL
 Refuse the converter for vertex shaders that write a point size when the
 pipeline draws point lists or has unrestricted dynamic topology.
 
-Tracks-upstream: none
+Tracks-upstream: none (the MSC backend is local)
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 index 6fd8abf..a25a056 100644

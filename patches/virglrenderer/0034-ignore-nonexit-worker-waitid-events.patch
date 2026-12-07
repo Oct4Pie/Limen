@@ -8,10 +8,11 @@ statuses and keep draining, so a coalesced SIGCHLD cannot strand a real
 exit behind a stop/continue event. No new kill or timeout policy is
 added.
 
-Apply after 0033. Upstream: virglrenderer main e0a1caf3b147 checks no
-si_code before recording reaped, and the UTM macos-next pin
-a2c0dbada964 has the same path. !1049, !1294 and !1688 are separate
-crash, object teardown and fence-pipe work.
+Apply after 0033.
+Upstream: virglrenderer main e0a1caf3b147 checks no si_code before
+recording reaped, and the UTM macos-next pin a2c0dbada964 has the same
+path. !1049, !1294 and !1688 are separate crash, object teardown and
+fence-pipe work.
 
 diff --git a/server/render_worker.c b/server/render_worker.c
 --- a/server/render_worker.c

@@ -8,10 +8,11 @@ predicated draws keep GPU counting, using one lane per draw when no restart
 scan is needed. Indexed-restart draws keep the original scan.
 
 Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0001-0031.
-Upstream: !41480 has known query failures; this patch does not adopt its
-batching.
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41480 MoltenVK
-does not implement this feature (issue 1907). ---
+Upstream: !41480 has known query failures; this patch
+does not adopt its batching.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41480
+MoltenVK does not implement this feature (issue 1907).
+---
 diff --git a/src/kosmickrisp/libkk/kk_draws.cl b/src/kosmickrisp/libkk/kk_draws.cl
 index bb6a6d4..dd9e5e8 100644
 --- a/src/kosmickrisp/libkk/kk_draws.cl

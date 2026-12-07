@@ -8,9 +8,10 @@ existing activity records unchanged. The storage implementation and its
 regression tests live in tools/limen_pipeline_cache.h. Local cache
 policy only; no guest wire or Vulkan driver change.
 
-Apply after 0032. Upstream: utmapp/virglrenderer macos-next vkr pipeline
-history through a5c02158a54e and the freedesktop virglrenderer open
-pipeline MRs have no renderer-owned cache or checkpoint equivalent.
+Apply after 0032.
+Upstream: utmapp/virglrenderer macos-next vkr pipeline history through
+a5c02158a54e and the freedesktop virglrenderer open pipeline MRs have no
+renderer-owned cache or checkpoint equivalent.
 
 diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
 --- a/src/venus/vkr_device.h

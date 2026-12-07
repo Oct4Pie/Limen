@@ -24,13 +24,15 @@ LIMEN_KK_DEFER_QUERY_WRITES=1 enables it; default off, and only the literal
 
 Runtime only; no shader output, AIR, cache key or ABI change.
 
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9. Upstream: main
-125a0af80123 flushes the queue after every render encoder (one dispatch
-per write). !38957 (merged 2025-12) last reworked when query writes run;
-!46472 (open) merges timestamp resolves at the end of the command buffer
-and does not cover availability writes. No open kk: merge request defers
-them. https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38957
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46472 ---
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Upstream: main 125a0af80123 flushes the queue after every render encoder
+(one dispatch per write). !38957 (merged 2025-12) last reworked when query
+writes run; !46472 (open) merges timestamp resolves at the end of the
+command buffer and does not cover availability writes. No open kk: merge
+request defers them.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38957
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46472
+---
 diff --color -u -r a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c

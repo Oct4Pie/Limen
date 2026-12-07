@@ -11,8 +11,9 @@ shader archive layout change; schema stays 4c4d0013.
 Applied only when the experimental Zink MoltenVK build sets
 LIMEN_MOLTENVK_XFB4=1.
 
-Upstream: MoltenVK #2820 (open, no reviews), #1943, SPIRV-Cross #2200
-and tessellation/XFB work, KK !44928. ---
+Upstream: MoltenVK #2820 (open, no reviews), #1943,
+SPIRV-Cross #2200 and tessellation/XFB work, KK !44928.
+---
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm

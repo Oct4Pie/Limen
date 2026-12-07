@@ -8,8 +8,8 @@ archive helper; unindexed segments are never probed for binary functions.
 Apply the normal unsigned layer/viewport I/O typing before body
 declarations.
 
-Upstream: Mesa main 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a. This
-is a local GPL integration path, not an upstream implementation.
+Upstream: Mesa main 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a. This is a
+local GPL integration path, not an upstream implementation.
 
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
 index c8bad151..f89c4e16 100644

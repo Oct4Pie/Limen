@@ -5,7 +5,8 @@ Keep the producer's stride unchanged. Validate device alignment, offset,
 the complete padded texture footprint and the fd length before wrapping
 SHM. Allocation is left to the transport integrator.
 
-Apply after 0001. Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
+Apply after 0001.
+Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
 Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1618
 Related-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1685
 Upstream state: !1618 still rounds the stride; !1685 owns SHM import.

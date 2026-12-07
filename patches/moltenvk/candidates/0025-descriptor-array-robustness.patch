@@ -12,8 +12,8 @@ build. Apply after 0022.
 Upstream: Khronos SPIRV-Cross
 aa217aeb6c9f0ace7a0ab233b28807edf45eb165 and UTM SPIRV-Cross
 998146d76fc5cbb2726f44c55e25fa28a573a782 have no descriptor-array
-size/stride lowering. https://github.com/utmapp/SPIRV-Cross/pull/1
-fixes struct-zero construction only.
+size/stride lowering.
+https://github.com/utmapp/SPIRV-Cross/pull/1 fixes struct-zero construction only.
 https://github.com/KhronosGroup/SPIRV-Cross/pull/2654 is open with a
 maintainer objection to incomplete geometry/XFB lowering.
 

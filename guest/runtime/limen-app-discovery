@@ -763,6 +763,8 @@ def battle_net_records(data):
     return result
 
 
+# Product-code/launcher-code facts from Lutris's pinned service;
+# branch suffixes are significant (retail and Classic must not be conflated).
 BATTLE_NET_CODES = {
     's1': 'S1', 's2': 'S2', 'wow': 'WoW', 'wow_classic': 'WoW_wow_classic',
     'wow_classic_era': 'WoW_wow_classic_era', 'pro': 'Pro', 'w1': 'W1',

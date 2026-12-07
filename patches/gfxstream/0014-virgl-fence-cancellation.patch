@@ -13,6 +13,9 @@ never wait for the poll interval. Legacy callers keep their poll path.
 
 Base: UTM virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e, after
 the gfxstream bridge and image-layout patches.
+Upstream: https://github.com/google/gfxstream/pull/168 (open at
+e9eed53df8fe16109503341b4b255e01bd456c7b) has no typed
+cancellation.
 
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h

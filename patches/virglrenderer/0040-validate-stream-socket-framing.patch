@@ -27,9 +27,9 @@ Both paths also reject more fds than requested (CMSG_SPACE padding admits
 two in a one-fd buffer on LP64 Linux) and skip memcpy with no fds (as
 upstream 06abc4f6 does for the server).
 
-Apply after 0006. Upstream: virglrenderer main e0a1caf3b147 and UTM
-macos-next b6c4d36e1240 carry the same Darwin code from !1600; no open or
-merged MR changes it.
+Apply after 0006.
+Upstream: virglrenderer main e0a1caf3b147 and UTM macos-next b6c4d36e1240
+carry the same Darwin code from !1600; no open or merged MR changes it.
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1600
 
 diff --git a/server/render_socket.c b/server/render_socket.c

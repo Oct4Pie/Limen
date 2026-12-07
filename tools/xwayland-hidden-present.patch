@@ -6,10 +6,10 @@ Keep the normal X Present event and fence paths. Rate zero and lease
 expiry dispatch the pending pixmap without waiting for another frame.
 Companion labwc sends the one-byte lease in the private XDG runtime dir.
 
-Upstream: no equivalent in Xwayland 0da4d2480066f. Review of
-https://gitlab.freedesktop.org/xorg/xserver/-/merge_requests/2124 and
-https://gitlab.freedesktop.org/xorg/xserver/-/merge_requests/2128 favoured
-compositor-driven pacing.
+Upstream: no equivalent in Xwayland 0da4d2480066f.
+Review of https://gitlab.freedesktop.org/xorg/xserver/-/merge_requests/2124
+and https://gitlab.freedesktop.org/xorg/xserver/-/merge_requests/2128
+favoured compositor-driven pacing.
 
 --- a/hw/xwayland/xwayland-present.h
 +++ b/hw/xwayland/xwayland-present.h

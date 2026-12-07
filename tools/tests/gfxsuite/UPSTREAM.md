@@ -72,7 +72,7 @@ CPU overhead rates and scene scores say nothing about rendering correctness. Jud
 
 ## Validation status
 
-Host vkoverhead built with the Meson patch; its executable SHA-256 is `d29bd5d5d9d8dfbb504e6a154af1942c8944213005002ad1dd3e2d4ff76a49c9`.
+`verify` accepts the four imports, the nested Mesa pin and the plan paths, and rejects an extra tracked source edit. Host vkoverhead built with the Meson patch; its executable SHA-256 is `d29bd5d5d9d8dfbb504e6a154af1942c8944213005002ad1dd3e2d4ff76a49c9`.
 
 On KosmicKrisp, IDs 0 (`draw`), 17 (`draw_vbo_change`) and 26 (`draw_1ubo_change`) ran with the loaded library verified. These runs show execution only; other work shared the machine. With the pinned MoltenVK, test 0 aborted during eager fragment-pipeline creation: the generated Metal source had invalid operands between a constant uint pointer and an unsigned integer, then `VK_ERROR_INITIALIZATION_FAILED`. There is no MoltenVK throughput result.
 

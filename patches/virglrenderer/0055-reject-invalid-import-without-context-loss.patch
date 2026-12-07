@@ -7,10 +7,11 @@ result, as for an unsupported fd type, and let wlroots reject that
 buffer. Unknown-object and malformed-command validation stay fatal
 elsewhere.
 
-Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e Upstream: main
-29a4b623a8a15416fa12ab21a1982f75bb6b67e4 and !1696 keep context-fatal
-handling for these two lookup failures; the !1696 discussion concerns
-SHM sharing and memory types, not lookup failure recovery.
+Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
+Upstream: main 29a4b623a8a15416fa12ab21a1982f75bb6b67e4 and !1696 keep
+context-fatal handling for these two lookup failures; the !1696
+discussion concerns SHM sharing and memory types, not lookup failure
+recovery.
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1696
 
 --- a/src/venus/vkr_device_memory.c

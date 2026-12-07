@@ -12,9 +12,10 @@ convention and preserving code combination. Include status-aware resource
 component counts, readonly-image conversion and bindless image lowering.
 
 Upstream: the DXIL emitter in Mesa 33bec4b8899759b83ecea265f79b63c51f87478e
-has no sparse status lowering. The sparse-related kk changes !45112, !45110
-and !45259 do not replace this path; the format and minLOD drafts are
-M6-only. https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45112
+has no sparse status lowering. The sparse-related kk
+changes !45112, !45110 and !45259 do not replace this path; the format and
+minLOD drafts are M6-only.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45112
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45110
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45259
 https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst

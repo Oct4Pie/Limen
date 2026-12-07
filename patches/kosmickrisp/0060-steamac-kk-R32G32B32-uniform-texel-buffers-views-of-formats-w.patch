@@ -4,10 +4,11 @@ Date: Mon, 12 Oct 2026 20:00:00 +0300
 Subject: [PATCH] kk: R32G32B32 uniform texel buffers; views of formats
  without texel buffer support read as null descriptors
 
-STEAMAC-2Z: the VM process crashed in kk_CreateBufferView (EXC_BAD_ACCESS
-at 0xa, reading texel_buffer.write of the NULL kk_get_va_format result)
-when the game started. vkd3d-proton creates typed buffer views without
-checking the format's features: structured buffers of 12-byte strides get
+STEAMAC-2Z (1.9, The Witcher 3, two users, five crashes): the
+VM process crashed in kk_CreateBufferView (EXC_BAD_ACCESS at 0xa, reading
+texel_buffer.write of the NULL kk_get_va_format result) when the game
+started. vkd3d-proton creates typed buffer views without checking the
+format's features: structured buffers of 12-byte strides get
 R32G32B32_UINT texel buffer views (vkd3d_structured_srv_to_texel_buffer_
 dxgi_format), and typed SRVs may be R32G32B32_FLOAT. Venus forwards them,
 and Metal has no 3-component pixel format.

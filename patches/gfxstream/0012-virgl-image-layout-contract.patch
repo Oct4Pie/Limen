@@ -7,7 +7,7 @@ readback is test-only and absent from the production build.
 Cross-worker asynchronous GPU synchronization is not covered.
 
 Apply after the virglrenderer prerequisites, 0001 and 0010.
-Upstream: https://github.com/google/gfxstream/pull/168 leaves
+Upstream: https://github.com/google/gfxstream/pull/168 (open) leaves
 cross-process image sharing as follow-up work.
 --- a/server/render_protocol.h
 +++ b/server/render_protocol.h

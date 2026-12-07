@@ -10,8 +10,8 @@ load and store actions, restarting the Metal render pass when needed.
 The residency helpers take any mtl_allocation so these textures can join the
 device residency set.
 
-Tracks-upstream: none Related-upstream: Mesa !38250 (unused color outputs), !37550 (common D/S state), !25813
-(NVK), !23294 (ANV)
+Tracks-upstream: none (no matching KosmicKrisp VK_EXT_dynamic_rendering_unused_attachments MR)
+Related-upstream: Mesa !38250 (unused color outputs), !37550 (common D/S state), !25813 (NVK), !23294 (ANV)
 
 diff --git a/src/kosmickrisp/bridge/mtl_device.h b/src/kosmickrisp/bridge/mtl_device.h
 index 26365c1..3e34975 100644

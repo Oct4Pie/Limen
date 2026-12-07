@@ -7,7 +7,7 @@ handle, flag them in the descriptor padding, and select a non-array typed
 read for them. Optimal, array and multiview reads are unchanged. Applied
 only together with 0037.
 
-Upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44990
+Upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44990 (open)
 
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
 index ef8e8f1..68a8dcf 100644

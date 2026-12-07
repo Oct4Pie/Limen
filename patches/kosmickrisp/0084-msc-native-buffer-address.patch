@@ -18,10 +18,11 @@ records are invalidated.
 The public DXIL legality table disallows IntToPtr/PtrToInt, so this patch
 does not rely on the public converter accepting those instructions.
 
-Upstream: Mesa 33bec4b8899759b83ecea265f79b63c51f87478e. Dozen's BDA support
-(merged !28028) uses its own descriptor-index address ABI and cannot consume
-KosmicKrisp's native Metal GPU addresses directly. Related: !42577 (DXIL build
-work). https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/28028
+Upstream: Mesa 33bec4b8899759b83ecea265f79b63c51f87478e.
+Dozen's BDA support (merged !28028) uses its own descriptor-index address
+ABI and cannot consume KosmicKrisp's native Metal GPU addresses directly.
+Related: !42577 (DXIL build work).
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/28028
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/42577
 https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html
 https://github.com/microsoft/DirectXShaderCompiler/blob/main/utils/hct/hctdb.py

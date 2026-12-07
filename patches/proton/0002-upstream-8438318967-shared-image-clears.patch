@@ -1,8 +1,8 @@
-Backport: DXVK 84383189679b3922ffd0d22da68d1be346ef31df Upstream:
-https://github.com/doitsujin/dxvk/commit/84383189679b3922ffd0d22da68d1be346ef31df Upstream
-state: merged; the patch below is upstream's, unchanged. Base: Proton DXVK
-a6764047e587178283fcde4073ae6e1410af594f. Drop when the recorded DXVK gitlink includes this
-commit. No local delta.
+Backport: DXVK 84383189679b3922ffd0d22da68d1be346ef31df
+Upstream: https://github.com/doitsujin/dxvk/commit/84383189679b3922ffd0d22da68d1be346ef31df
+Upstream state: merged; the patch below is upstream's, unchanged.
+Base: Proton DXVK a6764047e587178283fcde4073ae6e1410af594f.
+Drop when the recorded DXVK gitlink includes this commit. No local delta.
 
 From 84383189679b3922ffd0d22da68d1be346ef31df Mon Sep 17 00:00:00 2001
 From: Philip Rebohle <philip.rebohle@tu-dortmund.de>

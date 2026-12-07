@@ -225,47 +225,46 @@ future_msl_cache_patch="$project_dir/patches/kosmickrisp/0192-future-msl-results
 future_msl_cache_patch_sha256=895e3517115bb0200de8e38955e862c0770574343d0b7250db14d8b4267d912d
 # Memory only: the 448 MiB MSC descriptor heap is backed on first touch, and
 # the converter's verification copies are mapped and drained. Every renderer
-# process charged ~570 MiB before it drew anything. Generated code and cache
-# keys are unchanged. codegen-class:
-# patches/kosmickrisp/0193-msc-lazy-descriptor-heap.patch diagnostic
+# process charged ~570 MiB before it drew anything.
+# Generated code and cache keys are unchanged.
+# codegen-class: patches/kosmickrisp/0193-msc-lazy-descriptor-heap.patch diagnostic
 lazy_descriptor_patch="$project_dir/patches/kosmickrisp/0193-msc-lazy-descriptor-heap.patch"
 lazy_descriptor_patch_sha256=6903e4a7bd55e573598acd4c3191859028d8b6934a66ce1cc847fff37bfe742a
 # codegen-class: patches/kosmickrisp/0194-msc-loader-autorelease-pool.patch diagnostic
 loader_pool_patch="$project_dir/patches/kosmickrisp/0194-msc-loader-autorelease-pool.patch"
 loader_pool_patch_sha256=760f2b9fa2cde0ec81e87c8ffa5568206ca901bab6b6d54ad69696ee929a2cc9
 # Application MSL keeps infs and NaNs (relaxed, not fast): D3D9 float
-# emulation's FLT_MAX clamps survive. codegen-class:
-# patches/kosmickrisp/0198-msl-relaxed-math-preserve-inf-nan.patch
-# codegen
+# emulation's FLT_MAX clamps survive (black-pixel fix).
+# codegen-class: patches/kosmickrisp/0198-msl-relaxed-math-preserve-inf-nan.patch codegen
 relaxed_math_patch="$project_dir/patches/kosmickrisp/0198-msl-relaxed-math-preserve-inf-nan.patch"
 relaxed_math_patch_sha256=adaf6927b48618d210189b99aa9e38499710a599799808a845c8bf6ff41cf991
 # Pre-Apple10 min/max reduction samplers use the converter's lean emulation
-# instead of sending every textured shader to MSL. Routing and sampler
-# slots only; converter keys already carry the emulation mask.
-# LIMEN_KK_MSC_SOFTWARE_REDUCTION=0 restores the old routing;
-# LIMEN_KK_GPU_FAMILY is a test hook. codegen-class:
-# patches/kosmickrisp/0199-msc-lean-software-sampler-reduction.patch
-# diagnostic
+# instead of sending every textured shader to MSL (M1/M2 GPU cost).
+# Routing and sampler slots only; converter keys already carry
+# the emulation mask. LIMEN_KK_MSC_SOFTWARE_REDUCTION=0 restores the old
+# routing; LIMEN_KK_GPU_FAMILY is a test hook.
+# codegen-class: patches/kosmickrisp/0199-msc-lean-software-sampler-reduction.patch diagnostic
 lean_reduction_patch="$project_dir/patches/kosmickrisp/0199-msc-lean-software-sampler-reduction.patch"
 lean_reduction_patch_sha256=057f6cf67cf1605fc62b4c796550dca75dff7c69fa60fadbf09662992c4b9bce
 # Converted vertex shaders use the pipeline's vertex layout as constants
-# instead of reading it from a buffer for every vertex. Changes vertex code
-# and converter keys. LIMEN_KK_MSC_STATIC_VERTEX=0 restores run-time layouts.
-# codegen-class: patches/kosmickrisp/0200-msc-static-vertex-layout.patch
-# codegen
+# instead of reading it from a buffer for every vertex (GPU cost).
+# Changes vertex code and converter keys. LIMEN_KK_MSC_STATIC_VERTEX=0
+# restores run-time layouts.
+# codegen-class: patches/kosmickrisp/0200-msc-static-vertex-layout.patch codegen
 static_vertex_patch="$project_dir/patches/kosmickrisp/0200-msc-static-vertex-layout.patch"
 static_vertex_patch_sha256=c60ddee72d3525b89b2b68a0a673bd924959029dac5987db2504cf1aaaf864d9
 # Buffer bounds checks only where the pipeline asked for robust access, and
-# branch-free load checks where it did. Buffers report 32 bytes of tail
-# padding. LIMEN_KK_MSC_BOUNDS_CHECK=always with
-# LIMEN_KK_MSC_SSBO_BOUNDS=component restores the old checks. codegen-class:
-# patches/kosmickrisp/0202-msc-buffer-checks-follow-robustness.patch codegen
+# branch-free load checks where it did (GPU cost). Buffers report
+# 32 bytes of tail padding. LIMEN_KK_MSC_BOUNDS_CHECK=always with
+# LIMEN_KK_MSC_SSBO_BOUNDS=component restores the old checks.
+# codegen-class: patches/kosmickrisp/0202-msc-buffer-checks-follow-robustness.patch codegen
 buffer_checks_patch="$project_dir/patches/kosmickrisp/0202-msc-buffer-checks-follow-robustness.patch"
 buffer_checks_patch_sha256=d235a976449a6c687281ccdd2900cf2453f0a128ae2bcaf7a697de2433a04220
 # Run-time only; no shader or cache key changes. 2 MiB command upload blocks
 # after a command buffer's first 128 KiB one (LIMEN_KK_CMD_BIG_BO=0 restores),
 # and residency-set commits only after a change (LIMEN_KK_RESIDENCY_LAZY=0
-# restores).
+# restores). Outskirts uncapped 69 -> 79 fps.
+# codegen-class: patches/kosmickrisp/0203-command-upload-big-blocks.patch diagnostic
 upload_blocks_patch="$project_dir/patches/kosmickrisp/0203-command-upload-big-blocks.patch"
 upload_blocks_patch_sha256=c6da2f8bebf122b721878034a93c17b0f4b4c6d63ade95bbee34ddf3fc540282
 # codegen-class: patches/kosmickrisp/0204-residency-commit-on-change.patch diagnostic

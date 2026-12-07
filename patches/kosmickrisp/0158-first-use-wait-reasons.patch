@@ -7,8 +7,9 @@ The metrics separate held logical DXVK queries from driver and transport
 scheduling without changing DXVK.
 
 Upstream: no matching KK diagnostic in open or recent query MRs, Mesa main
-69e0bf9e5177. DXVK cbd2206d keeps active logical queries across Vulkan
-render-pass segments. ---
+69e0bf9e5177. DXVK cbd2206d keeps active logical queries
+across Vulkan render-pass segments.
+---
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -234,6 +234,13 @@

@@ -5,7 +5,8 @@ pipeline-statistics and XFB guards; omit an occlusion contribution only
 under a separate per-title, off-by-default policy.
 
 Upstream: no equivalent opt-in in Mesa main 34d9ed80fc65 or DXVK
-cbd2206d. ---
+cbd2206d.
+---
 --- a/src/kosmickrisp/vulkan/kk_msc.h
 +++ b/src/kosmickrisp/vulkan/kk_msc.h
 @@ -21,6 +21,7 @@

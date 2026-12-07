@@ -7,8 +7,9 @@ waits keep their behaviour. Image-import dependencies and transferable
 Metal images are not covered.
 
 Base: google/gfxstream 07ee40efb0e7037a9a9b7fe59071e7c4997e7cbe plus
-0006, 0009 and 0011. Upstream:
-https://github.com/google/gfxstream/pull/168.
+0006, 0009 and 0011.
+Upstream: https://github.com/google/gfxstream/pull/168 (open, no
+equivalent).
 --- a/host/sync_thread.h
 +++ b/host/sync_thread.h
 @@ -90,7 +90,8 @@

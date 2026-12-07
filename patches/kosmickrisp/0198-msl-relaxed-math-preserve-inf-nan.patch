@@ -24,7 +24,8 @@ Upstream chose fast math by default with per-instruction pragmas from NIR
 float controls (!42814, merged; !42900 safe math for nir_fp_no_reassoc;
 draft !42580 measured fast at 2.5x safe on GFXBench). DXVK's D3D9 SPIR-V
 requests no float controls, so those pragmas never protect its guards.
-Relaxed mode was not measured upstream. ---
+Relaxed mode was not measured upstream.
+---
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
 index ad7e471..7c58bb2 100644
 --- a/src/kosmickrisp/bridge/mtl_compiler.m

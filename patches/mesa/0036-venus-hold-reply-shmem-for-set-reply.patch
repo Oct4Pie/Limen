@@ -17,7 +17,8 @@ https://gitlab.freedesktop.org/mesa/mesa/-/blob/3d0986d139351539566a8320a0d0b661
 Related: guest-VRAM roundtrip !28147 and draft !46809 (BO unref after
 vkFreeMemory retires).
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/28147
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46809 ---
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46809
+---
 --- a/src/virtio/vulkan/vn_ring.c
 +++ b/src/virtio/vulkan/vn_ring.c
 @@ -844,7 +844,10 @@

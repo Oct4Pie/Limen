@@ -23,14 +23,15 @@ independently of VK_KHR_swapchain. Blocking is a no-op for an extension the
 application did not enable, and the early-out above merge_extension_names()
 is left intact because block_count still only grows for enabled extensions.
 
-Base: Mesa 26.2.4 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b Upstream: Mesa
-head 4b0f64ceac6a86af38c1e69cd38cf29f84ba611d has the swapchain-dependent
-filtering, and no open MR or issue covers the no-swapchain case. Merged MR
-!42528 fixes rectangle copying during presentation, not extension
-enablement. ANGLE at Chromium's pin
-ed04c8113c6538f3e1264042da8cb4afd100369b enables
+Base: Mesa 26.2.4 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b
+Upstream: Mesa head 4b0f64ceac6a86af38c1e69cd38cf29f84ba611d has the
+swapchain-dependent filtering, and no open MR or issue covers the
+no-swapchain case. Merged MR !42528 fixes rectangle
+copying during presentation, not extension enablement. ANGLE at Chromium's
+pin ed04c8113c6538f3e1264042da8cb4afd100369b enables
 supportsIncrementalPresent from advertised presence alone, and ANGLE main
-keeps that logic. ---
+keeps that logic.
+---
 --- a/src/virtio/vulkan/vn_device.c
 +++ b/src/virtio/vulkan/vn_device.c
 @@ -275,25 +275,6 @@

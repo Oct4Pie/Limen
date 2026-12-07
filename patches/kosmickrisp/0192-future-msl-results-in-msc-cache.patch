@@ -27,7 +27,8 @@ Runtime only: generated code and existing cache keys are unchanged.
 
 Upstream: KosmicKrisp has no deferred compile pool (0150, 0161, 0191);
 synchronous MSL pipelines already go through the common vk_pipeline_cache.
-The latest kk cache change is merged !39454. ---
+The latest kk cache change is merged !39454.
+---
 diff --git a/src/kosmickrisp/vulkan/kk_msc_futures.h b/src/kosmickrisp/vulkan/kk_msc_futures.h
 index dafc0b4..0280d9d 100644
 --- a/src/kosmickrisp/vulkan/kk_msc_futures.h

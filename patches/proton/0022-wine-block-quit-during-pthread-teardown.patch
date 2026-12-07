@@ -11,11 +11,12 @@ exiting. Block SIGQUIT before closing server descriptors and entering
 pthread cleanup; a late server termination signal must not inspect its
 expired thread data. Do not change masks or termination of live threads.
 
-Upstream: Valve Wine 7b3ceaf8644bb5d57140903e12897efac69be16a and WineHQ's
-current thread.c still call pthread_exit here. WineHQ searches for SIGQUIT,
-TEB, signal and pthread_exit include !1088 and its public discussion; no
-matching late-quit fix was found. Current WineHQ's larger thread-data
-refactor is not a drop-in backport to this paired ARM64EC/FEX runtime.
+Upstream: Valve Wine
+7b3ceaf8644bb5d57140903e12897efac69be16a and WineHQ's current thread.c still
+call pthread_exit here. WineHQ searches for SIGQUIT, TEB, signal and
+pthread_exit include !1088 and its public discussion; no matching late-quit
+fix was found. Current WineHQ's larger thread-data refactor is not a drop-in
+backport to this paired ARM64EC/FEX runtime.
 
 diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
 --- a/dlls/ntdll/unix/thread.c

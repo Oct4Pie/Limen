@@ -4,7 +4,8 @@ Geometry shaders from Mesa !44786. They run through the poly software
 geometry stage, and the driver advertises geometryShader.
 
 Tracks-upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44786
-Upstream-head: 0741187d341de5b3df969f8d67024e6ba261ddcf Upstream-status: open
+Upstream-head: 0741187d341de5b3df969f8d67024e6ba261ddcf
+Upstream-status: open
 
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.h b/src/kosmickrisp/bridge/mtl_encoder.h
 index ce80c949..0637d8c3 100644

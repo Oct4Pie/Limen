@@ -13,8 +13,9 @@ malformed values leave the heaps unchanged.
 
 Upstream: Mesa main (f5cb8ee0) and Venus/KosmicKrisp merge requests have no
 heap-size override; Venus exposes EXT_memory_budget only with
-VN_DEBUG=mem_budget. Limen-specific (kernel argument) and not proposed
-upstream. ---
+VN_DEBUG=mem_budget. Limen-specific (kernel argument)
+and not proposed upstream.
+---
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
 index 17d1e1b..708fe32 100644
 --- a/src/virtio/vulkan/vn_physical_device.c

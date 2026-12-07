@@ -7,8 +7,8 @@ kept. Pipeline calls stay on the per-thread route from 0013, and no locks
 are dropped. Ray tracing deferred operations are unchanged.
 
 Upstream: Mesa main 5f63d33f95d0fcd463d8f547f61de53b7d8e3748 keeps these
-constructors async. The review of !42501 rejects masking fatal ring
-errors.
+constructors async. The review of !42501 rejects
+masking fatal ring errors.
 
 --- a/src/virtio/vulkan/vn_acceleration_structure.c
 +++ b/src/virtio/vulkan/vn_acceleration_structure.c

@@ -17,8 +17,9 @@ overwrites from other threads and destruction of referenced objects keep
 their order. VN_PERF=no_deferred_descriptors disables the batching.
 
 Base: Mesa 26.2 stable 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus Venus
-patches 0011-0033. Upstream: no Venus MR batches vkUpdateDescriptorSets or
-splits the primary-ring lock. Upstream's direction for D3D12-style
+patches 0011-0033.
+Upstream: no Venus MR batches vkUpdateDescriptorSets or splits the
+primary-ring lock. Upstream's direction for D3D12-style
 descriptor traffic is VK_EXT_descriptor_heap (!39762, default since
 !40085), which needs the host driver to expose it; KosmicKrisp does not.
 !26179 moved pipeline creation to per-thread rings; descriptor updates

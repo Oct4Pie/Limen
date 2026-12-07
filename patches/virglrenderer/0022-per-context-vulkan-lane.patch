@@ -7,8 +7,8 @@ upper case). If that variable is unset, context creation fails instead
 of falling back to VIRGL_VULKAN_LIBRARY. Contexts without a lane keep
 the existing behaviour.
 
-Apply after 0002. Tracks-upstream: none; no upstream MR selects the
-driver per context.
+Apply after 0002.
+Tracks-upstream: none; no upstream MR selects the driver per context.
 
 --- a/src/venus/vkr_context.c
 +++ b/src/venus/vkr_context.c

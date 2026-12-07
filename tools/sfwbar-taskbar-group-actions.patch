@@ -16,10 +16,10 @@ set while it is not running. The `pin` class therefore marks
 configuration, not state, and a theme cannot draw a running indicator.
 Set a `running` class when the group's window is a real one.
 
-Base: LBCrion/sfwbar a3594e55f47e. Upstream: no issue or merge
-request proposes either change. The nearest requests, #445
-(tint2-like Toggle/Iconify actions) and #475 (tint2-like taskbar
-styling), cover different behaviour.
+Base: LBCrion/sfwbar a3594e55f47e.
+Upstream: no issue or merge request proposes either change. The nearest
+requests, #445 (tint2-like Toggle/Iconify actions) and #475 (tint2-like
+taskbar styling), cover different behaviour.
 
 ---
 --- a/src/gui/taskbarpopup.c

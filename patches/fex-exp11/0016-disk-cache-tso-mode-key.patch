@@ -16,7 +16,8 @@ whose bit differs from the context's mode. Apply after 0015 (Proton
 bridges) or 0014 (Linux interpreter).
 
 Upstream: no PR or issue adds the TSO mode to the key in FEX main
-18f5d5233950; DiskCache.cpp last changed in 36aec0d54dc6 (#6105).
+18f5d5233950; DiskCache.cpp last changed in
+36aec0d54dc6 (#6105).
 
 --- a/FEXCore/Source/Interface/Context/Context.h	2026-12-04 15:56:04
 +++ b/FEXCore/Source/Interface/Context/Context.h	2026-12-04 15:56:04

@@ -6,8 +6,8 @@ resources, and vkQueueBindSparse maps their pages from heaps with
 MTL4CommandQueue updateBufferMappings and updateTextureMappings. Image binds
 walk the tiles of each level, then the mip tail.
 
-Tracks-upstream: none Related-upstream: common Vulkan vkQueueBindSparse runtime; PanVK, Turnip, PVR sparse
-implementations
+Tracks-upstream: none (Mesa issue #14251 lists KosmicKrisp sparse memory as unimplemented)
+Related-upstream: common Vulkan vkQueueBindSparse runtime; PanVK, Turnip, PVR sparse implementations
 
 diff --git a/src/kosmickrisp/bridge/mtl_command_queue.h b/src/kosmickrisp/bridge/mtl_command_queue.h
 index 11b2ba2..3c5ecc4 100644

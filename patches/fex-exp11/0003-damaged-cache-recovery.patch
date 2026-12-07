@@ -25,8 +25,9 @@ kernel32 shim implements SetFileInformationByHandle for FileEndOfFileInfo
 with NtSetInformationFile.
 
 Base: FEX 727948a503f1 (Proton experimental_11.0 7d2df865ff88).
-Upstream: no recovery fix in FEX main 14c92681f4d6. #5912 concerns
-FileID identity; open #5500 concerns multithreaded serialization.
+Upstream: no recovery fix in FEX main 14c92681f4d6.
+#5912 concerns FileID identity; open #5500 concerns multithreaded
+serialization.
 
 diff --git a/FEXCore/Source/Interface/Core/DiskCache.cpp b/FEXCore/Source/Interface/Core/DiskCache.cpp
 index 39b2882..0356016 100644

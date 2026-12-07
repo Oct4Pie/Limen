@@ -7,9 +7,10 @@ aggregate and multidimensional cases as 0025 fail compilation on purpose.
 
 Opt-in; not applied by default.
 
-Upstream: Khronos SPIRV-Cross 300681bb and UTM main 998146d7 have no
-matching descriptor-size/stride implementation. UTM PR 1 only fixes
-struct zero. https://github.com/utmapp/SPIRV-Cross/pull/1
+Upstream: Khronos SPIRV-Cross 300681bb and UTM main
+998146d7 have no matching descriptor-size/stride implementation. UTM PR 1
+only fixes struct zero.
+https://github.com/utmapp/SPIRV-Cross/pull/1
 https://github.com/KhronosGroup/SPIRV-Cross/pull/2654
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp

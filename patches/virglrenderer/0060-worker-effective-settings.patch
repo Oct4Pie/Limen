@@ -11,8 +11,8 @@ driverName/driverInfo, and any loaded image outside the system and the
 driver's bundle. The hash runs on a detached thread. Diagnostic only.
 
 Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches through 0059.
-Upstream: no open virglrenderer MR reports the resolved driver image, and
-vkr_library.c on main logs nothing about it.
+Upstream: no open virglrenderer MR reports the resolved driver image,
+and vkr_library.c on main logs nothing about it.
 
 diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
 index 74700c3a..8281bbc1 100644

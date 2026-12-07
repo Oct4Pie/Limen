@@ -1,14 +1,15 @@
-KosmicKrisp: include complete graphics state in live shader cache keys. Adapted
-from steamac 0054, commit aa0588dea6f96ae69b0e63a2d1ba428bf9a40168.
-https://github.com/fxgl/steamac/pull/18 Original-patch:
-c0bb4812e91415e07323d7c98a9a9602a24adbdd (steamac 0054). From: steamac
-<steamac@local>; steamac contributors / HariboApfel. Copyright 2026 FX GAMES FZ
-LLC and the patch authors. The upstream NOTICE retains the destination project's
-license for its patches (MIT for Mesa); the surrounding launcher repository is
-Apache-2.0. The unmodified patch does not apply after Limen's existing MSC
-admission guards; retain those guards while covering depth/stencil formats,
-attachment mappings, multisample alpha, view mask and depth clip/clamp for every
-graphics stage set. Upstream: Mesa !41842 and the steamac PR #18 discussion.
+KosmicKrisp: include complete graphics state in live shader cache keys.
+Adapted from steamac 0054, commit aa0588dea6f96ae69b0e63a2d1ba428bf9a40168.
+https://github.com/fxgl/steamac/pull/18
+Original-patch: c0bb4812e91415e07323d7c98a9a9602a24adbdd (steamac 0054).
+From: steamac <steamac@local>; steamac contributors / HariboApfel.
+Copyright 2026 FX GAMES FZ LLC and the patch authors.
+The upstream NOTICE retains the destination project's license for its patches
+(MIT for Mesa); the surrounding launcher repository is Apache-2.0.
+The unmodified patch does not apply after Limen's existing MSC admission guards;
+retain those guards while covering depth/stencil formats, attachment mappings,
+multisample alpha, view mask and depth clip/clamp for every graphics stage set.
+Upstream: Mesa !41842 and the steamac PR #18 discussion.
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c

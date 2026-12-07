@@ -46,15 +46,20 @@ class BuildCacheTests(unittest.TestCase):
 
             git("init", "-q")
             for name in ("crates/limen-app/src/main.rs", "crates/limen-core/src/lib.rs", "guest/runtime/proton-run",
-                         "docs/notes.md"):
+                         "docs/notes.md", "NOTES.md"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text("first\n")
+            patch = root / "patches/mesa/0001-fix.patch"
+            patch.parent.mkdir(parents=True)
+            patch.write_text("Upstream: open\n\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n")
             git("add", "-A"); git("commit", "-q", "-m", "base")
             base = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
             (root / "crates/limen-app/src/main.rs").write_text("second\n")
             (root / "docs/notes.md").write_text("second\n")
             (root / "stray-note.md").write_text("untracked, not an input\n")
             (root / "guest/AGENTS.md").write_text("contributor notes, not an input\n")
+            (root / "NOTES.md").write_text("top-level notes, not an input\n")
+            patch.write_text(patch.read_text().replace("Upstream: open", "Upstream: merged"))
             git("add", "crates/limen-app"); git("commit", "-q", "-m", "app only")
             self.assertEqual(build_cache.runtime_input_changes(base, root), [])
             # An uncommitted guest edit, a committed shared-crate edit and a
@@ -66,6 +71,9 @@ class BuildCacheTests(unittest.TestCase):
             (root / "tools").mkdir(); (root / "tools/new_gate.py").write_text("x\n")
             self.assertEqual(build_cache.runtime_input_changes(base, root),
                              ["crates/limen-core/src/lib.rs", "guest/runtime/proton-run", "tools/new_gate.py"])
+            # A patch counts once its diff body changes.
+            patch.write_text(patch.read_text().replace("+b", "+c"))
+            self.assertIn("patches/mesa/0001-fix.patch", build_cache.runtime_input_changes(base, root))
 
 
 if __name__ == "__main__":

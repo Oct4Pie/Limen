@@ -13,7 +13,8 @@ miss; the reproducible patch identity also separates Vulkan objects and
 Metal pipeline archives.
 
 Upstream: Mesa main 33bec4b8899759b83ecea265f79b63c51f87478e has the same
-helper signature; the faulty call comes only from local 0084.
+helper signature; the faulty call comes only from local
+0084.
 https://gitlab.freedesktop.org/mesa/mesa/-/blob/33bec4b8899759b83ecea265f79b63c51f87478e/src/microsoft/compiler/dxil_module.c
 https://github.com/microsoft/DirectXShaderCompiler/blob/main/include/dxc/DXIL/DxilResourceProperties.h
 https://developer.apple.com/metal/shader-converter/

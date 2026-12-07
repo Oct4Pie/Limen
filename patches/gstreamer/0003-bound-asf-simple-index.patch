@@ -4,8 +4,8 @@ The parser truncates short index objects while reading them, but allocates
 from the untrusted count before that check. Clamp the count before
 allocating so a small malformed index cannot request gigabytes.
 
-Upstream: CVE-2026-112214 open in Debian's tracker. The separate
-upstream stream-array bound is carried in 0002.
+Upstream: CVE-2026-112214 open in Debian's tracker.
+The separate upstream stream-array bound is carried in 0002.
 
 diff --git a/subprojects/gst-plugins-ugly/gst/asfdemux/gstasfdemux.c b/subprojects/gst-plugins-ugly/gst/asfdemux/gstasfdemux.c
 --- a/subprojects/gst-plugins-ugly/gst/asfdemux/gstasfdemux.c

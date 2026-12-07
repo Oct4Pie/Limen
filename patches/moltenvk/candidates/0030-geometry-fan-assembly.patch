@@ -11,9 +11,9 @@ Opt-in; applied only by the experimental Zink MoltenVK build, after 0025
 through 0028. It depends on the experimental UTM mesh geometry fork and
 does not apply to upstream main on its own.
 
-Upstream: no matching geometry/readback fix in Khronos MoltenVK main
-67b2682699d7903606b97a0392061d85d27d49e6 or the PR 2812 and 2029
-discussions.
+Upstream: no matching geometry/readback fix in Khronos
+MoltenVK main 67b2682699d7903606b97a0392061d85d27d49e6 or the PR 2812 and
+2029 discussions.
 
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm

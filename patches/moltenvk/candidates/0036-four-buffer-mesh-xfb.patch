@@ -9,8 +9,8 @@ assembly are not covered.
 Applied only when the experimental Zink MoltenVK build sets
 LIMEN_MOLTENVK_XFB4=1.
 
-Upstream: MoltenVK PR 1943/2786, SPIRV-Cross PR 2169/2654 and
-issue 1573, Mesa KK !44928.
+Upstream: MoltenVK PR 1943/2786, SPIRV-Cross PR
+2169/2654 and issue 1573, Mesa KK !44928.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp

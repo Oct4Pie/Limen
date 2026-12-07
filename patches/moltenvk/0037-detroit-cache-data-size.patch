@@ -6,9 +6,9 @@ data before either path. No serialized fields change; the archive marker
 stays 4c4d0002.
 
 Backport from alexdremov/DiAvisoo Detroit downstream, 2026-06-04.
-Original author: alexdremov <dremov.me@gmail.com> Commit:
-75b2e473005c6f5cfe99cfc558465fddd0781b4a Upstream:
-https://github.com/DiAvisoo/MoltenVK-Detroit/commit/75b2e473005c6f5cfe99cfc558465fddd0781b4a
+Original author: alexdremov <dremov.me@gmail.com>
+Commit: 75b2e473005c6f5cfe99cfc558465fddd0781b4a
+Upstream: https://github.com/DiAvisoo/MoltenVK-Detroit/commit/75b2e473005c6f5cfe99cfc558465fddd0781b4a
 Khronos main 5189f8de86ec365860f63bf1da736815cfaea5cd and UTM main
 8961682137e3db280100bb7b2b2645153610e560 still lack the fix.
 

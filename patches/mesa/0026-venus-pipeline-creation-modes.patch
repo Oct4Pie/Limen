@@ -13,8 +13,8 @@ are kept. Ray tracing keeps its existing drain. Renderer failures are not
 hidden. Use together with 0025 and its logical-device status probe when
 enabling deferred host creation.
 
-Upstream: Mesa main ab1502fd1606633e910212da185e92fa6bd4cde1;
-related !26838, !27347, !40790 and !21542.
+Upstream: Mesa main ab1502fd1606633e910212da185e92fa6bd4cde1; related
+!26838, !27347, !40790 and !21542.
 
 --- a/src/virtio/vulkan/vn_pipeline.c
 +++ b/src/virtio/vulkan/vn_pipeline.c

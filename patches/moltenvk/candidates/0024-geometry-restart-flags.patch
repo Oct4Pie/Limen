@@ -12,8 +12,7 @@ patches/moltenvk and 0023.
 
 Upstream: checked UTM main
 8961682137e3db280100bb7b2b2645153610e560; Khronos main
-fae55a18779ee59da2cc5373a367a0282779c171 lacks this
-mesh path.
+fae55a18779ee59da2cc5373a367a0282779c171 lacks this mesh path.
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 index ea656405..8087982b 100644

@@ -12,8 +12,8 @@ formats, image flags/usages and tiled shapes keep their requirements.
 
 The input-view guard backports the relevant part of merged Mesa !45325.
 
-Base: Mesa f5cb8ee032ad plus the local patches through 0166. Upstream:
-no matching backing-layout fix. Related:
+Base: Mesa f5cb8ee032ad plus the local patches through 0166.
+Upstream: no matching backing-layout fix. Related:
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44221
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44929
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1692

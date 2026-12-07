@@ -9,9 +9,10 @@ the worker stay alive. Arbitrary IDs and wrong types remain fatal
 protocol errors. A failed bind is never ignored, so draws never run
 against a stale pipeline. No successful pipeline is changed.
 
-Base: a2c0dbad plus 0019, 0021, 0025 and 0026. Upstream: virglrenderer
-main 07a5bc398dfffdc36ad20a3476348753aa10a322; pipeline/submit MR
-searches show no equivalent containment; !568, !890 and !1045 reviewed.
+Base: a2c0dbad plus 0019, 0021, 0025 and 0026.
+Upstream: virglrenderer main 07a5bc398dfffdc36ad20a3476348753aa10a322;
+pipeline/submit MR searches show no equivalent containment; !568, !890
+and !1045 reviewed.
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/568
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1045
 

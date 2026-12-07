@@ -12,11 +12,11 @@ Opt-in; applied only by the experimental Zink MoltenVK build.
 
 Base: UTM MoltenVK ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384
 Upstream: Khronos main
-67b2682699d7903606b97a0392061d85d27d49e6 still requires
-private memory for depth formats and removes private memory
-for HOST_TRANSFER. PR 2825 does not change depth
-restrictions. No merged fix found.
-https://github.com/KhronosGroup/MoltenVK/pull/2825 ---
+67b2682699d7903606b97a0392061d85d27d49e6 still requires private memory for
+depth formats and removes private memory for HOST_TRANSFER. PR 2825 does
+not change depth restrictions. No merged fix found.
+https://github.com/KhronosGroup/MoltenVK/pull/2825
+---
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPixelFormats.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPixelFormats.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPixelFormats.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPixelFormats.mm

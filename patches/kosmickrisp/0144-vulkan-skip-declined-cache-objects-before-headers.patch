@@ -9,11 +9,11 @@ reserving headers, preserving normal records, real insufficient-buffer
 results, and cache import/reuse. Cached sizes keep the existing fast
 path; declined objects stay in the in-memory cache.
 
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through
-0143. Upstream: main still writes the object header before calling its
-serializer. Merged !39454 (KK cache import), !21967 (common cache
-infrastructure) and !44522 (lavapipe size reporting) do not fix this
-common-cache failure path.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0143.
+Upstream: main still writes the object header before calling its
+serializer. Merged !39454 (KK cache import), !21967
+(common cache infrastructure) and !44522 (lavapipe size reporting) do not
+fix this common-cache failure path.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/39454
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/21967
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44522

@@ -10,6 +10,8 @@ instruments gl_ClipDistance stores as buffer accesses and emits a nonexistent
 BufferSize. Keep stage IO out of descriptor robustness tracking. No
 descriptor-array robustness redesign or feature advertisement change.
 
+Upstream: https://github.com/utmapp/SPIRV-Cross/pull/1 (open, no review
+comments, head 4455a139604512c291713c4fd61527a44e7212a7).
 UTM geometry-shaders remains at our pin 939b40b33a44443c404c4078823c406e3c94866f.
 https://github.com/KhronosGroup/SPIRV-Cross/pull/2691 fixes a different
 clip-distance declaration and does not fix the undeclared BufferSize.

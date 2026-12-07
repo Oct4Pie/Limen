@@ -19,11 +19,11 @@ same widget set. Use the same resolution here: the item's own window when
 it has one, otherwise the action's window context, which
 taskbar_popup_action_exec() supplies through vm_run_action()'s win->uid.
 
-Base: LBCrion/sfwbar a3594e55f47e. Upstream: issue #484 "GLib CRITICAL
-error when using 'group = true' for taskbar" reports the same crash
-from a grouped taskbar with `action[3] = Menu "winops"`, whose shipped
-winops.widget calls WindowInfo("minimized"). No merge request proposes
-a fix.
+Base: LBCrion/sfwbar a3594e55f47e.
+Upstream: issue #484 "GLib CRITICAL error when using 'group = true' for
+taskbar" reports the same crash from a grouped taskbar with
+`action[3] = Menu "winops"`, whose shipped winops.widget calls
+WindowInfo("minimized"). No merge request proposes a fix.
 
 ---
 --- a/src/lib/compositor.c

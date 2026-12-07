@@ -1757,6 +1757,7 @@ mod tests {
             0
         );
         limit.rlim_cur = 256.min(limit.rlim_max);
+        // SAFETY: This changes only the test subprocess's soft limit.
         assert_eq!(
             unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) },
             0

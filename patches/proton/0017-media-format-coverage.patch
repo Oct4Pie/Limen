@@ -6,8 +6,9 @@ registration, accepted input types, and Unix caps conversion. Extend the
 same generic audio and video transforms already used for Vorbis/Opus and
 Theora/AV1/VP9. Normalize MPEG-2/MPEG-4 tags at the demuxer boundary.
 
-Source: Wine dc26e61847081a1b5cb0733dc30feba6ee575482. Upstream: the WMA
-current-type fixes are the separate upstream backports 0015 and 0016.
+Source: Wine dc26e61847081a1b5cb0733dc30feba6ee575482.
+Upstream: the WMA current-type fixes are the separate
+upstream backports 0015 and 0016.
 
 diff --git a/dlls/msauddecmft/msauddecmft.c b/dlls/msauddecmft/msauddecmft.c
 index 6723895..63b9021 100644

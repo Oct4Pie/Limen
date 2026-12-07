@@ -9,7 +9,7 @@ Tessellation XFB stays rejected.
 Applied only when the experimental Zink MoltenVK build sets
 LIMEN_MOLTENVK_XFB4=1.
 
-Upstream: PR 2820 at 7e5c9b443e22ebff7b7182f1b4d0b346ccdebd7a.
+Upstream: PR 2820 at 7e5c9b443e22ebff7b7182f1b4d0b346ccdebd7a (open).
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm

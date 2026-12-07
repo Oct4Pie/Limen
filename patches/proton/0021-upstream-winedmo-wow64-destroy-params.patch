@@ -4,7 +4,7 @@ Date: Fri, 28 Aug 2026 12:37:04 +0200
 Subject: [PATCH] winedmo: Use correct parameter structure in
  wow64_demuxer_destroy().
 
-Upstream: https://gitlab.winehq.org/wine/wine/-/merge_requests/11781
+Upstream: https://gitlab.winehq.org/wine/wine/-/merge_requests/11781 (merged)
 
 Signed-off-by: Nikolay Sivov <nsivov@codeweavers.com>
 ---

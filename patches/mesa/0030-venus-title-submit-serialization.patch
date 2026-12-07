@@ -13,8 +13,8 @@ ring/virtqueue sequence bookkeeping stay together. WSI flush and a fence's
 GPU wait stay outside this lock. Off by default.
 
 Base: Mesa 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus Venus patches 0011-0029.
-Upstream: !45036 supersedes the sync-count changes of !45030 and is carried as
-0011; !45415 and !45503 do not serialize queue access.
+Upstream: !45036 supersedes the sync-count changes of !45030 and is carried
+as 0011; !45415 and !45503 do not serialize queue access.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45030
 
 --- a/src/virtio/vulkan/vn_queue.h

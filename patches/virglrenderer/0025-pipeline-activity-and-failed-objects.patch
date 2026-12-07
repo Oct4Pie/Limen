@@ -6,9 +6,9 @@ synchronous outputs remain NULL; legacy async creates keep a
 device-owned tombstone that only DestroyPipeline may consume. Arbitrary
 IDs, type mismatches and binding a failed object remain protocol errors.
 
-Apply after 0021. Upstream: main
-07a5bc398dfffdc36ad20a3476348753aa10a322; !1045, !568 and !890
-discussions reviewed.
+Apply after 0021.
+Upstream: main 07a5bc398dfffdc36ad20a3476348753aa10a322; !1045, !568 and
+!890 discussions reviewed.
 
 diff --git a/src/venus/vkr_cs.h b/src/venus/vkr_cs.h
 index c72c5cc1..aafc3ec3 100644

@@ -10,9 +10,9 @@ Generated shader archives are invalidated: 4c4d0006 -> 4c4d0007.
 Opt-in; applied only by the experimental Zink MoltenVK build, after 0030.
 It relies on the opt-in UTM geometry stack, not Khronos main.
 
-Upstream: Khronos main 67b2682699d7; PR 2851 open with no reviews at
-368e50db3326e8d98294ae5a1fdd94acacde99e5. PR 2822 is separate binding
-work.
+Upstream: Khronos main 67b2682699d7; PR 2851 open with
+no reviews at 368e50db3326e8d98294ae5a1fdd94acacde99e5. PR 2822 is
+separate binding work.
 
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm

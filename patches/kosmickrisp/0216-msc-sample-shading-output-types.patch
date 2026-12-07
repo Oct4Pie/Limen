@@ -8,7 +8,7 @@ the worker request. Sample-shaded fragment shaders are also admitted with
 pipelineStatisticsQuery enabled and with dynamic topology when topology is
 restricted; those that export stencil stay on MSL.
 
-Tracks-upstream: none
+Tracks-upstream: none (the MSC backend is local)
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 index 6e9de6f..27939f1 100644

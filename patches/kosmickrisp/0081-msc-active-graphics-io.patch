@@ -43,7 +43,8 @@ admission helper before AIR lookup.
 Upstream: no MSC backend in Mesa main 3783de33313330bccb245eb27957aaeae73e0f4d
 or in open kk: work.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests?scope=all&search=kk%3A
-https://gitlab.freedesktop.org/mesa/mesa/-/issues/14209 References:
+https://gitlab.freedesktop.org/mesa/mesa/-/issues/14209
+References:
 https://developer.apple.com/documentation/metal/mtlvertexbufferlayoutdescriptor/stepfunction
 https://developer.apple.com/documentation/metal/mtlbufferlayoutstridedynamic
 MoltenVK uses the same constant-fetch and active-attribute-extent mapping:

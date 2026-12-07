@@ -32,10 +32,10 @@ and the haltpoll cpuidle driver cannot be built. This patch:
   (haltpoll.guest_halt_poll_keep_tick).
 
 Upstream: mainline (7.4-rc2) restricts haltpoll to x86 and has no arm64
-TIF_POLLING_NRFLAG. Ankur Arora's "barrier: Add
-smp_cond_load_{relaxed,acquire}_timeout()" (v14, 2026-07) is the
-prerequisite for the arm64 poll_idle() work, which is to be posted after
-it. Replace the polling half of this patch with that series when it
+TIF_POLLING_NRFLAG. Ankur Arora's
+"barrier: Add smp_cond_load_{relaxed,acquire}_timeout()" (v14, 2026-07)
+is the prerequisite for the arm64 poll_idle() work, which is to be posted
+after it. Replace the polling half of this patch with that series when it
 lands; the timer half is specific to this host.
 https://lkml.iu.edu/2607.2/00219.html
 https://lkml.iu.edu/hypermail/linux/kernel/2502.2/04065.html

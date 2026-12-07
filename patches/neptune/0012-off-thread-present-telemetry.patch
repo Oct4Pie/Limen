@@ -17,11 +17,11 @@ field stays empty and the host cannot turn a launcher's identity into a
 false foreground-hang observation.
 
 Apply after 0001-0011 at 9af316b3d8690c6f8a3026e4e88bd8035362d0b1.
-Upstream: no matching telemetry producer. PR 1 is closed and absorbed into
-the rewrite; PR 4 is open for COM parent lifetime. virglrenderer !1627 is a
-draft with no objection to a useful new context and no telemetry direction.
-The singleton Unix WSI upstream does not replace the per-session lifetime
-from 0003.
+Upstream: no matching telemetry producer. PR 1 is
+closed and absorbed into the rewrite; PR 4 is open for COM parent lifetime.
+virglrenderer !1627 is a draft with no objection to a useful new context
+and no telemetry direction. The singleton Unix WSI upstream does not
+replace the per-session lifetime from 0003.
 https://github.com/osy/virtio-win-mesa/tree/bf536bba65454900d782fa7417bc95c1608d7483
 https://github.com/osy/virtio-win-mesa/pull/1
 https://github.com/osy/virtio-win-mesa/pull/4

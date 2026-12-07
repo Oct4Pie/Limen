@@ -5,9 +5,9 @@ store and must also be due by the storage helper's interval; the helper
 owns the timing. Device and cache destruction still force a final store.
 Local cache policy, not a Vulkan driver change.
 
-Apply after 0029. Upstream: virgl main 07a5bc398dff; no open
-or recently merged renderer-owned persistence work in cache
-MR searches.
+Apply after 0029.
+Upstream: virgl main 07a5bc398dff; no open or recently merged
+renderer-owned persistence work in cache MR searches.
 
 diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
 --- a/src/venus/vkr_device.h

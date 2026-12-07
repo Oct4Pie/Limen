@@ -11,9 +11,9 @@ stores and maintains capture counters. Admission must precede MSC cache
 lookup as well as compilation.
 
 Upstream: Mesa !44928 is a draft XFB implementation that depends on
-!44786. Its description documents the compile-time passthrough
-geometry stage for pipelines without application geometry shaders;
-this guard keeps that path.
+!44786. Its description documents the compile-time
+passthrough geometry stage for pipelines without application geometry
+shaders; this guard keeps that path.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44928
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c

@@ -4,18 +4,19 @@ Subject: [PATCH] vkr: avoid TOCTOU in object id validation
 
 Part-of: <https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1676>
 
-Backport of an upstream virglrenderer hardening commit. Upstream
-MR:
-https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1676
-(merged 2026-08-31) Upstream commit:
-https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/795d2475761ac00cc1591521de87e47c7a5cee61
+Backport of an upstream virglrenderer hardening commit.
+Upstream MR: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1676 (merged 2026-08-31)
+Upstream commit: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/795d2475761ac00cc1591521de87e47c7a5cee61
 Upstream state: on main e0a1caf3b147 with no revert, follow-up or
-objection in the MR discussion. Base: utmapp/virglrenderer
-a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches 0001-0042.
-Adaptation: none; the upstream diff applies unchanged. ---
-src/venus/vkr_context.h         | 15 +++------------
-src/venus/vkr_physical_device.c |  3 --- src/venus/vkr_queue.c
-|  2 -- 3 files changed, 3 insertions(+), 17 deletions(-)
+objection in the MR discussion.
+Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus
+patches 0001-0042.
+Adaptation: none; the upstream diff applies unchanged.
+---
+ src/venus/vkr_context.h         | 15 +++------------
+ src/venus/vkr_physical_device.c |  3 ---
+ src/venus/vkr_queue.c           |  2 --
+ 3 files changed, 3 insertions(+), 17 deletions(-)
 
 diff --git a/src/venus/vkr_context.h b/src/venus/vkr_context.h
 index d403f6c3..ebbf7a2f 100644

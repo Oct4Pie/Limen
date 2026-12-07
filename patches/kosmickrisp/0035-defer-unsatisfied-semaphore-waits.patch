@@ -10,11 +10,12 @@ Vulkan semaphores. Add a binary sync move that hands the producer's event to
 the temporary, so the application's semaphore can start a new signal cycle
 at once.
 
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0001-0034. Upstream:
-no matching fix in Mesa main 0b2fa0445c2cdf6ab5e3a00214954670f0e0d2af or in the
-kk:, sync, timeline and fence MRs, including the discussions on !42268, !43697
-and !39067. Main still advertises WAIT_BEFORE_SIGNAL and sends unsatisfied
-dependencies to MTL4CommandQueue waitForEvent.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0001-0034.
+Upstream: no matching fix in Mesa main 0b2fa0445c2cdf6ab5e3a00214954670f0e0d2af
+or in the kk:, sync, timeline and fence MRs, including the discussions on
+!42268, !43697 and !39067. Main still advertises
+WAIT_BEFORE_SIGNAL and sends unsatisfied dependencies to MTL4CommandQueue
+waitForEvent.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697
 https://developer.apple.com/documentation/metal/mtlevent
 

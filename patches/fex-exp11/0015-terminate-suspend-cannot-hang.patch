@@ -21,9 +21,9 @@ Skip a thread whose suspend fails (it is gone), and stop after 40 passes
 (about 2 s), leaving termination to Wine as it was without 71444c94b.
 Apply after 0014.
 
-Base: FEX 727948a503f1 (Proton experimental_11.0). Upstream: FEX main has
-no later change to these loops (only 065ea01e1 and 14a01eff7 touch the
-Windows frontends) and no matching issue.
+Base: FEX 727948a503f1 (Proton experimental_11.0).
+Upstream: FEX main has no later change to these loops (only 065ea01e1 and
+14a01eff7 touch the Windows frontends) and no matching issue.
 
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
 --- a/Source/Windows/ARM64EC/Module.cpp

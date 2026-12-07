@@ -21,7 +21,8 @@ render encoder until the next barrier, like 0185's.
 
 Upstream: draft !39602 removes the emulation through private Metal API
 (openGLModeEnabled, setPrimitiveRestartEnabled) and has CTS failures; Mesa
-main f2ccbe6bf47 unrolls list restart. ---
+main f2ccbe6bf47 unrolls list restart.
+---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 index b7cc941..9d1151a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h

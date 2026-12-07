@@ -10,14 +10,16 @@ FB22683138 (concurrent compiles on several MTL4Compilers corrupt the heap)
 was fixed in macOS 27 beta 5. Betas 1-4 report 27.0.0 as well, and on them
 virglrenderer, which creates an instance and a device per Venus context,
 crashed in libmalloc's heap corruption trap: 4 crashes on beta 1 (26A5353q,
-M4 Pro) and beta 4 (26A5388g, M3 Max), all within a second of a guest session
-(re)starting, when gamescope, Xwayland and Steam create their devices at
-once. In three of them two ring threads were in
+M4 Pro) and beta 4 (26A5388g, M3 Max), all within a second of a guest
+session (re)starting, when gamescope, Xwayland and Steam create their devices
+at once. In three of them two ring threads were in
 newComputePipelineStateWithDescriptor: of kk_device_init_lib, each on its own
 device's compiler, and both were freeing memory when the trap fired (inside
 AGXMetalG16X, or in the autorelease pool popped after the call); a render
 pipeline of the same user crashed with a protection fault inside AGX's
-compiler in the same kind of burst.
+compiler in the same kind of burst. The workaround stays on: one shared
+compiler compiles concurrently as fast as one per device (16 threads
+compiling on macOS 27.0.1: the same time either way).
 
 Every Metal compile (library, compute or render pipeline) now names its
 thread for as long as it runs: "kk <kind> <MSL hashes> compiler <n>: <k> in

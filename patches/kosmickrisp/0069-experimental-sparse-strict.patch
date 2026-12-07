@@ -8,9 +8,9 @@ available with MESA_KK_EXPERIMENTAL=sparse_non_resident_strict for
 diagnosis. Color image residency and aliasing stay enabled independently.
 
 Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
-host/kosmickrisp/patches/0028-kk-sparse-binding-and-residency-with-Metal-4-placeme.patch,
-Apache-2.0/MIT. MIT source file licences retained. Upstream: Mesa
-main d1e369d8a63eb82ba277e4e25d35982ce2760204.
+host/kosmickrisp/patches/0028-kk-sparse-binding-and-residency-with-Metal-4-placeme.patch, Apache-2.0/MIT.
+MIT source file licences retained.
+Upstream: Mesa main d1e369d8a63eb82ba277e4e25d35982ce2760204.
 
 diff --git a/src/kosmickrisp/vulkan/kk_debug.h b/src/kosmickrisp/vulkan/kk_debug.h
 --- a/src/kosmickrisp/vulkan/kk_debug.h

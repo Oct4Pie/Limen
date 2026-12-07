@@ -14,9 +14,9 @@ source compilation.
 Only vertex fetch changes; the index path is kept. The !42354 review
 rejected relying on Metal hardware robustness for all index cases.
 
-Upstream: in Mesa 33bec4b8899759b83ecea265f79b63c51f87478e kk native
-VBO lowering provides software fetch for the MSL backend. Related
-robustness work: !41313 (robustness2) and !42354 (index robustness).
+Upstream: in Mesa 33bec4b8899759b83ecea265f79b63c51f87478e kk native VBO
+lowering provides software fetch for the MSL backend. Related robustness
+work: !41313 (robustness2) and !42354 (index robustness).
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41313
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/42354
 

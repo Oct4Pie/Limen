@@ -7,8 +7,8 @@ sparse binds; re-recorded command buffers still commit their newly allocated
 resources. Assisted submission and semaphore and fence ordering are
 unchanged.
 
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0001-0035. Upstream:
-Mesa main e2e6232ee6619362626cd7addc0cbbb207702fc3 still calls
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0001-0035.
+Upstream: Mesa main e2e6232ee6619362626cd7addc0cbbb207702fc3 still calls
 kk_device_make_resources_resident for every queue submission.
 https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/kosmickrisp/vulkan/kk_queue.c
 

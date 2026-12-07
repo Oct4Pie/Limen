@@ -3,9 +3,9 @@ MSL: atomics on vector components behind buffer device addresses.
 Without this the pipeline fails to compile. Reproducer: steamac device_address.c.
 
 From fxgl/steamac 6ef3992, Apache-2.0, author line "steamac <steamac@localhost>":
-https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0019-MSL-Atomics-on-vector-components-behind-buffer-devic.patch
-(2026-10-05) Original authorship is unverified; preserve the upstream source
-attribution. Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038.
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0019-MSL-Atomics-on-vector-components-behind-buffer-devic.patch (2026-10-05)
+Original authorship is unverified; preserve the upstream source attribution.
+Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038.
 Upstream: no fix in KhronosGroup/MoltenVK 5189f8de, KhronosGroup/SPIRV-Cross 300681bb,
 utmapp/MoltenVK geometry-shaders 0790efd5 or utmapp/SPIRV-Cross geometry-shaders
 939b40b3.

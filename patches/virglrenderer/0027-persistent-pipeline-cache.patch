@@ -5,9 +5,9 @@ protect cache snapshot and merge, and flock merges isolated workers
 before an atomic replacement. Stable driver/device slots validate UUIDs.
 Storage lives in tools/limen_pipeline_cache.h.
 
-Apply after 0025 and 0026. Upstream: virgl main 07a5bc398dff has no
-renderer-owned persistence; cache MR listings and Fossilize 310 and
-277 reviewed.
+Apply after 0025 and 0026.
+Upstream: virgl main 07a5bc398dff has no renderer-owned persistence;
+cache MR listings and Fossilize 310 and 277 reviewed.
 
 diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
 index f6e68ed6..4b51b08d 100644

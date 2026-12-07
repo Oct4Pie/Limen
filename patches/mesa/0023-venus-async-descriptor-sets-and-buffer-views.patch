@@ -8,10 +8,11 @@ asleep in vn_relax for most of each frame. Pool accounting proves an
 allocation fits, and the spec guarantees such an allocation cannot fail;
 buffer views fail only on host OOM. The rest of 0018 is unchanged.
 
-Base: Mesa 26.2 stable 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus 0018-0022.
-Upstream keeps vkAllocateDescriptorSets async when pool accounting proves
-capacity (!12501, !33966) and creates buffer views async. !42501 (open) is the
-review 0018 follows; this change does not mask fatal ring errors.
+Base: Mesa 26.2 stable 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus
+0018-0022. Upstream keeps vkAllocateDescriptorSets async when pool
+accounting proves capacity (!12501, !33966) and creates buffer views async.
+!42501 (open) is the review 0018 follows; this change does not mask fatal
+ring errors.
 
 --- a/src/virtio/vulkan/vn_buffer.c
 +++ b/src/virtio/vulkan/vn_buffer.c

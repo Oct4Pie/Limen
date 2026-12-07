@@ -8,11 +8,10 @@ generated MSL, so the Limen cache archive marker is 4c4d0003 (from 4c4d0002).
 Reproducer: steamac repro/vertex_input.c missing_attribute.
 
 From fxgl/steamac 6ef3992, Apache-2.0, author line "steamac <steamac@localhost>":
-https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0034-MSL-Vertex-inputs-without-a-vertex-attribute-read-ze.patch
-(2026-10-12)
-https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0036-Zero-vertex-shader-inputs-that-have-no-vertex-attrib.patch
-(2026-10-12) Original authorship is unverified; preserve the upstream source
-attribution. Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038.
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0034-MSL-Vertex-inputs-without-a-vertex-attribute-read-ze.patch (2026-10-12)
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0036-Zero-vertex-shader-inputs-that-have-no-vertex-attrib.patch (2026-10-12)
+Original authorship is unverified; preserve the upstream source attribution.
+Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038.
 Upstream: no fix in KhronosGroup/MoltenVK 5189f8de, KhronosGroup/SPIRV-Cross 300681bb,
 utmapp/MoltenVK geometry-shaders 0790efd5 or utmapp/SPIRV-Cross geometry-shaders
 939b40b3.

@@ -14,6 +14,8 @@ split, and takes the input control-point count from the pipeline.
 nir_lower_io_array_vars_to_elements_no_indirects leaves indirectly indexed
 arrays unsplit.
 
+Tracks-upstream: none (the MSC backend is local; the Mesa DXIL hull fixes
+have no upstream MR)
 
 diff --git a/src/compiler/nir/nir_lower_io_array_vars_to_elements.c b/src/compiler/nir/nir_lower_io_array_vars_to_elements.c
 index dfcf0b3..619d8e0 100644

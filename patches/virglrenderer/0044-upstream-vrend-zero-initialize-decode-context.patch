@@ -29,17 +29,17 @@ Make it match.
 Signed-off-by: Honglei Huang <Honglei1.Huang@amd.com>
 Part-of: <https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1683>
 
-Backport of an upstream virglrenderer hardening commit. Upstream
-MR:
-https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1683
-(merged 2026-09-21) Upstream commit:
-https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/7d4eb14cc20be87d6c4eae984352d56f1ac24ba6
+Backport of an upstream virglrenderer hardening commit.
+Upstream MR: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1683 (merged 2026-09-21)
+Upstream commit: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/7d4eb14cc20be87d6c4eae984352d56f1ac24ba6
 Upstream state: on main e0a1caf3b147 with no revert, follow-up or
-objection in the MR discussion. Base: utmapp/virglrenderer
-a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches 0001-0043.
-Adaptation: none; the upstream diff applies unchanged. ---
-src/vrend/vrend_decode.c | 2 +- 1 file changed, 1 insertion(+), 1
-deletion(-)
+objection in the MR discussion.
+Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus
+patches 0001-0043.
+Adaptation: none; the upstream diff applies unchanged.
+---
+ src/vrend/vrend_decode.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/src/vrend/vrend_decode.c b/src/vrend/vrend_decode.c
 index 7774a253..8ae44f8b 100644

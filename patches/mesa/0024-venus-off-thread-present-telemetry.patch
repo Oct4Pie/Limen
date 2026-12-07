@@ -20,7 +20,8 @@ behavior, and this patch does not adopt it. The merged async-present and
 WSI fence changes in the base are kept on both dispatch branches.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/42501
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/39283
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/42853 ---
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/42853
+---
 diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
 --- a/src/virtio/vulkan/meson.build
 +++ b/src/virtio/vulkan/meson.build

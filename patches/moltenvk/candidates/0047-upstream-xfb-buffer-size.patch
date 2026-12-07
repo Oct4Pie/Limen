@@ -9,7 +9,8 @@ No generated MSL or archive layout change.
 Applied only when the experimental Zink MoltenVK build sets
 LIMEN_MOLTENVK_XFB4=1.
 
-Upstream: PR 1943 head be3a4b3700d2f7aad49716775d3c35d9f72e04b8. ---
+Upstream: PR 1943 head be3a4b3700d2f7aad49716775d3c35d9f72e04b8 (open).
+---
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm

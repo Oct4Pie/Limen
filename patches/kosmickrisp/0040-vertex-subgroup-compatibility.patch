@@ -8,8 +8,8 @@ with inactive lanes. It is captured at entry, before any divergence.
 subgroupSupportedStages is unchanged: Metal does not document SIMD-group
 operations in the vertex stage, so the driver does not advertise them.
 
-Apply after 0039. Upstream: Mesa issue #15719 is open
-without an MR; Mesa main
+Apply after 0039.
+Upstream: Mesa issue #15719 is open without an MR; Mesa main
 c259a89ae6c7d143e99b2354c9dec5d9348d12ac.
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c

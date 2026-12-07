@@ -6,8 +6,8 @@ schema 4c4d0008 rejects old generated MSL; keep patch 0020.
 
 Opt-in; applied only by the experimental Zink MoltenVK build.
 
-Upstream: MoltenVK PR 2029 and SPIRV-Cross PR 2204 are open; the broad
-vertex loader has unresolved maintainer objections.
+Upstream: MoltenVK PR 2029 and SPIRV-Cross PR 2204 are
+open; the broad vertex loader has unresolved maintainer objections.
 
 --- a/External/SPIRV-Cross/spirv_msl.hpp
 +++ b/External/SPIRV-Cross/spirv_msl.hpp

@@ -11,8 +11,8 @@ added. No Vulkan feature bit, wire format or callback change. Off by
 default.
 
 Base: guest Mesa 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus local
-patches through 0024. Upstream: related Mesa !40790 and !21542,
-virglrenderer !723 and !1048.
+patches through 0024.
+Upstream: related Mesa !40790 and !21542, virglrenderer !723 and !1048.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/40790
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/723
 

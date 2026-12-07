@@ -299,7 +299,8 @@ results, Linux findings and every problem the commands recorded.
 
 A Mac used only for testing doesn't need a source checkout. In a checkout,
 `python3 tools/build_profile_kit.py` writes `limen-profile-kit.zip` (the path
-is printed).
+is printed). Copy it to that Mac, unzip it and run, from the
+unzipped folder:
 
 ```sh
 ./limen-profile memory --seconds 60 --json memory.json

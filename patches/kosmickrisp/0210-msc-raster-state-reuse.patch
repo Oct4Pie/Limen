@@ -18,12 +18,13 @@ meta restoration and dirty-all clear it before the next draw.
 Runtime only; no shader/compiler output, graphics ABI, feature exposure or
 cache key change.
 
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9. Upstream: no
-matching ordinary-MSC raster-state fix in Mesa main afcfe21a2b90, open
-kk: MRs, recently merged kk: MRs or wish list #14209. This patch does not
-touch the paths of !45831 (linked vertex prologs; inline format decoding
-was NAKed there), !46361 (indirect ICBs, depends on !46247), !46247
-(barriers) or !46515 (pass stitching). ---
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Upstream: no matching ordinary-MSC raster-state fix in Mesa main
+afcfe21a2b90, open kk: MRs, recently merged kk: MRs or wish list #14209.
+This patch does not touch the paths of !45831 (linked vertex prologs; inline
+format decoding was NAKed there), !46361 (indirect ICBs, depends on !46247),
+!46247 (barriers) or !46515 (pass stitching).
+---
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -322,6 +322,7 @@

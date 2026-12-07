@@ -5,7 +5,8 @@ host-visible memory types, but optimal-tiled images can only use the
 device-local type, which left them no memory type. Apply the host-visible
 restriction only to images whose planes are all linear.
 
-Tracks-upstream: none Upstream-head: 0866ae7085c1c873b7fecdf4df9207cf5e16b93f
+Tracks-upstream: none (no matching KosmicKrisp host-image-copy memory-type fix)
+Upstream-head: 0866ae7085c1c873b7fecdf4df9207cf5e16b93f
 
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c

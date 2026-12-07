@@ -9,10 +9,10 @@ override or version bump.
 
 Applied only by the experimental Zink guest build.
 
-Base: Mesa 26.2.3, 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2. Upstream:
-the pin already includes PrimitiveId passthrough. No duplicate-input fix
-in open MRs; Mesa source has the same translator input/intrinsic split.
-See !32397 and !32394.
+Base: Mesa 26.2.3, 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2.
+Upstream: the pin already includes PrimitiveId
+passthrough. No duplicate-input fix in open MRs; Mesa source has the same
+translator input/intrinsic split. See !32397 and !32394.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/32397
 
 --- a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c

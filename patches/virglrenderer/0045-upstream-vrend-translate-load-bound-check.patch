@@ -5,17 +5,17 @@ Subject: [PATCH] vrend/shader: fix bound check in translate_load
 Fixes: 9f1ca944 ("vrend/shader: check upper bounds of image and buffer index")
 Part-of: <https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1684>
 
-Backport of an upstream virglrenderer hardening commit. Upstream
-MR:
-https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1684
-(merged 2026-09-27) Upstream commit:
-https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/a2c18780621a99d3fadc7b32b8b709bca84a1086
+Backport of an upstream virglrenderer hardening commit.
+Upstream MR: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1684 (merged 2026-09-27)
+Upstream commit: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/a2c18780621a99d3fadc7b32b8b709bca84a1086
 Upstream state: on main e0a1caf3b147 with no revert, follow-up or
-objection in the MR discussion. Base: utmapp/virglrenderer
-a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches 0001-0044.
-Adaptation: none; the upstream diff applies unchanged. ---
-src/vrend/vrend_shader.c | 2 +- 1 file changed, 1 insertion(+), 1
-deletion(-)
+objection in the MR discussion.
+Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus
+patches 0001-0044.
+Adaptation: none; the upstream diff applies unchanged.
+---
+ src/vrend/vrend_shader.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
 index 39895cec..01de33ad 100644

@@ -20,11 +20,13 @@ sparse_encoder_barriers (those that got the barrier) and sparse_binds
 Runtime only; no shader output, AIR, cache key or ABI change.
 Apply after 0222.
 
-Base: Mesa f5cb8ee032ad. Upstream: KosmicKrisp has no sparse binding
-upstream; this path comes from steamac (0052). !46247 (merged 2026-11-28)
-replaces the per-encoder ALL->ALL end barrier with barriers that follow the
-application; it is not in the pin.
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46247 ---
+Base: Mesa f5cb8ee032ad.
+Upstream: KosmicKrisp has no sparse binding upstream; this path comes from
+steamac (0052). !46247 (merged 2026-11-28) replaces the per-encoder ALL->ALL
+end barrier with barriers that follow the application; it is not in the
+pin (main cdd21590e480).
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46247
+---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index a23cd25..af7b432 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c

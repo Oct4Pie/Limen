@@ -6,8 +6,8 @@ output with scale 1, so a 2x surface is captured at half its pixels.
 Use the largest surface scale in the node (at most 4) as the capture
 output scale. The image is then extents x scale pixels.
 
-Upstream: no open wlroots MR changes the scene source scale;
-!5443, !5357, !5319 and !5314 cover other parts.
+Upstream: no open wlroots MR changes the scene source scale; !5443,
+!5357, !5319 and !5314 cover other parts.
 
 --- a/types/ext_image_capture_source_v1/scene.c	2026-05-19 13:56:13
 +++ b/types/ext_image_capture_source_v1/scene.c	2026-12-04 09:34:37

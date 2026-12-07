@@ -7,7 +7,10 @@ vk_device_set_lost() and vk_queue_set_lost() report through __vk_errorf(),
 which only logs in debug builds or to a debug messenger. A release
 KosmicKrisp therefore lost its device without a trace: a failed Metal
 command buffer (check_device_lost) or a queue-level loss only showed up as
-VK_ERROR_DEVICE_LOST from some later call.
+VK_ERROR_DEVICE_LOST from some later call. Under Venus that is an
+asynchronous vkQueueSubmit, which virglrenderer turns into a context
+fatal error without a reason ("vkr: vkQueueSubmit resulted in CS error",
+STEAMAC-G).
 
 Print every device or queue loss on stderr ("MESA: error:
 VK_ERROR_DEVICE_LOST: ..."), with the Metal error code, its name and

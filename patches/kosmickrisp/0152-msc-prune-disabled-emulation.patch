@@ -8,9 +8,9 @@ Keep custom border and min/max support on mutable descriptors when enabled.
 Carry min-LOD into the isolated compiler request (wire version 4), keep the
 emulation field masked, and include the policy in every stage cache key.
 
-Base: Mesa f5cb8ee032ad. Upstream: Mesa !45110 (M6 native view
-min-LOD) and !45410 (M5 native sampler bias) do not cover this MSC
-feature-mask decision.
+Base: Mesa f5cb8ee032ad.
+Upstream: Mesa !45110 (M6 native view min-LOD) and !45410 (M5 native
+sampler bias) do not cover this MSC feature-mask decision.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 --- a/src/kosmickrisp/vulkan/kk_msc.m

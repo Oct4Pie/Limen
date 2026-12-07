@@ -4,9 +4,9 @@ dxil-spirv declares vkd3d-proton heap bindings once per access type. The alias
 cast drops __restrict, and Metal rejects the shader.
 
 From fxgl/steamac 6ef3992, Apache-2.0, author line "steamac <steamac@localhost>":
-https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0023-MSL-No-__restrict-on-buffers-that-share-an-argument-.patch
-(2026-10-06) Original authorship is unverified; preserve the upstream source
-attribution. Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038.
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0023-MSL-No-__restrict-on-buffers-that-share-an-argument-.patch (2026-10-06)
+Original authorship is unverified; preserve the upstream source attribution.
+Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038.
 Upstream: no fix in KhronosGroup/MoltenVK 5189f8de, KhronosGroup/SPIRV-Cross 300681bb,
 utmapp/MoltenVK geometry-shaders 0790efd5 or utmapp/SPIRV-Cross geometry-shaders
 939b40b3.

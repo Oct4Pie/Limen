@@ -12,8 +12,8 @@ stage, such as Zink's quad emulation) counts as unsupported, not other.
 
 No scheduling or compiler API changes.
 
-Upstream: Mesa main 18879c94176c; the !41842 discussion keeps
-the shared Metal compiler.
+Upstream: Mesa main 18879c94176c; the !41842
+discussion keeps the shared Metal compiler.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41842
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c

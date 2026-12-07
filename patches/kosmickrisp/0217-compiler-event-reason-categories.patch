@@ -6,7 +6,7 @@ category (sample shading, resource emulation, vertex input, descriptor
 layout, conversion, Metal pipeline and others) instead of only worker,
 transform feedback, unsupported and other.
 
-Tracks-upstream: none
+Tracks-upstream: none (compile events are local)
 
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
 index 12149bf..dabcc52 100644

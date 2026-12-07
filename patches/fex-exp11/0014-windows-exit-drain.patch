@@ -16,9 +16,9 @@ timeout the worker keeps running until Wine kills it, and 0003 rejects a
 cut-off record when the cache next loads. A second termination call
 returns at once. Apply after 0002, 0003 and 0004-0009.
 
-Base: FEX 727948a503f1 (Proton experimental_11.0). Upstream: no
-drain on either Windows path in FEX main cbdc26b37481. Open PR
-6072 changes WOW64 cache loading only.
+Base: FEX 727948a503f1 (Proton experimental_11.0).
+Upstream: no drain on either Windows path in FEX main cbdc26b37481. Open
+PR 6072 changes WOW64 cache loading only.
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
 index b10913d21..a741bd384 100644

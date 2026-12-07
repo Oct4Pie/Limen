@@ -5,7 +5,7 @@ Hash the mask of integer colour attachments into the graphics state hash,
 so pipelines with integer targets do not reuse MSL objects cached before
 the converter admitted them.
 
-Tracks-upstream: none
+Tracks-upstream: none (the MSC backend is local)
 
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
 index dabcc52..b166177 100644

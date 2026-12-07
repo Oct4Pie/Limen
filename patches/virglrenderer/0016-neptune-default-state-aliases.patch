@@ -12,9 +12,10 @@ The generated protocol headers are checked in at this pin; carry the
 change here until the upstream generator can represent nullable outputs.
 
 Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e,
-after patches 0001-0015. Upstream: Neptune head
-111a6d89a466f35dad9ed5fd05623aa9edc1db6d has no typed NULL aliases, and
-registration rejects NULL pointers; no matching open issue.
+after patches 0001-0015.
+Upstream: Neptune head 111a6d89a466f35dad9ed5fd05623aa9edc1db6d has no
+typed NULL aliases, and registration rejects NULL pointers; no matching
+open issue.
 https://github.com/utmapp/virglrenderer/blob/111a6d89a466f35dad9ed5fd05623aa9edc1db6d/src/neptune/npt_context.c
 https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-omsetblendstate
 ---

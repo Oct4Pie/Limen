@@ -10,7 +10,8 @@ The marker is not a Vulkan extension or a protocol proposal; only Limen's
 whole-pipeline futures use it.
 
 Upstream: no corresponding barrier in Mesa c04631b06dae or Fossilize
-556da9ff. ---
+556da9ff.
+---
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
 @@ -642,9 +642,24 @@

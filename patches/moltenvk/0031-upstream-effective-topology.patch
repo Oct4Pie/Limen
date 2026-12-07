@@ -6,6 +6,10 @@ pipeline accessor is kept for source compatibility. No generated MSL or
 DrawInfo ABI change. The geometry call sites in 0019 use the same encoder
 getter.
 
+Upstream: https://github.com/KhronosGroup/MoltenVK/pull/2851 (open, no review
+comments)
+Commits: dc6741570ce76391addbb9956d2ed1a0d1d69d0f
+         368e50db3326e8d98294ae5a1fdd94acacde99e5
 
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm

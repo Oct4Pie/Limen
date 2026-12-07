@@ -9,7 +9,8 @@ callback storage, leaving the atomic state free to retire after the event
 is sent. No timeout is turned into a successful flip. Off by default.
 
 Upstream: torvalds/master keeps the host-blob early return and the ignored
-50 ms flush wait. ---
+50 ms flush wait.
+---
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
 index 2f35319..5979b83 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h

@@ -1,9 +1,7 @@
 Backport: libepoxy 47d975d726ece5747333ccd9c96d2d76ac753924.
 Author: Akihiko Odaki <odaki@rsg.ci.i.u-tokyo.ac.jp>
-Upstream:
-https://github.com/anholt/libepoxy/commit/47d975d726ece5747333ccd9c96d2d76ac753924
-Upstream state: present in
-d1f952c4565c389d82fd1657153e84e050f35b27.
+Upstream: https://github.com/anholt/libepoxy/commit/47d975d726ece5747333ccd9c96d2d76ac753924
+Upstream state: present in d1f952c4565c389d82fd1657153e84e050f35b27.
 
 Backport the upstream Apple library names to UTM 5014658. The fork
 already enables EGL dispatch and resolves pinned EGL/GLES dependencies

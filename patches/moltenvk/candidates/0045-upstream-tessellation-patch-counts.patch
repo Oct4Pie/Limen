@@ -10,11 +10,11 @@ change.
 Applied only when the experimental Zink MoltenVK build sets
 LIMEN_MOLTENVK_XFB4=1.
 
-Commits
+Upstream: PR #2820 at 7e5c9b443e22ebff7b7182f1b4d0b346ccdebd7a (open, no
+reviews). Commits
 3dbe1bca0516c87076fa0ff5a9ee5b9a73f965c0 and
-f0fff496170ec265a8be8f96a7b80e1be5a0ba0b;
-logic kept, context rebased onto the pinned
-fork.
+f0fff496170ec265a8be8f96a7b80e1be5a0ba0b; logic kept, context rebased onto
+the pinned fork.
 https://github.com/KhronosGroup/MoltenVK/pull/2820
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm

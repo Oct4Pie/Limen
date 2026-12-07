@@ -4,7 +4,7 @@ Subject: [PATCH] kk: Allow LINEAR color attachments
 Exact upstream diff of Mesa !44990. Applied only in builds that enable
 linear attachments, together with 0038.
 
-Upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44990
+Upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44990 (open, not yet reviewed)
 
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
 index de27a6d6e2849b05da1ec771ad81fd995a9339cf..a8eae674a879c461d53343c0f85ef2e8aee1f31c 100644

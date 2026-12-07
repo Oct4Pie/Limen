@@ -6,7 +6,7 @@ transform-feedback stream queries run through the poly software geometry
 stage, which writes the bound buffers, their counters and the
 primitives-generated and primitives-written counts.
 
-Tracks-upstream: none
+Tracks-upstream: none (no matching Mesa transform-feedback MR)
 
 diff --git a/src/kosmickrisp/libkk/kk_geometry.cl b/src/kosmickrisp/libkk/kk_geometry.cl
 index 0e2edae5..232fb1b8 100644

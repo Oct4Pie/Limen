@@ -22,12 +22,13 @@ graphics-root upload. Only that upload's single caller in kk_bind_gfx_root
 consumes pending graphics-root state; compute root upload is a different
 descriptor state.
 
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9. Upstream: no
-corresponding lazy generic-root fix in Mesa main afcfe21a2b90, open or
-recently merged kk: MRs, or wish list #14209. The MSC consumer is local.
-This does not duplicate !45831 (vertex prologs), !46361 (ICBs), !46247
-(barriers) or !46515 (render-pass stitching), and does not revive the
-runtime format decoding rejected in !45831. ---
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Upstream: no corresponding lazy generic-root fix in Mesa main afcfe21a2b90,
+open or recently merged kk: MRs, or wish list #14209.
+The MSC consumer is local. This does not duplicate !45831 (vertex prologs),
+!46361 (ICBs), !46247 (barriers) or !46515 (render-pass stitching), and does
+not revive the runtime format decoding rejected in !45831.
+---
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -183,6 +183,7 @@

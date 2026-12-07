@@ -9,7 +9,8 @@ Instrumentation adds the per-draw reads after shader metadata is gathered,
 so vertex and fragment shaders are marked as using per-draw data. That makes
 draw encoding bind buffer 2.
 
-Tracks-upstream: none Upstream-head: 0866ae7085c1c873b7fecdf4df9207cf5e16b93f
+Tracks-upstream: none (no matching KosmicKrisp or poly pipeline-statistics MR)
+Upstream-head: 0866ae7085c1c873b7fecdf4df9207cf5e16b93f
 
 diff --git a/src/kosmickrisp/libkk/kk_draws.cl b/src/kosmickrisp/libkk/kk_draws.cl
 index 15ac3a5..bb6a6d4 100644

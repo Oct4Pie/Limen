@@ -13,7 +13,8 @@ LIMEN_TC_FAILED_MAP_LOG=1 logs a diagnostic marker on the failed-map
 branch. It is off by default and does not change failure handling.
 
 Upstream: Mesa main and staging/26.2 have the unguarded stores and no open
-MR. ---
+MR.
+---
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
 @@ -2854,8 +2854,12 @@

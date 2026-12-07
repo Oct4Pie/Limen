@@ -26,7 +26,8 @@ LIMEN_KK_UNROLL_VERTEX_APPS=<hash>=0|1 select the compute path.
 Upstream: Mesa main f2ccbe6bf47 unrolls flat-shaded last-vertex draws with
 compute (requires_unroll_flatshade); !43697 points unroll and tessellation
 toward in-pass vertex/mesh stages.
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697 ---
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697
+---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index 296a062..11c3c6a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c

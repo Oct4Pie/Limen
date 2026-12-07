@@ -10,8 +10,8 @@ LIMEN_VENUS_WSI_RENDERABLE_MODIFIERS=1 like 0007, and does not change
 feature bits. Arbitrary foreign layouts are still not handled on import.
 
 Base: Mesa 26.2.3 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2, after 0007
-Upstream: virglrenderer !1586 open. Its review NAKs renderer-side
-extension emulation and requires guest-side consistency.
+Upstream: virglrenderer !1586 open. Its review NAKs
+renderer-side extension emulation and requires guest-side consistency.
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1586
 ---
 diff --git a/src/vulkan/wsi/wsi_common_drm.c b/src/vulkan/wsi/wsi_common_drm.c

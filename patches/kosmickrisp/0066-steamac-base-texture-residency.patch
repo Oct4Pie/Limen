@@ -15,7 +15,7 @@ placed in, the buffer it was made from (host pointer imports) or the view
 that is bound do not count. KosmicKrisp only added heaps and buffers, so
 Metal API validation reported every render pass ("Attachment texture ...
 is not added to any residency set on the command buffer or command
-queue", 9033 times in one Steam boot).
+queue", 9033 times in one Steam boot). It renders anyway.
 
 Image planes add the base texture (parentTexture chain) of their texture
 and of the 2D array alias of 3D images when bound, sparse images when

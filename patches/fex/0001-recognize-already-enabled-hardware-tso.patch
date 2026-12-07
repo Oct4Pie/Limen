@@ -8,10 +8,8 @@ stays the interpreter gate and the unsupported/error path is unchanged.
 No environment bypass and no changes to emulated ordering instructions.
 
 Base: 395b132f346b1a45def246d10c52245edba1ef02
-Upstream:
-3648ee97e8354bb2e6757da8bdb00c48439a561d still
-has the same DEFAULT-only logic in these two
-functions; no matching pending fix found.
+Upstream: 3648ee97e8354bb2e6757da8bdb00c48439a561d still has the same
+DEFAULT-only logic in these two functions; no matching pending fix found.
 https://github.com/FEX-Emu/FEX/pull/5613
 https://github.com/FEX-Emu/FEX/blob/3648ee97e8354bb2e6757da8bdb00c48439a561d/Source/Tools/FEXInterpreter/FEXInterpreter.cpp
 

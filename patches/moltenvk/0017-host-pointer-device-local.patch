@@ -8,7 +8,7 @@ to UTM ef1c5461774.
 
 Tracks-upstream: https://github.com/KhronosGroup/MoltenVK/pull/2834
 Upstream-head: 2c8ec932c183f00ddc8324a295de6d4b1b93d980
-Upstream-merge: 0566aa3b8cb4c47c4cf272347c6b11d410d1c41d
+Upstream-merge: 0566aa3b8cb4c47c4cf272347c6b11d410d1c41d (merged)
 
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
 index 537826278..26928c14c 100644

@@ -5,8 +5,8 @@ registration attempt, including rejected NULLs, and every release. No
 object semantics or lookup timeout change.
 
 Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e after 0016.
-Upstream: Neptune head 111a6d89a466f35dad9ed5fd05623aa9edc1db6d has no nullable
-array-output fix.
+Upstream: Neptune head 111a6d89a466f35dad9ed5fd05623aa9edc1db6d has no
+nullable array-output fix.
 https://github.com/utmapp/virglrenderer/tree/111a6d89a466f35dad9ed5fd05623aa9edc1db6d/src/neptune
 ---
 --- a/src/neptune/npt_context.c

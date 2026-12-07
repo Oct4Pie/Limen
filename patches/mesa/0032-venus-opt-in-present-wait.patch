@@ -7,8 +7,8 @@ Xwayland/labwc. The app's catalogue selects it per title; a host shell
 cannot set it. This changes no host shader generation or signed
 KosmicKrisp bytes.
 
-Upstream: related Mesa !45227, !45575 and !45915. This is local policy
-and not proposed upstream.
+Upstream: related Mesa !45227, !45575 and !45915. This
+is local policy and not proposed upstream.
 
 # codegen-class: runtime-only
 

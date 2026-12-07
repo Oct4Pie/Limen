@@ -19,8 +19,8 @@ corrects a converter annotation defect separately.
 Upstream: nir_convert_address_format.c in Mesa
 33bec4b8899759b83ecea265f79b63c51f87478e is identical to the pinned source
 and supports only the native global/global-plus-offset pair, not
-descriptor-index conversion. The clone-boundary approach follows that pass
-without reinterpreting GPU VAs.
+descriptor-index conversion. The clone-boundary approach
+follows that pass without reinterpreting GPU VAs.
 https://gitlab.freedesktop.org/mesa/mesa/-/blob/33bec4b8899759b83ecea265f79b63c51f87478e/src/compiler/nir/nir_convert_address_format.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m

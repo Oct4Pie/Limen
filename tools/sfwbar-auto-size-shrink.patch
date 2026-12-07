@@ -15,8 +15,10 @@ Run GTK's parent style_updated handler only for actual style changes, so a
 geometry refresh cannot invalidate style and schedule another resize.
 
 Base: LBCrion/sfwbar a3594e55f47e, which already contains f628529cf383
-(avoid repeated allocation-driven resize). Upstream: no equivalent in
-main 4843e3f4e68b; closed #482 is a different CSS/mirror race. ---
+(avoid repeated allocation-driven resize).
+Upstream: no equivalent in main 4843e3f4e68b; closed
+#482 is a different CSS/mirror race.
+---
 diff --git a/src/gui/bar.c b/src/gui/bar.c
 index 6c9f6bc..a954461 100644
 --- a/src/gui/bar.c

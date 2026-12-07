@@ -9,16 +9,15 @@ SSBO-array texel_buffer case that uses arrayLength still hits a separate
 robustness2 descriptor-array MSL error.
 
 From fxgl/steamac 6ef3992, Apache-2.0, author line "steamac <steamac@localhost>":
-https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0029-Single-texel-alignment-emulation-with-argument-buffe.patch
-(2026-10-05)
-https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0020-MSL-Texture-buffer-offsets-of-argument-buffers-in-th.patch
-(2026-10-05)
-https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0032-Size-variable-count-descriptor-sets-with-buffer-size.patch
-(2026-10-06) Original authorship is unverified; preserve the upstream source attribution.
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0029-Single-texel-alignment-emulation-with-argument-buffe.patch (2026-10-05)
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0020-MSL-Texture-buffer-offsets-of-argument-buffers-in-th.patch (2026-10-05)
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0032-Size-variable-count-descriptor-sets-with-buffer-size.patch (2026-10-06)
+Original authorship is unverified; preserve the upstream source attribution.
 Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038. Applied without changes.
 Upstream: no fix in KhronosGroup/MoltenVK 5189f8de, KhronosGroup/SPIRV-Cross 300681bb,
-utmapp/MoltenVK geometry-shaders 0790efd5 or utmapp/SPIRV-Cross geometry-shaders 939b40b3.
-https://github.com/KhronosGroup/MoltenVK/pull/1319 (2021) is the old advertisement-only fix.
+utmapp/MoltenVK geometry-shaders 0790efd5 or utmapp/SPIRV-Cross geometry-shaders
+939b40b3. https://github.com/KhronosGroup/MoltenVK/pull/1319
+(2021) is the old advertisement-only fix.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 index 94f3f5d..0950e7a 100644

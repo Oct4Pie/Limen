@@ -11,8 +11,8 @@ DXVK_LIMEN_COMPUTE_TRACE=1 logs shader registration, load compile and first
 use with guest-clock timestamps and pipeline handles. It does not show when
 the host pipeline is ready.
 
-Base: DXVK 3.1.1 b1a1c99; also applies to Proton a676404. Upstream: no matching
-compute/GPL PR in DXVK master cbd2206.
+Base: DXVK 3.1.1 b1a1c99; also applies to Proton a676404.
+Upstream: no matching compute/GPL PR in DXVK master cbd2206.
 
 --- a/dxvk.conf
 +++ b/dxvk.conf

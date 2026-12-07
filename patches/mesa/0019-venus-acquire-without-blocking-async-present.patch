@@ -19,6 +19,10 @@ effects (the semaphore and fence are untouched), so retrying is valid.
 A caller timeout of 0 still makes a single attempt; a finite timeout is
 honoured and reported as VK_TIMEOUT.
 
+Upstream: Mesa main holds acquire_mutex across the acquire (vn_wsi.c last
+changed in 5ecf1f76). !42644 bumps the Wayland
+image count for a related async-present starvation; nothing covers this
+X11 deadlock.
 
 --- a/src/virtio/vulkan/vn_wsi.c	2026-10-16 22:28:34
 +++ b/src/virtio/vulkan/vn_wsi.c	2026-10-16 23:30:35

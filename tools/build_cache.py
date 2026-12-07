@@ -20,6 +20,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import patch_identity  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "build/runtime/gate-cache"
 
@@ -76,7 +79,6 @@ HOST_ONLY = (
     "crates/limen-renderer/", "crates/limen-render-sandbox/", "crates/limen-host-tools/",
     "docs/", "tools/tests/", "scripts/build-macos-app", "scripts/build-runtime-package",
     "tools/build_cache.py", "tools/macos_distribution.py",
-    "README.md",
 )
 # Contributor notes, in any directory.
 HOST_ONLY_NAMES = ("AGENTS.md",)
@@ -93,8 +95,16 @@ def runtime_input_changes(commit: str, root: Path = ROOT) -> list[str]:
     # root are not inputs.
     changed |= {path for path in git("ls-files", "--others", "--exclude-standard")
                 if path.startswith(("guest/", "scripts/", "tools/", "config/", "patches/", "crates/"))}
+    def header_only(path):
+        # Builders record patches by their diff body; a header edit changes nothing they read.
+        if not patch_identity.is_patch(path) or not (root / path).is_file():
+            return False
+        before = subprocess.run(["git", "-C", str(root), "show", f"{commit}:{path}"], capture_output=True)
+        return before.returncode == 0 and \
+            patch_identity.body(before.stdout) == patch_identity.body((root / path).read_bytes())
     return sorted(path for path in changed if path and not path.startswith(HOST_ONLY)
-                  and path.rsplit("/", 1)[-1] not in HOST_ONLY_NAMES)
+                  and path.rsplit("/", 1)[-1] not in HOST_ONLY_NAMES
+                  and not ("/" not in path and path.endswith(".md")) and not header_only(path))
 
 
 def reuse_allowed(environ=os.environ) -> bool:

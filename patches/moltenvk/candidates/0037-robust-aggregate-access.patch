@@ -6,11 +6,12 @@ earlier shader lowering.
 
 Applied only by the experimental Zink MoltenVK build.
 
-Upstream: MoltenVK 67b2682699d7903606b97a0392061d85d27d49e6;
-SPIRV-Cross aa217aeb6c9f0ace7a0ab233b28807edf45eb165. UTM
-SPIRV-Cross PR 1 (4455a139604512c291713c4fd61527a44e7212a7) fixes
-only struct zero construction, not per-element descriptor ranges.
-MoltenVK issue 2447 is open.
+Upstream: MoltenVK
+67b2682699d7903606b97a0392061d85d27d49e6; SPIRV-Cross
+aa217aeb6c9f0ace7a0ab233b28807edf45eb165. UTM SPIRV-Cross PR 1
+(4455a139604512c291713c4fd61527a44e7212a7) fixes only struct zero
+construction, not per-element descriptor ranges. MoltenVK issue 2447 is
+open.
 https://github.com/KhronosGroup/MoltenVK/issues/2447
 https://github.com/utmapp/SPIRV-Cross/pull/1
 

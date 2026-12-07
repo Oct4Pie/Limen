@@ -6,8 +6,8 @@ own future. Synchronous compile-required/early-return handling and the
 existing MSL fallback are kept. Scheduling is off by default. The helper
 sources are copied in and hashed separately by the reproducible builder.
 
-Base: Limen KK through 0148. Upstream: Mesa !41842 and the steamac PR
-#18 review.
+Base: Limen KK through 0148.
+Upstream: Mesa !41842 and the steamac PR #18 review.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41842
 https://github.com/fxgl/steamac/pull/18
 

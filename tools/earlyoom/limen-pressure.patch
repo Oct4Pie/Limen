@@ -6,8 +6,8 @@ only via LIMEN_EARLYOOM_PSI=1 / LIMEN_EARLYOOM_NO_CMDLINE=1.
 LIMEN_EARLYOOM_SAFE_DESKTOP=1 also exempts native desktop/Steam
 executables. Limen policy lives in the separately hashed limen-pressure.h.
  
-Upstream: https://github.com/rfjakob/earlyoom/releases/tag/v1.9.0 License: MIT (same
-as earlyoom).
+Upstream: https://github.com/rfjakob/earlyoom/releases/tag/v1.9.0
+License: MIT (same as earlyoom).
  
 --- a/main.c
 +++ b/main.c

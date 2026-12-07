@@ -9,7 +9,8 @@ generated shaders are rejected.
 
 Opt-in; applied only by the experimental Zink MoltenVK build.
 
-Upstream: MoltenVK issue 2182, SPIRV-Cross PR 2204 and DXMT issue 228.
+Upstream: MoltenVK issue 2182, SPIRV-Cross PR 2204 and
+DXMT issue 228.
 
 --- a/External/SPIRV-Cross/spirv_msl.cpp
 +++ b/External/SPIRV-Cross/spirv_msl.cpp
