@@ -8,6 +8,8 @@ mkdir -p "$log_dir"
 /usr/local/bin/limen-shader-cache serve > "$log_dir/shader-capture-recovery.log" 2>&1 &
 /usr/local/bin/limen-prepared-shaders > "$log_dir/prepared-shaders.log" 2>&1 &
 /usr/local/bin/limen-window-control > "$log_dir/window-control.log" 2>&1 &
+# Guest tray icons show in the Mac menu bar.
+/usr/local/bin/limen-tray > "$log_dir/tray.log" 2>&1 &
 /usr/local/bin/limen-game-diagnostics serve-retries > "$log_dir/crash-retries.log" 2>&1 &
 /usr/local/bin/limen-memory-notices > "$log_dir/memory-notices.log" 2>&1 &
 # The desktop icon layer spans the whole output under the bars, so keep its

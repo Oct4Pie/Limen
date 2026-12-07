@@ -1,0 +1,66 @@
+From: Limen local development
+Subject: [PATCH] kk: Report specific MSC fallback categories in compile events
+
+Tracks-upstream: none
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 12149bf..dabcc52 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -40,15 +40,52 @@
+ 
+ _Thread_local uint64_t kk_pipeline_future_id;
+ 
++static const char *
++kk_compiler_reason_category(const char *reason)
++{
++   static const struct { const char *match, *category; } map[] = {
++      {"worker", "worker"},
++      {"transform feedback", "transform-feedback"},
++      {"stages only", "geometry-tessellation"},
++      {"sample-rate", "sample-shading"},
++      {"vertex image stores", "resource-emulation"},
++      {"physical buffer address", "buffer-address"},
++      {"PSO creation failed", "metal-pipeline"},
++      {"library creation failed", "metal-pipeline"},
++      {"no AIR library", "metal-pipeline"},
++      {"builtin", "builtin"},
++      {"sampler", "resource-emulation"},
++      {"border", "resource-emulation"},
++      {"minLOD", "resource-emulation"},
++      {"sparse", "resource-emulation"},
++      {"vertex", "vertex-input"},
++      {"descriptor", "descriptor-layout"},
++      {"push constant", "descriptor-layout"},
++      {"reserved", "descriptor-layout"},
++      {"root signature", "descriptor-layout"},
++      {"graphics ABI", "descriptor-layout"},
++      {"FP64", "conversion"},
++      {"wave size", "conversion"},
++      {"instruction", "conversion"},
++      {"DXIL", "conversion"},
++      {"MSC conversion", "conversion"},
++      {"MSC compile", "conversion"},
++      {"IRObject", "conversion"},
++      {"IRCompiler", "conversion"},
++      {"reflection", "conversion"},
++      {"unsupported", "unsupported"},
++   };
++   for (unsigned i = 0; i < ARRAY_SIZE(map); i++)
++      if (strstr(reason, map[i].match)) return map[i].category;
++   return "other";
++}
++
+ void
+ kk_compiler_event(const char *path, unsigned stages, const char *reason)
+ {
+    uint64_t thread = 0;
+    pthread_threadid_np(NULL, &thread);
+-   const char *category = !reason ? "none" :
+-      strstr(reason, "worker") ? "worker" :
+-      strstr(reason, "transform feedback") ? "transform-feedback" :
+-      strstr(reason, "unsupported") || strstr(reason, "stages only") ? "unsupported" : "other";
++   const char *category = !reason ? "none" : kk_compiler_reason_category(reason);
+    char line[320];
+    int size = snprintf(line, sizeof(line),
+       "LIMEN_SHADER_COMPILE:{\"worker\":%u,\"thread\":%llu,\"path\":\"%s\",\"stages\":%u,\"reason\":\"%s\",\"future\":%llu}\n",

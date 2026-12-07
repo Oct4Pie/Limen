@@ -30,6 +30,19 @@ loader = importlib.machinery.SourceFileLoader("limen_valve_proton", path)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 proton = importlib.util.module_from_spec(spec)
 loader.exec_module(proton)
+if os.environ.get('LIMEN_WORKER_GOVERNOR') in ('shadow', 'apply'):
+    valve_run_proc = proton.Session.run_proc
+
+    def governed_run_proc(session, args, local_env=None):
+        if not getattr(session, 'limen_govern_game', False):
+            return valve_run_proc(session, args, local_env)
+        env = session.env if local_env is None else local_env
+        helper = os.path.join(os.path.dirname(__file__), 'limen-worker-governor')
+        return subprocess.call([helper, proton.g_proton.wineserver_bin, *args],
+                               env=env, pass_fds=(9,), stdout=session.log_file,
+                               stderr=session.log_file)
+
+    proton.Session.run_proc = governed_run_proc
 diagnostics['install_logging'](proton.Session)
 
 
@@ -221,6 +234,13 @@ try:
         # Prefix helpers may repeat profile evaluation. Publish one summary only
         # at the actual game boundary; the native observer owns its guest dialog.
         diagnostics['publish_route_notification'](os.environ)
+        if (os.environ.get('LIMEN_WORKER_GOVERNOR') in ('shadow', 'apply')
+                and not os.path.basename(sys.argv[2]).lower().startswith(
+                    ('iscriptevaluator', 'steam.', 'wineboot'))):
+            if proton.g_session.remote_debug_cmd:
+                print('LIMEN_WORKER_GOVERNOR:remote-debugger-active', file=sys.stderr)
+            else:
+                proton.g_session.limen_govern_game = True
         status = proton.g_session.run()
 finally:
     if watch:

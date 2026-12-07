@@ -12,7 +12,10 @@ import json
 import os
 import re
 from pathlib import Path
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 import runpy
+import shlex
 import signal
 import socket
 import struct
@@ -117,6 +120,143 @@ def x11_windows():
         return result
     finally:
         x11.XCloseDisplay(display)
+
+
+class XWindowAttributes(C.Structure):
+    _fields_ = [('x', C.c_int), ('y', C.c_int), ('width', C.c_int), ('height', C.c_int),
+                ('border_width', C.c_int), ('depth', C.c_int), ('visual', C.c_void_p),
+                ('root', C.c_ulong), ('class_', C.c_int), ('bit_gravity', C.c_int),
+                ('win_gravity', C.c_int), ('backing_store', C.c_int),
+                ('backing_planes', C.c_ulong), ('backing_pixel', C.c_ulong),
+                ('save_under', C.c_int), ('colormap', C.c_ulong), ('map_installed', C.c_int),
+                ('map_state', C.c_int), ('all_event_masks', C.c_long),
+                ('your_event_mask', C.c_long), ('do_not_propagate_mask', C.c_long),
+                ('override_redirect', C.c_int), ('screen', C.c_void_p)]
+
+
+def x11_stranded(remap=0):
+    """Managed X windows the compositor never showed.
+
+    With the capture compositor (wlroots 0.20) a Wine dialog sometimes stays
+    viewable in X with WM_STATE Normal but never maps on the Wayland side, so
+    it is missing from _NET_CLIENT_LIST. A remap shows it. Runs in a
+    timeout-isolated subprocess. With `remap`, unmap and map that window.
+    """
+    x11 = C.CDLL('libX11.so.6')
+    display_type, xid_type = C.c_void_p, C.c_ulong
+    x11.XOpenDisplay.argtypes = [C.c_char_p]
+    x11.XOpenDisplay.restype = display_type
+    x11.XCloseDisplay.argtypes = [display_type]
+    x11.XSync.argtypes = [display_type, C.c_int]
+    if remap:
+        x11.XUnmapWindow.argtypes = x11.XMapWindow.argtypes = [display_type, xid_type]
+        display = x11.XOpenDisplay(None)
+        if not display:
+            return []
+        try:
+            x11.XUnmapWindow(display, remap)
+            x11.XSync(display, 0)
+            x11.XMapWindow(display, remap)
+            x11.XSync(display, 0)
+            return [remap]
+        finally:
+            x11.XCloseDisplay(display)
+    x11.XDefaultRootWindow.argtypes = [display_type]
+    x11.XDefaultRootWindow.restype = xid_type
+    x11.XInternAtom.argtypes = [display_type, C.c_char_p, C.c_int]
+    x11.XInternAtom.restype = xid_type
+    x11.XFree.argtypes = [C.c_void_p]
+    x11.XQueryTree.argtypes = [display_type, xid_type, C.POINTER(xid_type), C.POINTER(xid_type),
+                               C.POINTER(C.POINTER(xid_type)), C.POINTER(C.c_uint)]
+    x11.XGetWindowAttributes.argtypes = [display_type, xid_type, C.POINTER(XWindowAttributes)]
+    x11.XGetWindowProperty.argtypes = [display_type, xid_type, xid_type,
+        C.c_long, C.c_long, C.c_int, xid_type, C.POINTER(xid_type),
+        C.POINTER(C.c_int), C.POINTER(C.c_ulong), C.POINTER(C.c_ulong),
+        C.POINTER(C.c_void_p)]
+    display = x11.XOpenDisplay(None)
+    if not display:
+        return []
+
+    def cardinals(window, name, kind):
+        atom = x11.XInternAtom(display, name, 0)
+        expected = x11.XInternAtom(display, kind, 0)
+        actual, fmt = xid_type(), C.c_int()
+        count, remaining, data = C.c_ulong(), C.c_ulong(), C.c_void_p()
+        try:
+            if x11.XGetWindowProperty(display, window, atom, 0, 16384, 0, expected,
+                    C.byref(actual), C.byref(fmt), C.byref(count), C.byref(remaining),
+                    C.byref(data)) or actual.value != expected or fmt.value != 32:
+                return None
+            return list(C.cast(data, C.POINTER(xid_type))[:count.value]) if data.value else []
+        finally:
+            if data.value:
+                x11.XFree(data)
+
+    try:
+        root = x11.XDefaultRootWindow(display)
+        clients = set(cardinals(root, b'_NET_CLIENT_LIST', b'WINDOW') or [])
+        root_out, parent = xid_type(), xid_type()
+        children, count = C.POINTER(xid_type)(), C.c_uint()
+        if not x11.XQueryTree(display, root, C.byref(root_out), C.byref(parent),
+                              C.byref(children), C.byref(count)):
+            return []
+        try:
+            windows = list(children[:count.value]) if children else []
+        finally:
+            if children:
+                x11.XFree(children)
+        result = []
+        for window in windows:
+            if window in clients:
+                continue
+            attributes = XWindowAttributes()
+            if (not x11.XGetWindowAttributes(display, window, C.byref(attributes))
+                    or attributes.map_state != 2 or attributes.override_redirect):
+                continue
+            state = cardinals(window, b'WM_STATE', b'WM_STATE')
+            if state and state[0] == 1:  # NormalState
+                result.append(window)
+        return result
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def x11_stranded_isolated(remap=0):
+    arguments = ['--remap', str(remap)] if remap else ['--stranded']
+    try:
+        result = subprocess.run([sys.executable, __file__, *arguments],
+                                capture_output=True, text=True, timeout=1, check=True)
+        return [xid for xid in json.loads(result.stdout) if type(xid) is int]
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return []
+
+
+class StrandedWindows:
+    """Remap each stranded X window once after it has waited a second."""
+    INTERVAL = 1.0
+    GRACE = 1.0
+
+    def __init__(self, probe=x11_stranded_isolated, clock=time.monotonic):
+        self.probe, self.clock = probe, clock
+        self.checked = None
+        self.seen = {}
+        self.remapped = set()
+
+    def poll(self):
+        now = self.clock()
+        if self.checked is not None and now - self.checked < self.INTERVAL:
+            return []
+        self.checked = now
+        stranded = set(self.probe())
+        self.seen = {xid: self.seen.get(xid, now) for xid in stranded}
+        self.remapped &= stranded
+        done = []
+        for xid, since in sorted(self.seen.items()):
+            if xid not in self.remapped and now - since >= self.GRACE:
+                self.remapped.add(xid)
+                done += self.probe(xid)
+                print(f'LIMEN_WINDOW_CONTROL_REMAPPED:0x{xid:x}', file=sys.stderr, flush=True)
+        return done
 
 
 def process_identity(pid, **source):
@@ -314,6 +454,94 @@ def is_game_window(app_id):
             or app_id.lower().endswith('.exe'))
 
 
+MAX_OPEN_FILES = 8
+
+
+def open_file_paths(paths):
+    """Files dropped from the Mac: shared-folder paths only."""
+    if not isinstance(paths, list) or not 0 < len(paths) <= MAX_OPEN_FILES:
+        raise ValueError('Invalid file list')
+    result = []
+    for path in paths:
+        if (not isinstance(path, str) or not path.startswith('/mnt/mac/') or '\0' in path
+                or '..' in path.split('/') or len(path) > 1024):
+            raise ValueError('Invalid file path')
+        result.append(path)
+    return result
+
+
+def exec_command(exec_line, paths):
+    """Commands for a desktop entry's Exec line, one per file unless it takes several."""
+    try:
+        words = shlex.split(exec_line)
+    except ValueError:
+        return []
+    if not words:
+        return []
+    many = any(code in word for word in words for code in ('%F', '%U'))
+    batches = [paths] if many or not any(
+        code in word for word in words for code in ('%f', '%u')) else [[path] for path in paths]
+    commands = []
+    for batch in batches:
+        command, placed = [], False
+        for word in words:
+            if word in ('%F', '%U', '%f', '%u'):
+                command += batch
+                placed = True
+                continue
+            word = re.sub(r'%[a-zA-Z]', '', word).replace('%%', '%')
+            if word:
+                command.append(word)
+        if not placed:
+            command += batch
+        commands.append(command)
+    return commands
+
+
+def open_files_commands(pid, app_id, paths, identity=None):
+    """How the app that owns a window opens more files: Wine programs by
+    their exe with Z: paths, Linux apps by their desktop entry, else their
+    executable."""
+    proc = Path(f'/proc/{pid}')
+    argv = [arg.decode(errors='replace') for arg in proc.joinpath('cmdline').read_bytes().split(b'\0') if arg]
+    environ = dict(item.decode(errors='replace').split('=', 1)
+                   for item in proc.joinpath('environ').read_bytes().split(b'\0') if b'=' in item)
+    exe = os.readlink(proc / 'exe')
+    if argv and re.match(r'([A-Za-z]:)?\\.*\.exe$|.*\.exe$', argv[0], re.I):
+        wine = environ.get('WINELOADER') or str(Path(exe).with_name('wine'))
+        windows = ['Z:' + path.replace('/', '\\') for path in paths]
+        return [[wine, argv[0], *windows]], environ
+    entry = identity.desktop_entry(app_id) if identity is not None else None
+    if entry and entry.get('Exec'):
+        commands = exec_command(entry['Exec'], paths)
+        if commands:
+            return commands, environ
+    return [[exe, *paths]], environ
+
+
+def launch_when_present(commands, environ, paths, wait=10.0, clock=time.monotonic,
+                        sleep=time.sleep, popen=subprocess.Popen):
+    deadline = clock() + wait
+    while not all(os.path.exists(path) for path in paths) and clock() < deadline:
+        sleep(0.25)
+    if not any(os.path.exists(path) for path in paths):
+        print('LIMEN_WINDOW_CONTROL_OPEN_FILES_MISSING', file=sys.stderr, flush=True)
+        return
+    for command in commands:
+        try:
+            popen(command, env=environ, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as error:
+            print(f'LIMEN_WINDOW_CONTROL_OPEN_FILES_FAILED:{error.errno}', file=sys.stderr, flush=True)
+
+
+def load_identity():
+    loader = SourceFileLoader('limen_app_identity', str(Path(__file__).with_name('limen-app-identity')))
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
 def resolve_xid(xid):
     """Exact compositor XID, isolated from a stalled Xlib connection."""
     try:
@@ -325,8 +553,9 @@ def resolve_xid(xid):
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self, app_window_controls=False):
         self.epoch = uuid.uuid4().hex
+        self.app_window_controls = app_window_controls
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(0.8)
         try:
@@ -349,6 +578,13 @@ class Bridge:
         self.manager_version = 0
         self.fullscreen_attempts = {}
         self.maximized = set()
+        self.app_window_capture_manager = None
+        self.app_window_capture_ids = {}
+        self.app_window_parents = {}
+        self.app_window_capture_version = 0
+        self.app_window_geometry = {}
+        self.app_window_popups = {}  # popup id -> (parent capture id, x, y, w, h)
+        self.app_window_moving = None  # (capture id, grab x, grab y) of a dragged view
         self.send(1, 1, uint(2))  # wl_display.get_registry
         self.roundtrip()
         self.roundtrip()
@@ -392,8 +628,13 @@ class Bridge:
             name, = struct.unpack_from('=I', data)
             interface, offset = read_string(data, 4)
             version, = struct.unpack_from('=I', data, offset)
-            if interface in ('zwlr_foreign_toplevel_manager_v1', 'wl_seat',
-                             'limen_toplevel_process_manager_v1'):
+            if self.app_window_controls and interface == 'limen_toplevel_capture_manager_v1':
+                self.app_window_capture_manager = self.alloc(interface)
+                self.app_window_capture_version = min(version, 5)
+                self.send(2, 0, uint(name) + string(interface)
+                          + uint(self.app_window_capture_version) + uint(self.app_window_capture_manager))
+            elif interface in ('zwlr_foreign_toplevel_manager_v1', 'wl_seat',
+                               'limen_toplevel_process_manager_v1'):
                 handle = self.alloc(interface)
                 self.send(2, 0, uint(name) + string(interface) + uint(min(version, 3) if interface.startswith('zwlr') else 1) + uint(handle))
                 if interface == 'wl_seat':
@@ -407,6 +648,39 @@ class Bridge:
             handle, pid, xid = struct.unpack('=III', data)
             if handle in self.windows:
                 self.process_metadata[handle] = (pid, xid)
+        elif kind == 'limen_toplevel_capture_manager_v1' and opcode == 0:
+            handle, = struct.unpack_from('=I', data)
+            identifier = read_string(data, 4)[0]
+            if handle in self.windows:
+                if 0 < len(identifier) <= 128:
+                    self.app_window_capture_ids[handle] = identifier
+                else:
+                    self.app_window_capture_ids.pop(handle, None)
+        elif kind == 'limen_toplevel_capture_manager_v1' and opcode == 1:
+            handle, x, y, width, height = struct.unpack('=Iiiii', data)
+            if handle in self.windows and width > 0 and height > 0:
+                self.app_window_geometry[handle] = (x, y, width, height)
+            else:
+                self.app_window_geometry.pop(handle, None)
+        elif kind == 'limen_toplevel_capture_manager_v1' and opcode == 2:
+            popup, = struct.unpack_from('=I', data)
+            parent, offset = read_string(data, 4)
+            x, y, width, height = struct.unpack_from('=iiii', data, offset)
+            if (0 < len(parent) <= 128 and 0 < width <= MAX_APP_WINDOW_EDGE
+                    and 0 < height <= MAX_APP_WINDOW_EDGE):
+                if popup in self.app_window_popups or len(self.app_window_popups) < MAX_POPUPS:
+                    self.app_window_popups[popup] = (parent, x, y, width, height)
+            else:
+                self.app_window_popups.pop(popup, None)
+        elif kind == 'limen_toplevel_capture_manager_v1' and opcode == 3:
+            self.app_window_popups.pop(struct.unpack('=I', data)[0], None)
+        elif kind == 'limen_toplevel_capture_manager_v1' and opcode == 4:
+            identifier, offset = read_string(data)
+            moving, x, y = struct.unpack_from('=Iii', data, offset)
+            if moving and 0 < len(identifier) <= 128:
+                self.app_window_moving = (identifier, x, y)
+            elif self.app_window_moving and identifier == self.app_window_moving[0]:
+                self.app_window_moving = None
         elif kind == 'zwlr_foreign_toplevel_manager_v1' and opcode == 0:
             handle, = struct.unpack('=I', data)
             self.objects[handle] = 'toplevel'
@@ -426,14 +700,33 @@ class Bridge:
                     self.maximized.add(obj)
                 else:
                     self.maximized.discard(obj)
+            elif opcode == 5 and self.app_window_capture_manager is not None:
+                self.send(self.app_window_capture_manager, 0, uint(obj))
             elif opcode == 6:
                 self.windows.pop(obj)
                 self.closing.pop(obj, None)
                 self.process_metadata.pop(obj, None)
                 self.fullscreen_attempts.pop(obj, None)
                 self.maximized.discard(obj)
+                self.app_window_capture_ids.pop(obj, None)
+                self.app_window_parents.pop(obj, None)
+                self.app_window_geometry.pop(obj, None)
                 self.send(obj, 7)  # destroy closed handle
+            elif opcode == 7 and self.app_window_controls:
+                parent, = struct.unpack('=I', data)
+                if parent != obj and parent in self.windows:
+                    self.app_window_parents[obj] = self.windows[parent]['id']
+                else:
+                    self.app_window_parents.pop(obj, None)
         return obj, kind
+
+    def query_capture_geometry(self):
+        """Positions change without a toplevel done event; ask again."""
+        if self.app_window_capture_version < 2:
+            return
+        for handle in list(self.windows):
+            self.send(self.app_window_capture_manager, 0, uint(handle))
+        self.roundtrip()
 
     def roundtrip(self):
         callback = self.alloc('callback')
@@ -540,13 +833,40 @@ class Bridge:
             handle = next((h for h, w in self.windows.items() if w['id'] == request.get('id')), None)
             if handle is None:
                 raise ValueError('That window has closed. Refresh the window list.')
-            if action == 'activate':
+            if action in ('activate', 'app-window-activate'):
                 self.send(handle, 3)  # unset_minimized
                 self.send(handle, 4, uint(self.seat))
             elif action == 'minimize':
                 # One named window, unlike 'show-desktop'. The dock hides a
                 # whole application by asking for each of its windows.
                 self.send(handle, 2)  # set_minimized
+            elif action == 'app-window-operation':
+                self.send(handle, APP_WINDOW_OPCODES[request['operation']])
+            elif action == 'app-window-move':
+                if self.app_window_capture_version < 2:
+                    raise ValueError('Moving app windows isn’t available')
+                self.send(self.app_window_capture_manager, 2,
+                          uint(handle) + struct.pack('=ii', request['x'], request['y']))
+            elif action == 'app-window-resize':
+                if self.app_window_capture_version < 3:
+                    raise ValueError('Resizing app windows isn’t available')
+                self.send(self.app_window_capture_manager, 3,
+                          uint(handle) + struct.pack('=ii', request['width'], request['height']))
+            elif action in ('app-window-stream', 'app-window-conceal', 'app-window-policy'):
+                pass  # Exporter and conceal requests; handled with the report.
+            elif action == 'app-window-open-files':
+                paths = open_file_paths(request.get('paths'))
+                target = self.process_target(handle)
+                if target is None or handle not in self.windows:
+                    raise ValueError('Limen couldn’t open files in this app.')
+                try:
+                    commands, environ = open_files_commands(
+                        target['pid'], self.windows[handle]['app_id'], paths, load_identity())
+                except (OSError, ValueError) as error:
+                    raise ValueError('Limen couldn’t open files in this app.') from error
+                # A folder shared a moment ago takes up to a second to appear.
+                threading.Thread(target=launch_when_present, args=(commands, environ, paths),
+                                 daemon=True).start()
             elif action == 'close':
                 window = self.windows[handle]
                 target = self.process_target(handle)
@@ -575,7 +895,13 @@ class Bridge:
             else:
                 raise ValueError('Unknown window action')
         self.roundtrip()
-        return {'windows': list(self.windows.values())[:128], 'message': 'Request sent.'}
+        report = {'windows': list(self.windows.values())[:128], 'message': 'Request sent.'}
+        if action == 'app-window-activate':
+            window = self.windows.get(handle)
+            report['app_window_activation'] = dict(
+                request_id=request['request_id'], id=request['id'],
+                active=bool(window and window['id'] == request['id'] and window['active']))
+        return report
 
 
 class SteamLauncher:
@@ -841,6 +1167,344 @@ class GuestControls:
                         results=[dict(result) for result in self.results.values()])
 
 
+APP_WINDOW_CONTROL_VERSION = 1
+APP_WINDOW_STREAM_VERSION = 1
+APP_WINDOW_OPCODES = {'maximize': 0, 'unmaximize': 1, 'minimize': 2, 'unminimize': 3}
+APP_WINDOW_STREAM_ACTIONS = ('export', 'unexport', 'refresh')
+CAPTURE_END_MOVE = 6
+CAPTURE_CONCEAL = 7
+MAX_APP_WINDOW_EDGE = 8192
+MAX_POPUPS = 16
+MAX_STREAMS = 16
+STREAM_START_WAIT = 0.2
+
+
+class AppIdentities:
+    """Name and icon of each app with an exported window, for its Mac app.
+
+    Resolved once per app in a subprocess. An icon rides along in an app's
+    first few reports, one icon per report; Home keeps it.
+    """
+    ICON_REPORTS = 3
+    TOOL = Path(__file__).with_name('limen-app-identity')
+
+    def __init__(self):
+        self.known = {}
+        self.icon_reports = {}
+
+    def resolve(self, app_id, title):
+        try:
+            result = subprocess.run([sys.executable, str(self.TOOL), app_id, title],
+                                    capture_output=True, text=True, timeout=1.5, check=True)
+            identity = json.loads(result.stdout)
+            if isinstance(identity.get('name'), str) and identity['name']:
+                return identity
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return {'name': app_id, 'icon': None}
+
+    def apps(self, bridge, streams):
+        windows = {window['id']: window for window in bridge.windows.values()}
+        result = []
+        for stream in streams:
+            window = windows.get(stream.get('id'))
+            if stream.get('parent_id') or window is None or not window['app_id']:
+                continue
+            app_id = window['app_id']
+            if any(app['app_id'] == app_id for app in result):
+                continue
+            if app_id not in self.known:
+                self.known[app_id] = self.resolve(app_id, window['title'])
+            result.append({'app_id': app_id, 'name': self.known[app_id]['name']})
+        # The app whose icon went out least often gets this report's icon.
+        waiting = [app for app in result if self.known[app['app_id']].get('icon')
+                   and self.icon_reports.get(app['app_id'], 0) < self.ICON_REPORTS]
+        if waiting:
+            app = min(waiting, key=lambda app: self.icon_reports.get(app['app_id'], 0))
+            app['icon'] = self.known[app['app_id']]['icon']
+            self.icon_reports[app['app_id']] = self.icon_reports.get(app['app_id'], 0) + 1
+        return result
+
+
+class TrayState:
+    """Guest tray items from limen-tray. An icon is sent in an item's first
+    few reports after it changes."""
+    ICON_REPORTS = 3
+    MAX_ITEMS = 16
+    # Home shows each notification once; recent ones repeat in case a
+    # report is missed.
+    NOTIFICATION_AGE = 30
+
+    def __init__(self, runtime=None):
+        runtime = Path(runtime or os.environ.get('XDG_RUNTIME_DIR', '/run/user/1000'))
+        self.path = runtime / 'limen-tray.json'
+        self.control = runtime / 'limen-tray.sock'
+        self.stamp = None
+        self.items = []
+        self.notifications = []
+        self.sent = {}
+
+    def report(self):
+        try:
+            stat = self.path.stat()
+        except OSError:
+            self.stamp, self.items = None, []
+            return None
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if stamp != self.stamp:
+            try:
+                state = json.loads(self.path.read_text())
+                items = state.get('items', [])
+                self.items = [item for item in items if isinstance(item, dict)
+                              and isinstance(item.get('key'), str)][:self.MAX_ITEMS]
+                self.notifications = [n for n in state.get('notifications', [])
+                                      if isinstance(n, dict) and type(n.get('serial')) is int
+                                      and isinstance(n.get('time'), (int, float))][-8:]
+            except (OSError, ValueError, AttributeError):
+                self.items, self.notifications = [], []
+            self.stamp = stamp
+        result = []
+        # Window reports are capped at 512 KiB; app icons share it.
+        budget = 160 * 1024
+        for item in self.items:
+            entry = {key: value for key, value in item.items() if key != 'icon'}
+            icon_id, count = self.sent.get(item['key'], (None, 0))
+            icon = item.get('icon')
+            if (isinstance(icon, str) and len(icon) <= budget
+                    and (icon_id != item.get('icon_id') or count < self.ICON_REPORTS)):
+                budget -= len(icon)
+                entry['icon'] = item['icon']
+                self.sent[item['key']] = (item.get('icon_id'), 1 if icon_id != item.get('icon_id') else count + 1)
+            result.append(entry)
+        report = {'items': result}
+        now = time.time()
+        recent = [{key: n.get(key) for key in ('serial', 'app', 'desktop_entry', 'summary', 'body')}
+                  for n in self.notifications if now - n['time'] < self.NOTIFICATION_AGE]
+        if recent:
+            report['notifications'] = recent
+        return report
+
+    def action(self, request):
+        message = {'key': request['key']}
+        if request.get('activate') is True:
+            message['activate'] = True
+        else:
+            message['menu'] = request['menu']
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
+                control.sendto(json.dumps(message).encode(), str(self.control))
+        except OSError as error:
+            raise ValueError('The tray isn’t available') from error
+
+
+class ConcealedWindows:
+    """Windows Home shows on the Mac, hidden on the guest desktop.
+
+    The compositor keeps no state for this; ask again on every report so
+    surfaces a window maps later are hidden too.
+    """
+
+    def __init__(self):
+        self.ids = set()
+        self.revealed = set()
+
+    def set(self, window_id, hidden):
+        if hidden:
+            self.ids.add(window_id)
+            self.revealed.discard(window_id)
+        elif window_id in self.ids:
+            self.ids.discard(window_id)
+            self.revealed.add(window_id)
+
+    def reveal_all(self):
+        self.revealed |= self.ids
+        self.ids.clear()
+
+    def apply(self, bridge):
+        handles = {window['id']: handle for handle, window in bridge.windows.items()}
+        self.ids &= set(handles)
+        for window_id, hidden in [*((i, 1) for i in sorted(self.ids)),
+                                  *((i, 0) for i in sorted(self.revealed))]:
+            if window_id in handles:
+                bridge.send(bridge.app_window_capture_manager, CAPTURE_CONCEAL,
+                            uint(handles[window_id]) + uint(hidden))
+        self.revealed.clear()
+
+
+class ExportManager:
+    """Owns the per-window exporter child. Stream keys never repeat."""
+    MAX_STARTS = 5
+
+    def __init__(self, always):
+        runtime = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/1000'))
+        self.state_path = runtime / 'limen-window-export.json'
+        self.control_path = runtime / 'limen-window-export.sock'
+        self.log_path = runtime / 'limen-window-export.log'
+        self.always = always
+        self.child = None
+        self.starts = 0
+        self.started = 0
+        self.unsupported = False
+        self.keys = {}
+        self.next_key = 1
+        self.requested = set()
+        self.excluded = set()
+        self.exported = set()
+
+    def alive(self):
+        return self.child is not None and self.child.poll() is None
+
+    def ensure(self):
+        if self.alive():
+            return True
+        if self.child is not None:
+            self.unsupported |= self.child.returncode == 3
+            self.child = None
+            self.exported.clear()
+            # A compositor restart ends the exporter too; only quick deaths count.
+            if time.monotonic() - self.started >= 60:
+                self.starts = 0
+        if self.unsupported or self.starts >= self.MAX_STARTS:
+            return False
+        self.starts += 1
+        self.started = time.monotonic()
+        self.state_path.unlink(missing_ok=True)
+        with self.log_path.open('a') as log:
+            self.child = subprocess.Popen(
+                [sys.executable, str(Path(__file__).with_name('limen-window-export'))],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        return True
+
+    def key(self, capture_id):
+        if capture_id not in self.keys:
+            self.keys[capture_id] = self.next_key
+            self.next_key = self.next_key % 0xffffffff + 1
+        return self.keys[capture_id]
+
+    def send(self, message):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
+                control.sendto(json.dumps(message).encode(), str(self.control_path))
+            return True
+        except OSError:
+            return False
+
+    def set_always(self, always):
+        """Entering or leaving Always on Mac moves every window."""
+        self.always = always
+        self.requested.clear()
+        self.excluded.clear()
+
+    def request(self, capture_id, action):
+        if action == 'export':
+            self.excluded.discard(capture_id)
+            self.requested.add(capture_id)
+        elif action == 'unexport':
+            self.requested.discard(capture_id)
+            self.excluded.add(capture_id)
+        elif capture_id in self.exported:
+            self.send({'refresh': capture_id})
+
+    def sync(self, bridge):
+        # The exporter starts at the first window that leaves the desktop.
+        if not self.alive() and not self.always and not self.requested:
+            return
+        if not self.ensure():
+            return
+        wanted = set()
+        children = []
+        for handle, window in bridge.windows.items():
+            capture_id = bridge.app_window_capture_ids.get(handle)
+            if not capture_id or capture_id in self.excluded:
+                continue
+            parent = bridge.app_window_parents.get(handle)
+            if parent is not None and capture_id not in self.requested:
+                children.append((capture_id, parent, window))
+            elif capture_id in self.requested or (self.always and not window['fullscreen']):
+                wanted.add(capture_id)
+        # Dialogs follow their parent: Home attaches them to its Mac window.
+        parents = {window['id']: bridge.app_window_capture_ids.get(handle)
+                   for handle, window in bridge.windows.items()}
+        for capture_id, parent, window in children:
+            if self.always and not window['fullscreen'] and parents.get(parent) in wanted:
+                wanted.add(capture_id)
+        # Menus and tooltips of an exported window open beside it on the Mac.
+        for popup, (parent, *_geometry) in bridge.app_window_popups.items():
+            if parent in wanted:
+                wanted.add(f'popup:{popup}')
+        started = set()
+        for capture_id in sorted(wanted - self.exported):
+            # A window exported again is a new stream: Home and the VMM
+            # cache surfaces by stream and generation, and a restarted
+            # export starts at generation 1.
+            self.keys.pop(capture_id, None)
+            if self.send({'export': capture_id, 'stream': self.key(capture_id)}):
+                self.exported.add(capture_id)
+                started.add(capture_id)
+        for capture_id in sorted(self.exported - wanted):
+            if self.send({'unexport': capture_id}):
+                self.exported.discard(capture_id)
+        live = set(bridge.app_window_capture_ids.values())
+        self.requested &= live
+        self.excluded &= live
+        # Home lists windows once a second; report a new menu or dialog in
+        # this answer rather than the next one.
+        if started:
+            self.wait_for_streams(started, STREAM_START_WAIT)
+
+    def wait_for_streams(self, capture_ids, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                state = json.loads(self.state_path.read_text())
+            except (OSError, ValueError):
+                state = {}
+            ready = {stream.get('capture_id') for stream in state.get('streams', [])}
+            if capture_ids <= ready:
+                return
+            time.sleep(0.01)
+
+    def streams(self, bridge):
+        if not self.alive():
+            return []
+        try:
+            state = json.loads(self.state_path.read_text())
+        except (OSError, ValueError):
+            return []
+        handles = {capture_id: handle for handle, capture_id in bridge.app_window_capture_ids.items()}
+        result = []
+        for stream in state.get('streams', [])[:MAX_STREAMS]:
+            capture_id = stream.get('capture_id')
+            if capture_id not in self.exported:
+                continue
+            extra = {}
+            if isinstance(capture_id, str) and capture_id.startswith('popup:'):
+                popup = bridge.app_window_popups.get(int(capture_id[6:]))
+                parent_handle = handles.get(popup[0]) if popup else None
+                if parent_handle not in bridge.windows:
+                    continue
+                parent_id = bridge.windows[parent_handle]['id']
+                window_id = f'{parent_id}/{capture_id}'
+                x, y, layout_width, layout_height = popup[1:]
+                extra = dict(parent_id=parent_id, popup=True)
+            else:
+                handle = handles.get(capture_id)
+                if handle not in bridge.windows:
+                    continue
+                window_id = bridge.windows[handle]['id']
+                x, y, layout_width, layout_height = bridge.app_window_geometry.get(handle, (0, 0, 0, 0))
+                parent_id = bridge.app_window_parents.get(handle)
+                if parent_id is not None:
+                    extra = dict(parent_id=parent_id)
+            result.append(dict(
+                id=window_id, stream=stream['stream'],
+                generation=stream['generation'], width=stream['width'],
+                height=stream['height'], stride=stream['stride'], format=stream['format'],
+                resources=stream['resources'], x=x, y=y,
+                layout_width=layout_width, layout_height=layout_height, **extra))
+        return result
+
+
 class WindowService:
     """Keep the host endpoint alive across compositor stalls/disconnects.
 
@@ -850,8 +1514,18 @@ class WindowService:
     """
     def __init__(self, home=None):
         self.bridge = None
+        # Every mode can switch to Always on Mac live; the setting only picks
+        # the starting policy. LIMEN_APP_WINDOWS is unset outside a session.
+        self.app_window_controls = os.environ.get('LIMEN_APP_WINDOWS') in ('off', 'drag-out', 'always')
+        self.exports = (ExportManager(os.environ.get('LIMEN_APP_WINDOWS') == 'always')
+                        if self.app_window_controls else None)
+        self.identities = AppIdentities()
+        self.concealed = ConcealedWindows()
+        # Only the capture compositor strands windows.
+        self.stranded = StrandedWindows() if self.app_window_controls else None
         self.steam = SteamLauncher()
         self.controls = GuestControls()
+        self.tray = TrayState()
         discovery = runpy.run_path(str(Path(__file__).with_name('limen-app-discovery')))
         self.catalogue = discovery['Catalogue'](home or Path.home())
         self.catalogue.refresh()
@@ -859,6 +1533,60 @@ class WindowService:
 
     def request(self, request):
         action = request.get('action')
+        if action in ('app-window-operation', 'app-window-activate', 'app-window-open-files'):
+            if not self.app_window_controls:
+                raise ValueError('Separate app window controls are off')
+            version = request.get('version')
+            operation = request.get('operation')
+            if type(version) is not int or version != APP_WINDOW_CONTROL_VERSION:
+                raise ValueError('Unsupported app window control version')
+            if action == 'app-window-operation' and (
+                    not isinstance(operation, str) or operation not in APP_WINDOW_OPCODES):
+                raise ValueError('Unknown app window operation')
+            if action == 'app-window-activate':
+                request_id = request.get('request_id')
+                if type(request_id) is not int or not 0 < request_id <= 0xffffffffffffffff:
+                    raise ValueError('Invalid app window activation request ID')
+        if action in ('app-window-stream', 'app-window-move', 'app-window-resize',
+                      'desktop-repaint', 'app-window-end-move', 'app-window-conceal',
+                      'app-window-policy'):
+            if not self.app_window_controls:
+                raise ValueError('Separate app window controls are off')
+            version = request.get('version')
+            if type(version) is not int or version != APP_WINDOW_STREAM_VERSION:
+                raise ValueError('Unsupported app window stream version')
+            if action == 'app-window-stream' and request.get('stream_action') not in APP_WINDOW_STREAM_ACTIONS:
+                raise ValueError('Unknown app window stream action')
+            if action == 'app-window-move' and not all(
+                    type(request.get(axis)) is int and -0x80000000 <= request[axis] <= 0x7fffffff
+                    for axis in ('x', 'y')):
+                raise ValueError('Invalid app window position')
+            if action == 'app-window-policy' and request.get('policy') not in ('requested', 'always'):
+                raise ValueError('Unknown app window policy')
+            if action == 'app-window-conceal' and (type(request.get('hidden')) is not bool
+                                                   or not isinstance(request.get('id'), str)):
+                raise ValueError('Invalid app window conceal request')
+            if action == 'app-window-resize' and not all(
+                    type(request.get(axis)) is int and 0 < request[axis] <= MAX_APP_WINDOW_EDGE
+                    for axis in ('width', 'height')):
+                raise ValueError('Invalid app window size')
+        # Menus follow their window; Home can only ask for a current image.
+        popup = None
+        if action == 'app-window-stream' and isinstance(request.get('id'), str) and '/popup:' in request['id']:
+            popup = 'popup:' + request['id'].rsplit('/popup:', 1)[1]
+            if not popup[6:].isdigit() or request['stream_action'] != 'refresh':
+                raise ValueError('Unknown app window stream action')
+        pacing_socket = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/1000')) / 'limen-pacing.sock'
+        pacing_request = action == 'set-background-frame-rate'
+        if pacing_request:
+            rate = request.get('rate')
+            if type(rate) is not int or not 0 <= rate <= 30:
+                raise ValueError('Invalid background frame rate')
+            if not pacing_socket.is_socket():
+                raise ValueError('Background pacing is unavailable')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
+                control.settimeout(0.05)
+                control.sendto(bytes([rate]), str(pacing_socket))
         if action == 'launch-app':
             raise ValueError('Start this app from the Limen desktop for now.')
         if action in ('add-app', 'link-app'):
@@ -867,17 +1595,31 @@ class WindowService:
             self.catalogue.refresh()
         self.chooser.poll()
         self.catalogue.poll()
-        control_action = request.get('action') in ('read-guest-controls', 'set-guest-control')
+        control_action = request.get('action') in ('read-guest-controls', 'set-guest-control',
+                                                   'tray-action')
+        if request.get('action') == 'tray-action':
+            if (request.get('version') != 1 or not isinstance(request.get('key'), str)
+                    or not 0 < len(request['key']) <= 512
+                    or not (request.get('activate') is True
+                            or (type(request.get('menu')) is int
+                                and -0x80000000 <= request['menu'] <= 0x7fffffff))):
+                raise ValueError('Invalid tray action')
+            self.tray.action(request)
         if request.get('action') == 'read-guest-controls':
             self.controls.read()
         elif request.get('action') == 'set-guest-control':
             self.controls.set(request)
         try:
             if self.bridge is None:
-                self.bridge = Bridge()
+                self.bridge = Bridge(app_window_controls=self.app_window_controls)
             launching = request.get('action') == 'launch-steam'
             report = self.bridge.request({'action': 'list'} if launching or control_action
-                                         or action in ('add-app', 'link-app', 'refresh-library') else request)
+                                         or pacing_request
+                                         or popup is not None
+                                         or action in ('add-app', 'link-app', 'refresh-library',
+                                                       'desktop-repaint', 'app-window-end-move',
+                                                       'app-window-policy')
+                                         else request)
             # Inspect every compositor handle, not the bounded UI list, and
             # retain ownership when a fullscreen app temporarily loses focus.
             windows = getattr(self.bridge, 'windows', None)
@@ -888,6 +1630,67 @@ class WindowService:
                 for w in windows.values())
             if launching:
                 self.steam.launch(request, self.bridge)
+            if self.app_window_controls:
+                if action == 'desktop-repaint' and self.bridge.app_window_capture_version >= 4:
+                    self.bridge.send(self.bridge.app_window_capture_manager, 5)
+                if action == 'app-window-policy':
+                    self.exports.set_always(request['policy'] == 'always')
+                    self.concealed.reveal_all()
+                if self.bridge.app_window_capture_version >= 5:
+                    if action == 'app-window-end-move':
+                        self.bridge.send(self.bridge.app_window_capture_manager, CAPTURE_END_MOVE)
+                        self.bridge.app_window_moving = None
+                    elif action == 'app-window-conceal':
+                        self.concealed.set(request['id'], request['hidden'])
+                    elif action == 'app-window-stream' and request['stream_action'] == 'unexport':
+                        self.concealed.set(request['id'], False)
+                    self.concealed.apply(self.bridge)
+                if self.stranded.poll():
+                    self.bridge.roundtrip()
+                listed = list(self.bridge.windows.items())[:128]
+                listed_ids = {window['id'] for _, window in listed}
+                states = []
+                for handle, window in listed:
+                    parent = self.bridge.app_window_parents.get(handle)
+                    capture_id = self.bridge.app_window_capture_ids.get(handle)
+                    state = dict(
+                        id=window['id'], minimized=window['minimized'],
+                        maximized=handle in self.bridge.maximized,
+                        capture_id=capture_id,
+                        parent_id=parent if parent in listed_ids else None)
+                    moving = self.bridge.app_window_moving
+                    if capture_id and moving and capture_id == moving[0]:
+                        state['moving'] = [moving[1], moving[2]]
+                    states.append(state)
+                report['app_window_controls'] = {
+                    'version': APP_WINDOW_CONTROL_VERSION,
+                    'activation_supported': True,
+                    'windows': states,
+                }
+                if self.bridge.app_window_capture_version >= 2:
+                    if popup is not None:
+                        self.exports.request(popup, 'refresh')
+                    elif action == 'app-window-stream':
+                        handle = next((h for h, w in self.bridge.windows.items()
+                                       if w['id'] == request['id']), None)
+                        capture_id = self.bridge.app_window_capture_ids.get(handle)
+                        if not capture_id:
+                            raise ValueError('This window can’t open on the Mac')
+                        self.exports.request(capture_id, request['stream_action'])
+                    self.bridge.query_capture_geometry()
+                    self.exports.sync(self.bridge)
+                    if not self.exports.unsupported:
+                        controls = report['app_window_controls']
+                        controls['stream_version'] = APP_WINDOW_STREAM_VERSION
+                        controls['streams'] = self.exports.streams(self.bridge)
+                        apps = self.identities.apps(self.bridge, controls['streams'])
+                        if apps:
+                            controls['apps'] = apps
+                        if self.bridge.app_window_capture_version >= 3:
+                            controls['resize_supported'] = True
+                        if self.bridge.app_window_capture_version >= 5:
+                            controls['drag_supported'] = True
+                        controls['policy_supported'] = True
             self.steam.poll()
             report['steam_launch_supported'] = True
             report['steam_launch_result'] = self.steam.result
@@ -901,6 +1704,11 @@ class WindowService:
                        'your last action may already have happened.')
             report = {'windows': [], 'message': message, 'error': True}
         report['guest_controls'] = self.controls.snapshot()
+        tray = self.tray.report()
+        if tray is not None:
+            report['tray'] = tray
+        if pacing_socket.is_socket():
+            report['background_frame_rate_supported'] = True
         inventory = self.catalogue.snapshot()
         if inventory['ready'] and 'apps' in inventory:
             report['apps'] = inventory['apps']
@@ -948,6 +1756,10 @@ if __name__ == '__main__':
         print(json.dumps(x11_pid(sys.argv[2], sys.argv[3])))
     elif len(sys.argv) == 5 and sys.argv[1] == '--needs-fullscreen':
         print(json.dumps(x11_needs_fullscreen(int(sys.argv[2]), sys.argv[3], sys.argv[4])))
+    elif len(sys.argv) == 2 and sys.argv[1] == '--stranded':
+        print(json.dumps(x11_stranded()))
+    elif len(sys.argv) == 3 and sys.argv[1] == '--remap':
+        print(json.dumps(x11_stranded(int(sys.argv[2]))))
     elif len(sys.argv) == 3 and sys.argv[1] == '--resolve-xid':
         xid = int(sys.argv[2])
         print(json.dumps(process_identity(xres_pid(xid), xid=xid)))

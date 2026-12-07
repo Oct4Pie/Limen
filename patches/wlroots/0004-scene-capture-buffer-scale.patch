@@ -1,0 +1,52 @@
+From: Limen local patches
+Subject: [LOCAL] scene capture source: render at the node's buffer scale
+
+ext_image_capture_source_v1/scene renders a toplevel through a hidden
+output with scale 1, so a 2x surface is captured at half its pixels. Use
+the largest surface scale in the node (at most 4) as the capture output
+scale. The image is then extents x scale pixels.
+
+--- a/types/ext_image_capture_source_v1/scene.c	2026-05-19 13:56:13
++++ b/types/ext_image_capture_source_v1/scene.c	2026-12-04 09:34:37
+@@ -5,6 +5,7 @@
+ #include <wlr/interfaces/wlr_ext_image_capture_source_v1.h>
+ #include <wlr/interfaces/wlr_output.h>
+ #include <wlr/types/wlr_ext_image_copy_capture_v1.h>
++#include <wlr/types/wlr_compositor.h>
+ #include <wlr/util/log.h>
+ 
+ #include "types/wlr_output.h"
+@@ -75,6 +76,16 @@
+ 	box->height = y_max - box->y;
+ }
+ 
++static void max_surface_scale(struct wlr_scene_buffer *buffer, int sx, int sy,
++		void *data) {
++	int32_t *scale = data;
++	struct wlr_scene_surface *scene_surface =
++		wlr_scene_surface_try_from_buffer(buffer);
++	if (scene_surface != NULL && scene_surface->surface->current.scale > *scale) {
++		*scale = scene_surface->surface->current.scale;
++	}
++}
++
+ static void source_render(struct scene_node_source *source) {
+ 	struct wlr_scene_output *scene_output = source->scene_output;
+ 
+@@ -90,7 +101,15 @@
+ 	struct wlr_output_state state;
+ 	wlr_output_state_init(&state);
+ 	wlr_output_state_set_enabled(&state, true);
+-	wlr_output_state_set_custom_mode(&state, extents.width, extents.height, 0);
++	// Capture at the node's buffer density, not at one pixel per layout unit.
++	int32_t scale = 1;
++	wlr_scene_node_for_each_buffer(source->node, max_surface_scale, &scale);
++	if (scale > 4) {
++		scale = 4;
++	}
++	wlr_output_state_set_scale(&state, scale);
++	wlr_output_state_set_custom_mode(&state, extents.width * scale,
++		extents.height * scale, 0);
+ 	bool ok = wlr_scene_output_build_state(scene_output, &state, NULL) &&
+ 		wlr_output_commit_state(scene_output->output, &state);
+ 	wlr_output_state_finish(&state);

@@ -1,0 +1,228 @@
+From: Limen local integration
+Subject: [PATCH] vkr: report each worker's effective settings and driver image
+
+A/B runs used switches that never reached the render worker: Home and the
+VMM build a controlled environment, and the path passed to dlopen does not
+prove which image dyld loaded. After a worker's first vkCreateDevice, print
+one LIMEN_RENDERER_SETTINGS line: its graphics environment (after 0054's
+live settings), the image that serves vkQueueSubmit and vkGetInstanceProcAddr
+(dladdr), that driver's sha256, driverName/driverInfo, and any loaded image
+outside the system and the driver's bundle. The hash runs on a detached
+thread. Diagnostic only.
+
+Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus builder patches through 0059.
+
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 74700c3a..8281bbc1 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -15,6 +15,199 @@
+ #include "limen_pipeline_cache.h"
+ #include "vkr_queue.h"
+ 
++#ifdef __APPLE__
++#include <CommonCrypto/CommonDigest.h>
++#include <crt_externs.h>
++#include <dlfcn.h>
++#include <fcntl.h>
++#include <mach-o/dyld.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++/* Limen: one LIMEN_RENDERER_SETTINGS line per worker, from what this process
++ * actually has: its environment and the images dyld mapped for the driver.
++ */
++static void
++limen_json_string(FILE *out, const char *s)
++{
++   fputc('"', out);
++   for (; s && *s; s++) {
++      const unsigned char c = (unsigned char)*s;
++      if (c == '"' || c == '\\')
++         fprintf(out, "\\%c", c);
++      else if (c < 0x20)
++         fprintf(out, "\\u%04x", c);
++      else
++         fputc(c, out);
++   }
++   fputc('"', out);
++}
++
++static void
++limen_sha256_file(const char *path, char hex[65])
++{
++   hex[0] = '\0';
++   const int fd = open(path, O_RDONLY | O_CLOEXEC);
++   if (fd < 0)
++      return;
++   struct stat st;
++   if (!fstat(fd, &st) && st.st_size > 0 && st.st_size < UINT32_MAX) {
++      void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
++      if (map != MAP_FAILED) {
++         unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++         CC_SHA256(map, (CC_LONG)st.st_size, digest);
++         for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++)
++            snprintf(hex + 2 * i, 3, "%02x", digest[i]);
++         munmap(map, (size_t)st.st_size);
++      }
++   }
++   close(fd);
++}
++
++struct limen_settings_report {
++   char *head;
++   char *driver;
++};
++
++static void *
++limen_settings_report_thread(void *data)
++{
++   struct limen_settings_report *report = data;
++   char hex[65];
++   limen_sha256_file(report->driver, hex);
++   char *line = NULL;
++   size_t size = 0;
++   FILE *out = open_memstream(&line, &size);
++   if (out) {
++      fprintf(out, "%s,\"driver_sha256\":\"%s\"}\n", report->head, hex);
++      fclose(out);
++      if (line)
++         write(STDERR_FILENO, line, size);
++   }
++   free(line);
++   free(report->head);
++   free(report->driver);
++   free(report);
++   return NULL;
++}
++
++static void
++limen_report_settings(struct vkr_context *ctx, struct vkr_device *dev)
++{
++   static atomic_bool reported;
++   if (atomic_exchange(&reported, true))
++      return;
++   static const char *const prefixes[] = {
++      "LIMEN_KK_", "LIMEN_VKR_", "LIMEN_VENUS_", "LIMEN_NPT_", "LIMEN_MVK_",
++      "LIMEN_RENDERER_", "LIMEN_FRAME_TIMELINE", "MESA_", "MVK_", "MTL_",
++      "VN_", "VK_", "VIRGL_", "DYLD_", "NPT_",
++   };
++   Dl_info driver_info = { 0 };
++   Dl_info library_info = { 0 };
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wpedantic"
++   const bool found = dladdr((const void *)dev->proc_table.QueueSubmit, &driver_info);
++   dladdr((const void *)ctx->vulkan_library.GetInstanceProcAddr, &library_info);
++#pragma GCC diagnostic pop
++   if (!found || !driver_info.dli_fname)
++      return;
++
++   struct vkr_physical_device *physical_dev = dev->physical_device;
++   VkPhysicalDeviceDriverProperties driver = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
++   };
++   VkPhysicalDeviceProperties2 properties = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
++      .pNext = &driver,
++   };
++   if (physical_dev->proc_table.GetPhysicalDeviceProperties2)
++      physical_dev->proc_table.GetPhysicalDeviceProperties2(
++         physical_dev->base.handle.physical_device, &properties);
++
++   struct limen_settings_report *report = calloc(1, sizeof(*report));
++   if (!report)
++      return;
++   report->driver = strdup(driver_info.dli_fname);
++   size_t size = 0;
++   FILE *out = open_memstream(&report->head, &size);
++   if (!out || !report->driver) {
++      if (out)
++         fclose(out);
++      free(report->head);
++      free(report->driver);
++      free(report);
++      return;
++   }
++   fprintf(out, "LIMEN_RENDERER_SETTINGS:{\"pid\":%d,\"context\":", (int)getpid());
++   limen_json_string(out, ctx->debug_name);
++   fputs(",\"device\":", out);
++   limen_json_string(out, physical_dev->properties.deviceName);
++   fprintf(out, ",\"driver_id\":%u,\"driver_name\":", (unsigned)driver.driverID);
++   limen_json_string(out, driver.driverName);
++   fputs(",\"driver_info\":", out);
++   limen_json_string(out, driver.driverInfo);
++   fputs(",\"library\":", out);
++   limen_json_string(out, library_info.dli_fname);
++   fputs(",\"driver\":", out);
++   limen_json_string(out, driver_info.dli_fname);
++
++   /* Images outside the system and the driver's bundle, e.g. Homebrew. */
++   char root[PATH_MAX];
++   snprintf(root, sizeof(root), "%s", driver_info.dli_fname);
++   for (int up = 0; up < 2; up++) {
++      char *slash = strrchr(root, '/');
++      if (slash && slash != root)
++         *slash = '\0';
++   }
++   const size_t root_len = strlen(root);
++   fputs(",\"outside\":[", out);
++   const uint32_t images = _dyld_image_count();
++   for (uint32_t i = 0, listed = 0; i < images && listed < 16; i++) {
++      const char *name = _dyld_get_image_name(i);
++      if (!name || !strncmp(name, "/System/", 8) || !strncmp(name, "/usr/lib/", 9) ||
++          (!strncmp(name, root, root_len) && name[root_len] == '/'))
++         continue;
++      if (listed++)
++         fputc(',', out);
++      limen_json_string(out, name);
++   }
++   fputs("],\"env\":{", out);
++   bool first = true;
++   for (char **entry = *_NSGetEnviron(); entry && *entry; entry++) {
++      const char *equals = strchr(*entry, '=');
++      if (!equals)
++         continue;
++      bool selected = false;
++      for (size_t i = 0; i < ARRAY_SIZE(prefixes) && !selected; i++)
++         selected = !strncmp(*entry, prefixes[i], strlen(prefixes[i]));
++      if (!selected)
++         continue;
++      char key[128];
++      snprintf(key, sizeof(key), "%.*s", (int)(equals - *entry), *entry);
++      if (!first)
++         fputc(',', out);
++      first = false;
++      limen_json_string(out, key);
++      fputc(':', out);
++      limen_json_string(out, equals + 1);
++   }
++   fputc('}', out);
++   fclose(out);
++
++   pthread_t thread;
++   pthread_attr_t attr;
++   pthread_attr_init(&attr);
++   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++   if (pthread_create(&thread, &attr, limen_settings_report_thread, report))
++      limen_settings_report_thread(report);
++   pthread_attr_destroy(&attr);
++}
++#endif
++
+ static VkResult
+ vkr_device_create_queues(struct vkr_context *ctx,
+                          struct vkr_device *dev,
+@@ -246,6 +439,9 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+ 
+    limen_cache_init(dev);
+    vkr_context_add_object(ctx, &dev->base);
++#ifdef __APPLE__
++   limen_report_settings(ctx, dev);
++#endif
+ }
+ 
+ static void

@@ -11,9 +11,15 @@ Recompute an auto-sized bar's size whenever the toplevel checks a queued
 resize, and ask GTK for the minimum window size when the computed size
 changes, so the window takes the smaller request.
 
-Upstream: LBCrion/sfwbar at a3594e55f47e.
+Queue only one geometry refresh from GTK's check_resize and size_allocate.
+Run GTK's parent style_updated handler only for actual style changes, so a
+geometry refresh cannot invalidate style and schedule another resize.
+
+Upstream: LBCrion/sfwbar at a3594e55f47e. The pin already contains
+f628529cf383 (avoid repeated allocation-driven resize). This patch's
+check_resize hook and shrink handling are local. ---
 diff --git a/src/gui/bar.c b/src/gui/bar.c
-index 6c9f6bc..db8093a 100644
+index 6c9f6bc..a954461 100644
 --- a/src/gui/bar.c
 +++ b/src/gui/bar.c
 @@ -299,6 +299,7 @@ static void bar_destroy ( GtkWidget *self )
@@ -24,7 +30,15 @@ index 6c9f6bc..db8093a 100644
    g_clear_pointer(&priv->name, g_free);
    g_clear_pointer(&priv->output, g_free);
    g_clear_pointer(&priv->bar_id, g_free);
-@@ -361,6 +362,15 @@ static gboolean bar_resize ( GtkWidget *self )
+@@ -321,7 +322,6 @@ static gboolean bar_resize ( GtkWidget *self )
+ 
+   g_return_val_if_fail(IS_BAR(self), G_SOURCE_REMOVE);
+   priv = bar_get_instance_private(BAR(self));
+-  GTK_WIDGET_CLASS(bar_parent_class)->style_updated(self);
+ 
+   if(priv->overrides & BAR_OVERRIDE_HALIGN)
+     halign = priv->override_halign;
+@@ -361,6 +361,15 @@ static gboolean bar_resize ( GtkWidget *self )
          horizontal? size : 1, horizontal? 1 : size);
      gtk_widget_set_size_request(self,
          horizontal? size : 1, horizontal? 1 : size);
@@ -40,7 +54,7 @@ index 6c9f6bc..db8093a 100644
    }
    full_size = !priv->current_monitor ||
      (size == (horizontal? rect.width : rect.height));
-@@ -396,6 +406,29 @@ static gboolean bar_resize ( GtkWidget *self )
+@@ -396,8 +405,36 @@ static gboolean bar_resize ( GtkWidget *self )
    return G_SOURCE_REMOVE;
  }
  
@@ -54,23 +68,40 @@ index 6c9f6bc..db8093a 100644
 +  return G_SOURCE_REMOVE;
 +}
 +
++static void bar_queue_auto_resize ( GtkWidget *self )
++{
++  BarPrivate *priv = bar_get_instance_private(BAR(self));
++
++  if(!g_strcmp0(priv->size, "auto") && !priv->auto_handle)
++    priv->auto_handle = g_idle_add((GSourceFunc)bar_auto_resize, self);
++}
++
 +/* Content changes (a taskbar item added or removed) queue a resize on the
 + * toplevel without changing its allocation, so size_allocate never sees
 + * them. Recompute an auto-sized bar's width whenever that happens. */
 +static void bar_check_resize ( GtkContainer *self )
 +{
-+  BarPrivate *priv;
-+
 +  GTK_CONTAINER_CLASS(bar_parent_class)->check_resize(self);
-+  priv = bar_get_instance_private(BAR(self));
-+  if(!g_strcmp0(priv->size, "auto") && !priv->auto_handle)
-+    priv->auto_handle = g_idle_add((GSourceFunc)bar_auto_resize, self);
++  bar_queue_auto_resize(GTK_WIDGET(self));
 +}
 +
  static void bar_style_updated ( GtkWidget *self )
  {
++  GTK_WIDGET_CLASS(bar_parent_class)->style_updated(self);
    bar_resize(self);
-@@ -584,6 +617,7 @@ static void bar_class_init ( BarClass *kclass )
+ }
+ 
+@@ -413,8 +450,7 @@ static void bar_size_allocate ( GtkWidget *self, GtkAllocation *alloc )
+   priv->width = alloc->width;
+   priv->height = alloc->height;
+ 
+-  if(!g_strcmp0(priv->size, "auto"))
+-    g_idle_add((GSourceFunc)bar_resize, self);
++  bar_queue_auto_resize(self);
+ }
+ 
+ static void bar_map ( GtkWidget *self )
+@@ -584,6 +620,7 @@ static void bar_class_init ( BarClass *kclass )
    GTK_WIDGET_CLASS(kclass)->drag_leave = bar_drag_leave;
    GTK_WIDGET_CLASS(kclass)->style_updated = bar_style_updated;
    GTK_WIDGET_CLASS(kclass)->size_allocate = bar_size_allocate;

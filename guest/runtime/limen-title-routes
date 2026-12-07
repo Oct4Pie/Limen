@@ -191,7 +191,7 @@ def selection(path, app_id):
     for policy_id, policy in policies.items():
         if (not isinstance(policy_id, str) or not re.fullmatch(r'[1-9][0-9]{0,9}', policy_id)
                 or int(policy_id) > 0xffffffff or not isinstance(policy, dict)
-                or set(policy) - {'present_wait', 'd3d12_overlap'}
+                or set(policy) - {'present_wait', 'd3d12_overlap', 'present_trace'}
                 or any(type(value) is not bool for value in policy.values())):
             raise ValueError('invalid title presentation policy')
     presentation_defaults = snapshot.get('presentation_defaults', {})
@@ -205,6 +205,9 @@ def selection(path, app_id):
         exports['LIMEN_VKD3D_OVERLAP'] = '1' if policy.get('d3d12_overlap', False) else '0'
         if policy.get('present_wait', False) or policy.get('d3d12_overlap', False):
             exports['VKD3D_SWAPCHAIN_LATENCY_FRAMES'] = '2'
+        if policy.get('present_trace', False):
+            exports['LIMEN_VKD3D_PRESENT_TRACE'] = '1'
+            exports['VKD3D_DEBUG'] = 'info'
     # Settings > Frame rate: the display's refresh rate, or 0 for unlimited.
     frame_limit = 0
     if 'frame_rate_limit_hz' in snapshot:

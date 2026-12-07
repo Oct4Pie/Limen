@@ -1,0 +1,204 @@
+Use the deadline estimator at the older DXVK limiter call site.
+Base: DXVK 2.7.1 a6764047 and compatibility 3.1.1 b1a1c99a.
+These pins predate upstream #6018.
+
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -1210,6 +1210,8 @@
+       return m_frameQueue.empty();
+     });
+ 
++    m_fpsLimiter.resetDeadlineWait();
++
+     for (auto& sem : m_semaphores)
+       waitForSwapchainFence(sem);
+ 
+diff --git a/src/util/util_sleep.cpp b/src/util/util_sleep.cpp
+--- a/src/util/util_sleep.cpp
++++ b/src/util/util_sleep.cpp
+@@ -1,3 +1,6 @@
++#include <algorithm>
++
++#include "util_env.h"
+ #include "util_sleep.h"
+ #include "util_string.h"
+ 
+@@ -107,6 +110,58 @@
+   }
+ 
+ 
++  bool Sleep::deadlineWaitEnabled() {
++    static const bool enabled = env::getEnvVar("LIMEN_DEADLINE_WAIT") != "0"
++                             && env::getEnvVar("LIMEN_DXVK_DEADLINE_WAIT") != "0";
++    return enabled;
++  }
++
++
++  std::chrono::nanoseconds Sleep::Deadline::margin() const {
++    constexpr std::chrono::nanoseconds cap = 2ms;
++
++    if (!m_hasSample)
++      return cap;
++
++    return std::min(cap, *std::max_element(m_overshoots.begin(), m_overshoots.end()) + 25us);
++  }
++
++
++  void Sleep::Deadline::observe(std::chrono::nanoseconds overshoot) {
++    m_overshoots[m_next] = std::max(overshoot, 0ns);
++    m_next = (m_next + 1u) % m_overshoots.size();
++    m_hasSample = true;
++  }
++
++
++  Sleep::TimePoint Sleep::sleepDeadline(TimePoint target, Deadline& deadline) {
++    if (!m_initialized.load())
++      initialize();
++
++    auto now = dxvk::high_resolution_clock::now();
++    auto margin = deadline.margin();
++
++    while (target - now > margin) {
++      auto start = dxvk::high_resolution_clock::now();
++      auto duration = std::chrono::duration_cast<TimerDuration>(target - start - margin);
++
++      now = start;
++
++      if (duration <= TimerDuration::zero())
++        break;
++
++      systemSleep(duration);
++      now = dxvk::high_resolution_clock::now();
++      deadline.observe(now - start - duration);
++    }
++
++    while (now < target)
++      now = dxvk::high_resolution_clock::now();
++
++    return now;
++  }
++
++
+   void Sleep::systemSleep(TimerDuration duration) {
+ #ifdef _WIN32
+     if (NtDelayExecution) {
+diff --git a/src/util/util_sleep.h b/src/util/util_sleep.h
+--- a/src/util/util_sleep.h
++++ b/src/util/util_sleep.h
+@@ -1,4 +1,6 @@
+ #pragma once
++
++#include <array>
+ 
+ #include "thread.h"
+ #include "util_time.h"
+@@ -13,6 +15,24 @@
+   public:
+ 
+     using TimePoint = dxvk::high_resolution_clock::time_point;
++
++    class Deadline {
++    public:
++      std::chrono::nanoseconds margin() const;
++
++      void observe(std::chrono::nanoseconds overshoot);
++
++    private:
++      std::array<std::chrono::nanoseconds, 32> m_overshoots = {};
++      uint32_t m_next = 0;
++      bool m_hasSample = false;
++    };
++
++    static bool deadlineWaitEnabled();
++
++    static TimePoint sleepUntilDeadline(TimePoint target, Deadline& deadline) {
++      return s_instance.sleepDeadline(target, deadline);
++    }
+ 
+     ~Sleep();
+ 
+@@ -71,6 +91,8 @@
+ 
+     TimePoint sleep(TimePoint t0, TimerDuration duration);
+ 
++    TimePoint sleepDeadline(TimePoint target, Deadline& deadline);
++
+     void systemSleep(TimerDuration duration);
+ 
+   };
+diff --git a/src/util/util_fps_limiter.cpp b/src/util/util_fps_limiter.cpp
+--- a/src/util/util_fps_limiter.cpp
++++ b/src/util/util_fps_limiter.cpp
+@@ -1,2 +1,4 @@
++#include <algorithm>
+ #include <thread>
++#include <utility>
+ 
+@@ -24,2 +26,10 @@
+ 
++  void FpsLimiter::resetDeadlineWait() {
++    if (m_deadlineWaitEnabled) {
++      std::lock_guard<dxvk::mutex> lock(m_mutex);
++      m_resetDeadlineWait = true;
++    }
++  }
++
++
+   void FpsLimiter::setTargetFrameRate(double frameRate, uint32_t maxLatency) {
+@@ -33,2 +43,3 @@
+       m_targetInterval = interval;
++      m_resetDeadlineWait = true;
+ 
+@@ -62,2 +73,4 @@
+ 
++    bool resetDeadlineWait = std::exchange(m_resetDeadlineWait, false);
++
+     // Subsequent code must not access any class members
+@@ -66,4 +79,14 @@
+ 
+-    if (t1 < m_nextFrame)
++    if (m_deadlineWaitEnabled) {
++      // A hidden surface can stop producing frames without being recreated.
++      if (resetDeadlineWait || t1 - m_lastDelay > std::max(TimerDuration(100ms), 4 * std::min(interval, TimerDuration(1s))))
++        m_deadlineWait = Sleep::Deadline();
++
++      m_lastDelay = t1;
++
++      if (t1 < m_nextFrame)
++        Sleep::sleepUntilDeadline(m_nextFrame, m_deadlineWait);
++    } else if (t1 < m_nextFrame) {
+       Sleep::sleepUntil(t1, m_nextFrame);
++    }
+ 
+diff --git a/src/util/util_fps_limiter.h b/src/util/util_fps_limiter.h
+--- a/src/util/util_fps_limiter.h
++++ b/src/util/util_fps_limiter.h
+@@ -4,6 +4,7 @@
+ #include <optional>
+ 
+ #include "thread.h"
++#include "util_sleep.h"
+ #include "util_time.h"
+ 
+ namespace dxvk {
+@@ -40,6 +41,8 @@
+      */
+     void delay();
+ 
++    void resetDeadlineWait();
++
+   private:
+ 
+     using TimePoint = dxvk::high_resolution_clock::time_point;
+@@ -49,6 +52,10 @@
+ 
+     TimerDuration   m_targetInterval  = TimerDuration::zero();
+     TimePoint       m_nextFrame       = TimePoint();
++    const bool      m_deadlineWaitEnabled = Sleep::deadlineWaitEnabled();
++    bool            m_resetDeadlineWait = false;
++    Sleep::Deadline m_deadlineWait;
++    TimePoint       m_lastDelay;
+     uint32_t        m_maxLatency      = 0;
+ 
+     uint32_t        m_heuristicFrameCount = 0;

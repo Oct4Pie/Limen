@@ -1,0 +1,1995 @@
+From: Limen local development
+Subject: [PATCH] kk: Opt-in tessellation and geometry shaders through the MSC mesh emulation
+
+Tracks-upstream: none
+
+diff --git a/src/compiler/nir/nir_lower_io_array_vars_to_elements.c b/src/compiler/nir/nir_lower_io_array_vars_to_elements.c
+index dfcf0b3..619d8e0 100644
+--- a/src/compiler/nir/nir_lower_io_array_vars_to_elements.c
++++ b/src/compiler/nir/nir_lower_io_array_vars_to_elements.c
+@@ -364,6 +364,10 @@ nir_lower_io_array_vars_to_elements_no_indirects(nir_shader *shader,
+ 
+    BITSET_DECLARE(indirects, 4 * VARYING_SLOT_TESS_MAX) = { 0 };
+ 
++   create_indirects_mask(shader, indirects, nir_var_shader_out);
++   if (!outputs_only)
++      create_indirects_mask(shader, indirects, nir_var_shader_in);
++
+    lower_io_arrays_to_elements(shader, nir_var_shader_out,
+                                indirects, split_outputs, true);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index bd28d15..a23cd25 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -565,7 +565,8 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+    /* Argument table won't ever change */
+    mtl_render_set_argument_table(
+       cmd->metal.render, cmd->argument_table,
+-      MTL_RENDER_STAGE_VERTEX | MTL_RENDER_STAGE_FRAGMENT);
++      MTL_RENDER_STAGE_VERTEX | MTL_RENDER_STAGE_FRAGMENT |
++      (kk_msc_tess_enabled() ? MTL_RENDER_STAGE_OBJECT | MTL_RENDER_STAGE_MESH : 0));
+ 
+    kk_cmd_buffer_dirty_all_gfx(cmd);
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 3799c07..e834455 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -3843,6 +3843,67 @@ rewrite:
+    return true;
+ }
+ 
++static void
++kk_draw_msc_tess(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
++{
++   struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
++   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
++   const bool strip = data->prim == MESA_PRIM_LINE_STRIP || data->prim == MESA_PRIM_TRIANGLE_STRIP ||
++                      data->prim == MESA_PRIM_LINE_STRIP_ADJACENCY;
++   const bool unroll = !vs->msc.tess.tessellated && strip && data->indexed && data->restart;
++   const char *skip =
++      vs->msc.tess.tessellated && dyn->ts.patch_control_points != vs->msc.tess.input_points ? "patch-size" :
++      !vs->msc.tess.tessellated && (data->prim == MESA_PRIM_TRIANGLE_FAN ||
++                                    data->prim == MESA_PRIM_TRIANGLE_STRIP_ADJACENCY) ? "topology" :
++      data->predicate_count && !kk_convert_to_indirect_draw(cmd, data) ? "predicate-setup" :
++      unroll && !kk_unroll_geometry(cmd, data) ? "unroll" : NULL;
++   if (skip) {
++      static uint32_t reported;
++      if (p_atomic_inc_return(&reported) <= 16)
++         fprintf(stderr, "LIMEN_KK_MSC_TESS draw=skipped reason=%s points=%u/%u\n", skip,
++                 dyn->ts.patch_control_points, vs->msc.tess.input_points);
++      return;
++   }
++   uint64_t groups = 0;
++   if (cmd->state.gfx.need_to_start_render_pass)
++      kk_flush_gfx_state(cmd);
++   if (data->indirect) {
++      const uint32_t ops = data->predicate_op[0] | (data->predicate_count > 1 ? data->predicate_op[1] << 8 : 0);
++      groups = kk_msc_tess_indirect_groups(cmd, vs, data->prim, data->indirect_command.addr,
++                                           data->indirect_command.stride, data->draw_count,
++                                           data->predicate_count, data->predicate_addr, ops);
++      if (!groups) {
++         static uint32_t reported;
++         if (p_atomic_inc_return(&reported) <= 16)
++            fprintf(stderr, "LIMEN_KK_MSC_TESS draw=skipped reason=indirect-setup\n");
++         return;
++      }
++      kk_flush_gfx_state(cmd);
++   }
++   for (uint32_t i = 0; i < data->draw_count; i++) {
++      struct kk_draw_data draw = build_draw_data(cmd, data, i);
++      if (data->upload_mask &&
++          !kk_upload_per_draw_data(cmd, data->upload_mask, i, &draw, false))
++         return;
++      if (cmd->state.gfx.need_to_start_render_pass)
++         kk_flush_gfx_state(cmd);
++      const bool indexed = draw.index.el_size_B != 0;
++      uint64_t args = draw.grid.addr;
++      if (!data->indirect) {
++         uint32_t values[5] = {draw.grid.size.x, draw.grid.size.y,
++            indexed ? 0 : draw.vertex_offset,
++            indexed ? draw.vertex_offset : draw.grid.size.z, draw.grid.size.z};
++         args = kk_pool_upload(cmd, values, sizeof(values), 16).gpu;
++      }
++      if (!args)
++         return;
++      kk_msc_bind_draw(cmd, vs, args, indexed, draw.index.el_size_B, i);
++      uint64_t index = indexed ? kk_sanitize_index_range(cmd, draw.index.gpu).addr : 0;
++      kk_msc_draw_tess(cmd, vs, data->prim, index, draw.index.el_size_B, draw.grid.size.x,
++                       draw.grid.size.y, groups ? groups + 12ull * i : 0);
++   }
++}
++
+ static void
+ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+ {
+@@ -3885,6 +3946,10 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+    /* Ordinary MSC draws install their own bindings in kk_msc_bind_draw.
+     * Leave the generic root dirty until an encoder that uses it needs it. */
+    struct kk_shader *bound_vs = cmd->state.shaders[MESA_SHADER_VERTEX];
++   if (bound_vs && bound_vs->uses_msc && bound_vs->msc.tess.enabled) {
++      kk_draw_msc_tess(cmd, data);
++      return;
++   }
+    if (!bound_vs || !bound_vs->uses_msc || bound_vs->info.vs.polygon_point ||
+        cmd->state.shaders[MESA_SHADER_TESS_EVAL] || kk_effective_gs_info(cmd) ||
+        data->predicate_count || cmd->state.gfx.pipeline_statistics ||
+diff --git a/src/kosmickrisp/vulkan/kk_msc.h b/src/kosmickrisp/vulkan/kk_msc.h
+index 725a68d..6bf61e6 100644
+--- a/src/kosmickrisp/vulkan/kk_msc.h
++++ b/src/kosmickrisp/vulkan/kk_msc.h
+@@ -43,6 +43,9 @@ struct kk_msc_device {
+    struct kk_bo *table_arena;
+    struct util_vma_heap table_heap;
+    bool table_arena_failed;
++   struct kk_bo *tess_tables;
++   util_once_flag tess_groups_once;
++   void *tess_groups_pipeline;
+ };
+ struct kk_msc_entry { uint64_t address, texture, metadata; };
+ struct kk_msc_binding { uint32_t base; };
+@@ -57,6 +60,12 @@ struct kk_msc_shader {
+    bool explicit_root;
+    uint32_t emulation;
+    struct kk_msc_recipe *recipe;
++   struct {
++      bool enabled, tessellated, geometry;
++      uint8_t output_primitive;
++      uint16_t patches_per_group, input_points, threads_per_patch, mesh_primitives;
++      uint16_t gs_instances, vertex_size;
++   } tess;
+ };
+ enum kk_msc_emulation {
+    KK_MSC_EMULATE_CUSTOM_BORDER = 1u << 0,
+@@ -147,4 +156,13 @@ void kk_msc_bind_dispatch(struct kk_cmd_buffer *cmd, struct kk_shader *shader,
+ void kk_msc_bind_draw(struct kk_cmd_buffer *cmd, struct kk_shader *shader,
+                      uint64_t args, bool indexed, uint32_t index_size,
+                      uint32_t draw_id);
++bool kk_msc_tess_enabled(void);
++void kk_msc_draw_tess(struct kk_cmd_buffer *cmd, struct kk_shader *vs, enum mesa_prim mode,
++                      uint64_t index_addr, uint32_t index_size,
++                      uint32_t count, uint32_t instances, uint64_t groups);
++uint64_t kk_msc_tess_indirect_groups(struct kk_cmd_buffer *cmd, struct kk_shader *vs,
++                                     enum mesa_prim mode,
++                                     uint64_t indirect, uint32_t stride, uint32_t draws,
++                                     uint32_t predicates, const uint64_t predicate_addr[2],
++                                     uint32_t predicate_ops);
+ #endif
+diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
+index 6643fd6..6fd8abf 100644
+--- a/src/kosmickrisp/vulkan/kk_msc.m
++++ b/src/kosmickrisp/vulkan/kk_msc.m
+@@ -40,6 +40,12 @@
+ #include <errno.h>
+ #include <signal.h>
+ #include <metal_irconverter/metal_irconverter.h>
++#define IR_PRIVATE_IMPLEMENTATION
++#define IR_INLINE __attribute__((unused))
++typedef id<MTLBuffer> buffer_t;
++#include <metal_irconverter_runtime/ir_tessellator_tables.h>
++#undef IR_INLINE
++#undef IR_PRIVATE_IMPLEMENTATION
+ 
+ #define MSC_SLOTS (8 * 1024 * 1024)
+ #define MSC_SAMPLER_OFFSET (MSC_SLOTS * sizeof(struct kk_msc_entry))
+@@ -255,7 +261,8 @@ msc_cmd_slots(struct kk_cmd_buffer *cmd, uint32_t count, uint32_t alignment)
+  X(IRShaderReflectionCopyVertexInfo) X(IRShaderReflectionReleaseVertexInfo) \
+  X(IRCompilerEnableGeometryAndTessellationEmulation) X(IRShaderReflectionCopyGeometryInfo) \
+  X(IRShaderReflectionCopyHullInfo) X(IRShaderReflectionCopyDomainInfo) \
+- X(IRMetalLibSynthesizeStageInFunction)
++ X(IRMetalLibSynthesizeStageInFunction) X(IRShaderReflectionReleaseHullInfo) \
++ X(IRShaderReflectionReleaseDomainInfo) X(IRShaderReflectionReleaseGeometryInfo)
+ #define DECL(name) static __typeof__(&name) p_##name;
+ MSC_API(DECL)
+ #undef DECL
+@@ -463,9 +470,12 @@ msc_prune(void)
+    return debug_get_option_msc_prune();
+ }
+ 
++static _Thread_local uint32_t msc_emulation_override;
++
+ static uint32_t
+ msc_effective_emulation(struct kk_device *dev)
+ {
++   if (msc_emulation_override) return msc_emulation_override;
+    uint32_t bits = msc_lean() ? p_atomic_read(&dev->msc->emulation) : KK_MSC_EMULATE_ALL;
+    return msc_prune() || kk_msc_observed_enabled() ? bits & msc_supported_emulation(dev) : bits;
+ }
+@@ -897,8 +907,140 @@ static _Thread_local uint32_t msc_worker_ssbo_bounds = MSC_SSBO_BOUNDS_COMPONENT
+ static _Thread_local uint32_t msc_worker_output_retype;
+ static _Thread_local uint32_t msc_worker_test_fault;
+ static _Thread_local bool msc_emulation_probe;
++static _Thread_local bool msc_tess_triangles;
++static _Thread_local bool msc_emulated_raster;
+ static _Thread_local unsigned msc_probe_patch_vertices;
+ static _Thread_local char msc_probe_prefix[512];
++static _Thread_local bool msc_emulation_keep;
++static _Thread_local bool msc_tess_front;
++static _Thread_local nir_shader *msc_tess_nir;
++struct msc_tess_reflection {
++   uint32_t vs_output, hs_patches, hs_threads, hs_inputs, hs_outputs, hs_primitive, ds_primitives;
++   float hs_factor;
++   uint32_t gs_primitives, gs_instances, gs_input;
++};
++static _Thread_local struct {
++   struct msc_tess_reflection r;
++   void *stage_in_air;
++   size_t stage_in_size;
++} msc_tess_out;
++enum msc_tess_mode { MSC_TESS_NONE, MSC_TESS_BACK, MSC_TESS_FRONT };
++static _Thread_local struct {
++   uint32_t mode;
++   uint32_t patch_vertices;
++   nir_shader *nir;
++   nir_shader *result;
++} msc_tess_request;
++static nir_shader_compiler_options msc_tess_nir_options;
++static pthread_once_t msc_tess_nir_options_once = PTHREAD_ONCE_INIT;
++
++static void
++msc_tess_nir_options_init(void)
++{
++   dxil_get_nir_compiler_options(&msc_tess_nir_options, SHADER_MODEL_6_6, 16 | 32 | 64, 16 | 32 | 64);
++}
++
++static void
++msc_tess_out_reset(void)
++{
++   free(msc_tess_out.stage_in_air);
++   memset(&msc_tess_out, 0, sizeof(msc_tess_out));
++}
++
++static unsigned
++msc_vec4_slots(const struct glsl_type *type, bool bindless)
++{
++   return glsl_count_vec4_slots(type, false, bindless);
++}
++
++static bool
++msc_if_writes_control_points(nir_if *nif)
++{
++   bool found = false;
++   nir_foreach_block_in_cf_node(block, &nif->cf_node) {
++      nir_foreach_instr(instr, block) {
++         if (instr->type == nir_instr_type_intrinsic &&
++             nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_store_per_vertex_output)
++            found = true;
++      }
++   }
++   return found;
++}
++
++static bool
++msc_tcs_control_points_read_outputs(const nir_shader *tcs)
++{
++   nir_shader *nir = nir_shader_clone(NULL, tcs);
++   if (!nir) return true;
++   NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out, msc_vec4_slots,
++            nir_lower_io_lower_64bit_to_32);
++   NIR_PASS(_, nir, nir_opt_copy_prop);
++   NIR_PASS(_, nir, nir_opt_dce);
++   struct set *seen = _mesa_pointer_set_create(NULL);
++   struct util_dynarray work;
++   util_dynarray_init(&work, NULL);
++   nir_foreach_function_impl(impl, nir) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_intrinsic) continue;
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++            if (intr->intrinsic == nir_intrinsic_load_output ||
++                intr->intrinsic == nir_intrinsic_load_per_vertex_output) {
++               _mesa_set_add(seen, &intr->def);
++               util_dynarray_append_typed(&work, nir_def *, &intr->def);
++            }
++         }
++      }
++   }
++   bool reaches = false;
++   while (!reaches && util_dynarray_num_elements(&work, nir_def *)) {
++      nir_def *def = util_dynarray_pop(&work, nir_def *);
++      nir_foreach_use_including_if(src, def) {
++         if (nir_src_is_if(src)) {
++            reaches |= msc_if_writes_control_points(nir_src_use_if(src));
++            continue;
++         }
++         nir_instr *use = nir_src_use_instr(src);
++         nir_def *next = NULL;
++         if (use->type == nir_instr_type_alu) {
++            next = &nir_instr_as_alu(use)->def;
++         } else if (use->type == nir_instr_type_phi) {
++            next = &nir_instr_as_phi(use)->def;
++         } else if (use->type == nir_instr_type_tex) {
++            next = &nir_instr_as_tex(use)->def;
++         } else if (use->type == nir_instr_type_intrinsic) {
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(use);
++            if (intr->intrinsic == nir_intrinsic_store_output) continue;
++            if (!nir_intrinsic_infos[intr->intrinsic].has_dest) {
++               reaches = true;
++               continue;
++            }
++            next = &intr->def;
++         } else {
++            reaches = true;
++            continue;
++         }
++         if (!_mesa_set_search(seen, next)) {
++            _mesa_set_add(seen, next);
++            util_dynarray_append_typed(&work, nir_def *, next);
++         }
++      }
++   }
++   util_dynarray_fini(&work);
++   _mesa_set_destroy(seen, NULL);
++   ralloc_free(nir);
++   return reaches;
++}
++
++static bool
++msc_tess_out_set_stage_in(const void *bytes, size_t size)
++{
++   free(msc_tess_out.stage_in_air);
++   msc_tess_out.stage_in_air = size ? malloc(size) : NULL;
++   msc_tess_out.stage_in_size = msc_tess_out.stage_in_air ? size : 0;
++   if (msc_tess_out.stage_in_air) memcpy(msc_tess_out.stage_in_air, bytes, size);
++   return msc_tess_out.stage_in_air != NULL;
++}
+ 
+ static void
+ msc_probe_write(const char *suffix, dispatch_data_t data)
+@@ -1181,6 +1323,8 @@ kk_msc_device_finish(struct kk_device *dev)
+       util_vma_heap_finish(&dev->msc->table_heap);
+       kk_destroy_bo(dev, dev->msc->table_arena);
+    }
++   if (dev->msc->tess_tables)
++      kk_destroy_bo(dev, dev->msc->tess_tables);
+    util_vma_heap_finish(&dev->msc->slots);
+    simple_mtx_destroy(&dev->msc->lock);
+    simple_mtx_destroy(&dev->msc->observed_lock);
+@@ -1766,11 +1910,15 @@ kk_msc_preflight_sample_shading(struct kk_device *dev,
+        BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES) ||
+        BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_SAMPLE_LOCATIONS_ENABLE) ||
+        BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_SAMPLE_LOCATIONS)) return false;
+-   switch (state->ia->primitive_topology) {
+-   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
+-   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
+-   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN: break;
+-   default: return false;
++   if (msc_emulated_raster) {
++      if (!msc_tess_triangles) return false;
++   } else {
++      switch (state->ia->primitive_topology) {
++      case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
++      case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
++      case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN: break;
++      default: return false;
++      }
+    }
+    switch (state->ms->rasterization_samples) {
+    case VK_SAMPLE_COUNT_1_BIT:
+@@ -2559,7 +2707,9 @@ msc_compile_stage_uncached(struct kk_device *dev, struct vk_shader_compile_info
+    }
+    *reason = "dynamic descriptor count or reserved table collision";
+    if (dynamic_count > KK_MAX_DYNAMIC_BUFFERS || (dynamic_count && info->set_layout_count > 29)) return false;
+-   nir_shader *nir = nir_shader_clone(NULL, info->nir);
++   const bool resumed = msc_tess_nir != NULL;
++   nir_shader *nir = resumed ? msc_tess_nir : nir_shader_clone(NULL, info->nir);
++   msc_tess_nir = NULL;
+    if (!nir) { *reason = "NIR clone allocation"; return false; }
+    bool ok = false, from_cached_dxil = false;
+    IRCompiler *compiler = NULL;
+@@ -2598,9 +2748,10 @@ msc_compile_stage_uncached(struct kk_device *dev, struct vk_shader_compile_info
+    conf.shader_model_max = SHADER_MODEL_6_6;
+    struct dxil_spirv_metadata metadata = {0};
+    const bool vs_clip_only = info->stage == MESA_SHADER_VERTEX &&
+-      nir->info.clip_distance_array_size > 0 &&
+-      nir->info.clip_distance_array_size <= 8 &&
+-      nir->info.cull_distance_array_size == 0;
++      info->nir->info.clip_distance_array_size > 0 &&
++      info->nir->info.clip_distance_array_size <= 8 &&
++      info->nir->info.cull_distance_array_size == 0;
++   if (resumed) goto passes_done;
+    if (!msc_prepare_source(nir, info, state, reason)) goto done;
+    if (msc_emulation_probe && msc_probe_patch_vertices &&
+        (info->stage == MESA_SHADER_TESS_CTRL || info->stage == MESA_SHADER_TESS_EVAL))
+@@ -2660,6 +2811,13 @@ msc_compile_stage_uncached(struct kk_device *dev, struct vk_shader_compile_info
+ #endif
+    if (repair_push && !msc_prepare_push_constants(nir, info)) goto done;
+    dxil_spirv_nir_passes(nir, &conf, &metadata);
++   if (msc_tess_front) {
++      msc_tess_nir = nir;
++      nir = NULL;
++      *reason = "MSC tessellation front half";
++      goto done;
++   }
++passes_done:
+    if (info->stage == MESA_SHADER_FRAGMENT &&
+        (nir->info.fs.uses_sample_shading || nir->info.fs.uses_sample_qualifier) &&
+        !nir_shader_intrinsics_pass(nir, msc_lower_sample_fragcoord,
+@@ -2738,10 +2896,17 @@ msc_compile_stage_uncached(struct kk_device *dev, struct vk_shader_compile_info
+    NIR_PASS(_, nir, nir_shader_intrinsics_pass, msc_scalarize_derivative,
+             nir_metadata_control_flow, NULL);
+    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++   if (msc_emulation_keep && info->stage == MESA_SHADER_TESS_CTRL &&
++       msc_tcs_control_points_read_outputs(nir)) {
++      *reason = "MSC tessellation control-point output reads require MSL";
++      goto done;
++   }
+    const struct nir_to_dxil_options options = {
+       .environment = DXIL_ENVIRONMENT_VULKAN, .shader_model_max = SHADER_MODEL_6_6,
+       .validator_version_max = DXIL_VALIDATOR_1_8,
+       .bindless_buffers_are_coherent = msc_needs_coherent_buffers(nir),
++      .tess_input_control_points = msc_emulation_keep && info->stage == MESA_SHADER_TESS_CTRL ?
++         msc_probe_patch_vertices : 0,
+       /* Metal's backend unrolls during pipeline compilation. */
+       .skip_loop_unroll = true,
+    };
+@@ -2914,11 +3079,22 @@ dxil_ready:
+             detail[0] = vi.info_1_0.vertex_output_size_in_bytes;
+             p_IRShaderReflectionReleaseVertexInfo(&vi);
+          }
++         msc_tess_out.r.vs_output = detail[0];
+          IRVersionedInputLayoutDescriptor layout = {.version = IRInputLayoutDescriptorVersion_1};
+          IRMetalLibBinary *stage_in = p_IRMetalLibBinaryCreate();
+          if (stage_in && p_IRMetalLibSynthesizeStageInFunction(compiler, reflection, &layout, stage_in)) {
+-            msc_probe_write("-stagein.metallib", p_IRMetalLibGetBytecodeData(stage_in));
++            dispatch_data_t stage_in_air = p_IRMetalLibGetBytecodeData(stage_in);
++            msc_probe_write("-stagein.metallib", stage_in_air);
+             detail[1] = 1;
++            if (msc_emulation_keep) {
++               const void *bytes = NULL;
++               size_t size = 0;
++               dispatch_data_t mapped = dispatch_data_create_map(stage_in_air, &bytes, &size);
++               if (mapped) {
++                  msc_tess_out_set_stage_in(bytes, size);
++                  dispatch_release(mapped);
++               }
++            }
+          }
+          if (stage_in) p_IRMetalLibBinaryDestroy(stage_in);
+          snprintf(json, sizeof(json), "{\"entry\":\"%s\",\"vertex_output_size\":%u,\"stage_in\":%u}",
+@@ -2938,6 +3114,10 @@ dxil_ready:
+          if (p_IRShaderReflectionCopyGeometryInfo(reflection, IRReflectionVersion_1_0, &gs)) {
+             detail[0] = gs.info_1_0.max_input_primitives_per_mesh_threadgroup;
+             detail[1] = gs.info_1_0.instance_count;
++            msc_tess_out.r.gs_primitives = detail[0];
++            msc_tess_out.r.gs_instances = detail[1];
++            msc_tess_out.r.gs_input = gs.info_1_0.input_primitive;
++            p_IRShaderReflectionReleaseGeometryInfo(&gs);
+          }
+       } else if (info->stage == MESA_SHADER_TESS_CTRL) {
+          IRVersionedHSInfo hs = {.version = IRReflectionVersion_1_0};
+@@ -2952,6 +3132,13 @@ dxil_ready:
+                hs.info_1_0.input_control_point_count, hs.info_1_0.output_control_point_count,
+                (unsigned)hs.info_1_0.tessellator_output_primitive, hs.info_1_0.max_tessellation_factor,
+                (unsigned)hs.info_1_0.tessellator_domain);
++            msc_tess_out.r.hs_patches = hs.info_1_0.max_patches_per_object_threadgroup;
++            msc_tess_out.r.hs_threads = hs.info_1_0.max_object_threads_per_patch;
++            msc_tess_out.r.hs_inputs = hs.info_1_0.input_control_point_count;
++            msc_tess_out.r.hs_outputs = hs.info_1_0.output_control_point_count;
++            msc_tess_out.r.hs_primitive = hs.info_1_0.tessellator_output_primitive;
++            msc_tess_out.r.hs_factor = hs.info_1_0.max_tessellation_factor;
++            p_IRShaderReflectionReleaseHullInfo(&hs);
+          }
+       } else if (info->stage == MESA_SHADER_TESS_EVAL) {
+          IRVersionedDSInfo ds = {.version = IRReflectionVersion_1_0};
+@@ -2959,6 +3146,8 @@ dxil_ready:
+          {
+             detail[0] = ds.info_1_0.max_input_prims_per_mesh_threadgroup;
+             snprintf(json, sizeof(json), "{\"entry\":\"%s\",\"max_input_prims\":%u}", entry, detail[0]);
++            msc_tess_out.r.ds_primitives = detail[0];
++            p_IRShaderReflectionReleaseDomainInfo(&ds);
+          }
+       }
+       if (msc_probe_prefix[0] && json[0]) {
+@@ -2967,10 +3156,13 @@ dxil_ready:
+          FILE *f = fopen(path, "w");
+          if (f) { fputs(json, f); fclose(f); }
+       }
+-      fprintf(stderr, "LIMEN_KK_MSC_EMULATION_PROBE stage=%u converted=1 air_bytes=%zu detail=%u,%u,%u\n",
+-              info->stage, dispatch_data_get_size(air), detail[0], detail[1], detail[2]);
+-      *reason = "emulation probe converted";
+-      goto done;
++      if (!msc_emulation_keep)
++         fprintf(stderr, "LIMEN_KK_MSC_EMULATION_PROBE stage=%u converted=1 air_bytes=%zu detail=%u,%u,%u\n",
++                 info->stage, dispatch_data_get_size(air), detail[0], detail[1], detail[2]);
++      if (!msc_emulation_keep) {
++         *reason = "emulation probe converted";
++         goto done;
++      }
+    }
+    ok = msc_worker_result || msc_finish_stage(dev, info, state, alloc, &abi, air, key, out, reason);
+    if (ok && (key || msc_worker_result)) {
+@@ -3162,6 +3354,48 @@ msc_color_attachment_blendable(VkFormat vk_format)
+           !util_format_is_pure_integer(format);
+ }
+ 
++static void
++msc_set_color_attachments(MTL4RenderPipelineColorAttachmentDescriptorArray *colors,
++                          struct kk_shader *vs, const struct vk_graphics_pipeline_state *state)
++{
++   for (unsigned i = 0; i < vs->info.vs.color_attachment_count; i++) {
++      MTL4RenderPipelineColorAttachmentDescriptor *rt = colors[i];
++      rt.pixelFormat = (MTLPixelFormat)vs->info.vs.rt_formats[i];
++      if (!state->cb || i >= state->cb->attachment_count) continue;
++      const struct vk_color_blend_attachment_state *a = &state->cb->attachments[i];
++      const bool blend = a->blend_enable && state->rp &&
++         i < state->rp->color_attachment_count &&
++         msc_color_attachment_blendable(state->rp->color_attachment_formats[i]);
++      rt.blendingState = blend ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
++      rt.sourceRGBBlendFactor = msc_blend_factor(a->src_color_blend_factor);
++      rt.destinationRGBBlendFactor = msc_blend_factor(a->dst_color_blend_factor);
++      rt.sourceAlphaBlendFactor = msc_blend_factor(a->src_alpha_blend_factor);
++      rt.destinationAlphaBlendFactor = msc_blend_factor(a->dst_alpha_blend_factor);
++      rt.rgbBlendOperation = (MTLBlendOperation)a->color_blend_op;
++      rt.alphaBlendOperation = (MTLBlendOperation)a->alpha_blend_op;
++      rt.writeMask = (a->write_mask & 1 ? MTLColorWriteMaskRed : 0) |
++         (a->write_mask & 2 ? MTLColorWriteMaskGreen : 0) |
++         (a->write_mask & 4 ? MTLColorWriteMaskBlue : 0) |
++         (a->write_mask & 8 ? MTLColorWriteMaskAlpha : 0);
++      if (!(state->cb->color_write_enables & BITFIELD_BIT(i)) ||
++          (vs->info.vs.unused_rt_mask & BITFIELD_BIT(i))) rt.writeMask = MTLColorWriteMaskNone;
++   }
++}
++
++static bool
++msc_vertex_inputs_supported(struct kk_shader *vs, const struct vk_graphics_pipeline_state *state)
++{
++   u_foreach_bit(location, vs->info.vs.attribs_read & state->vi->attributes_valid) {
++      const struct vk_vertex_attribute_state *a = &state->vi->attributes[location];
++      struct msc_vertex_attribute attribute = {0};
++      if (a->binding >= KK_MAX_VBUFS ||
++          !(state->vi->bindings_valid & BITFIELD_BIT(a->binding)) ||
++          !msc_vertex_format_channels(a->format, &attribute))
++         return false;
++   }
++   return true;
++}
++
+ bool
+ kk_msc_graphics_pipeline(struct kk_device *dev, struct kk_shader **shaders,
+                       uint32_t count, const struct vk_graphics_pipeline_state *state,
+@@ -3180,16 +3414,10 @@ kk_msc_graphics_pipeline(struct kk_device *dev, struct kk_shader **shaders,
+       MTL4RenderPipelineDescriptor *desc = [MTL4RenderPipelineDescriptor new];
+       /* Every generic input is pulled by the converted body.  The layout is
+        * runtime metadata, so GPL may supply it after the body was converted. */
+-      u_foreach_bit(location, vs->info.vs.attribs_read & state->vi->attributes_valid) {
+-         const struct vk_vertex_attribute_state *a = &state->vi->attributes[location];
+-         struct msc_vertex_attribute attribute = {0};
+-         if (a->binding >= KK_MAX_VBUFS ||
+-             !(state->vi->bindings_valid & BITFIELD_BIT(a->binding)) ||
+-             !msc_vertex_format_channels(a->format, &attribute)) {
+-            *reason = "MSC vertex input format unsupported";
+-            [desc release];
+-            return false;
+-         }
++      if (!msc_vertex_inputs_supported(vs, state)) {
++         *reason = "MSC vertex input format unsupported";
++         [desc release];
++         return false;
+       }
+       gather_graphics_pipeline_create_info(state, shaders, count);
+       mtl_function_descriptor *vertex_fn = mtl_new_library_function_descriptor(vs->msc.library, vs->msc.entry);
+@@ -3201,28 +3429,7 @@ kk_msc_graphics_pipeline(struct kk_device *dev, struct kk_shader **shaders,
+       desc.rasterSampleCount = vs->info.vs.sample_count;
+       desc.alphaToCoverageState = state->ms && state->ms->alpha_to_coverage_enable ? MTL4AlphaToCoverageStateEnabled : MTL4AlphaToCoverageStateDisabled;
+       desc.alphaToOneState = state->ms && state->ms->alpha_to_one_enable ? MTL4AlphaToOneStateEnabled : MTL4AlphaToOneStateDisabled;
+-      for (unsigned i = 0; i < vs->info.vs.color_attachment_count; i++) {
+-         MTL4RenderPipelineColorAttachmentDescriptor *rt = desc.colorAttachments[i];
+-         rt.pixelFormat = (MTLPixelFormat)vs->info.vs.rt_formats[i];
+-         if (!state->cb || i >= state->cb->attachment_count) continue;
+-         const struct vk_color_blend_attachment_state *a = &state->cb->attachments[i];
+-         const bool blend = a->blend_enable && state->rp &&
+-            i < state->rp->color_attachment_count &&
+-            msc_color_attachment_blendable(state->rp->color_attachment_formats[i]);
+-         rt.blendingState = blend ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
+-         rt.sourceRGBBlendFactor = msc_blend_factor(a->src_color_blend_factor);
+-         rt.destinationRGBBlendFactor = msc_blend_factor(a->dst_color_blend_factor);
+-         rt.sourceAlphaBlendFactor = msc_blend_factor(a->src_alpha_blend_factor);
+-         rt.destinationAlphaBlendFactor = msc_blend_factor(a->dst_alpha_blend_factor);
+-         rt.rgbBlendOperation = (MTLBlendOperation)a->color_blend_op;
+-         rt.alphaBlendOperation = (MTLBlendOperation)a->alpha_blend_op;
+-         rt.writeMask = (a->write_mask & 1 ? MTLColorWriteMaskRed : 0) |
+-            (a->write_mask & 2 ? MTLColorWriteMaskGreen : 0) |
+-            (a->write_mask & 4 ? MTLColorWriteMaskBlue : 0) |
+-            (a->write_mask & 8 ? MTLColorWriteMaskAlpha : 0);
+-         if (!(state->cb->color_write_enables & BITFIELD_BIT(i)) ||
+-             (vs->info.vs.unused_rt_mask & BITFIELD_BIT(i))) rt.writeMask = MTLColorWriteMaskNone;
+-      }
++      msc_set_color_attachments(desc.colorAttachments, vs, state);
+       vs->pipeline.gfx.render = mtl_new_render_pipeline(dev->mtl_compiler_handle, (void *)desc);
+       mtl_release(vertex_fn);
+       mtl_release(fragment_fn);
+@@ -3265,6 +3472,507 @@ kk_msc_graphics_pipeline(struct kk_device *dev, struct kk_shader **shaders,
+    }
+ }
+ 
++bool
++kk_msc_tess_enabled(void)
++{
++   static int enabled = -1;
++   int value = __atomic_load_n(&enabled, __ATOMIC_RELAXED);
++   if (value < 0) {
++      value = debug_get_bool_option("LIMEN_KK_MSC_TESS", false);
++      __atomic_store_n(&enabled, value, __ATOMIC_RELAXED);
++   }
++   return value;
++}
++
++static MTL4FunctionDescriptor *
++msc_tess_function(id<MTLLibrary> library, NSString *name, MTLFunctionConstantValues *constants)
++{
++   MTL4LibraryFunctionDescriptor *fn = [[MTL4LibraryFunctionDescriptor new] autorelease];
++   fn.library = library;
++   fn.name = name;
++   if (!constants) return fn;
++   MTL4SpecializedFunctionDescriptor *special = [[MTL4SpecializedFunctionDescriptor new] autorelease];
++   special.functionDescriptor = fn;
++   special.constantValues = constants;
++   return special;
++}
++
++static bool
++msc_tess_pipeline(struct kk_device *dev, struct kk_shader **shaders, uint32_t count,
++                  const struct vk_graphics_pipeline_state *state, unsigned input_points,
++                  bool tessellated, bool geometry, bool fragment, const char **reason)
++{
++   struct kk_shader *vs = shaders[0];
++   struct kk_shader *hs = tessellated ? shaders[1] : NULL, *ds = tessellated ? shaders[2] : NULL;
++   struct kk_shader *gs = geometry ? shaders[tessellated ? 3 : 1] : NULL;
++   struct kk_shader *fs = fragment ? shaders[count - 1] : NULL;
++   *reason = "graphics pipeline state unsupported";
++   if ((state->cb && state->cb->logic_op_enable) ||
++       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_VI) ||
++       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_BLEND_ENABLES) ||
++       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_BLEND_EQUATIONS) ||
++       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_WRITE_MASKS)) return false;
++   *reason = "MSC vertex input format unsupported";
++   if (!msc_vertex_inputs_supported(vs, state)) return false;
++   if (tessellated) {
++      simple_mtx_lock(&dev->msc->lock);
++      if (!dev->msc->tess_tables &&
++          kk_alloc_bo(dev, NULL, IRRuntimeTessellatorTablesSize(), 16,
++                      &dev->msc->tess_tables) == VK_SUCCESS) {
++         memcpy(dev->msc->tess_tables->cpu, kIRTessellatorTablesCountsAndOffset,
++                kIRRuntimeTessellatorTablesCountsAndOffsetLength);
++         memcpy((uint8_t *)dev->msc->tess_tables->cpu + kIRRuntimeTessellatorTablesCountsAndOffsetLength,
++                kIRTessellatorTablesLookupTable, kIRRuntimeTessellatorTablesLookupTableLength);
++      }
++      const bool tables = dev->msc->tess_tables != NULL;
++      simple_mtx_unlock(&dev->msc->lock);
++      *reason = "MSC tessellator tables allocation failed";
++      if (!tables) return false;
++   }
++   const struct msc_tess_reflection *r = &msc_tess_out.r;
++   if (getenv("LIMEN_KK_MSC_TESS_DEBUG"))
++      fprintf(stderr, "LIMEN_KK_MSC_TESS_DEBUG reflection stage_in=%zu vs_output=%u patches=%u threads=%u inputs=%u/%u outputs=%u primitive=%u ds=%u factor=%g gs=%u/%u/%u\n",
++              msc_tess_out.stage_in_size, r->vs_output, r->hs_patches, r->hs_threads, r->hs_inputs,
++              input_points, r->hs_outputs, r->hs_primitive, r->ds_primitives, r->hs_factor,
++              r->gs_primitives, r->gs_instances, r->gs_input);
++   *reason = "MSC emulation reflection incomplete";
++   if (!msc_tess_out.stage_in_air) return false;
++   if (tessellated && (!r->hs_patches || !r->hs_threads || !r->ds_primitives ||
++                       r->hs_inputs != input_points || r->hs_patches * r->hs_threads > 1024))
++      return false;
++   if (geometry && (!r->gs_primitives || r->gs_primitives > 1024))
++      return false;
++   @autoreleasepool {
++      gather_graphics_pipeline_create_info(state, shaders, count);
++      dispatch_data_t stage_in_air = dispatch_data_create(msc_tess_out.stage_in_air,
++         msc_tess_out.stage_in_size, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
++      id<MTLLibrary> stage_in = stage_in_air ?
++         [[(id<MTLDevice>)dev->mtl_handle newLibraryWithData:stage_in_air error:nil] autorelease] : nil;
++      if (stage_in_air) dispatch_release(stage_in_air);
++      *reason = "MSC emulation stage-in library failed";
++      if (!stage_in) return false;
++      int vs_output = r->vs_output;
++      float max_factor = r->hs_factor;
++      bool tessellation_enabled = tessellated, stream_out = false;
++      MTLFunctionConstantValues *object_constants = [[MTLFunctionConstantValues new] autorelease];
++      [object_constants setConstantValue:&tessellation_enabled type:MTLDataTypeBool withName:@"tessellationEnabled"];
++      MTLFunctionConstantValues *hull_constants = [[MTLFunctionConstantValues new] autorelease];
++      [hull_constants setConstantValue:&vs_output type:MTLDataTypeInt withName:@"vertex_shader_output_size_fc"];
++      [hull_constants setConstantValue:&max_factor type:MTLDataTypeFloat withName:@"max_tessellation_factor_fc"];
++      MTLFunctionConstantValues *geometry_constants = [[MTLFunctionConstantValues new] autorelease];
++      [geometry_constants setConstantValue:&tessellation_enabled type:MTLDataTypeBool withName:@"tessellationEnabled"];
++      [geometry_constants setConstantValue:&stream_out type:MTLDataTypeBool withName:@"streamOutEnabled"];
++      [geometry_constants setConstantValue:&vs_output type:MTLDataTypeInt withName:@"vertex_shader_output_size_fc"];
++      id<MTLLibrary> vs_lib = (id<MTLLibrary>)vs->msc.library;
++      id<MTLLibrary> hs_lib = hs ? (id<MTLLibrary>)hs->msc.library : nil;
++      id<MTLLibrary> ds_lib = ds ? (id<MTLLibrary>)ds->msc.library : nil;
++      id<MTLLibrary> gs_lib = gs ? (id<MTLLibrary>)gs->msc.library : nil;
++      NSString *object = nil, *mesh = nil;
++      for (NSString *name in vs_lib.functionNames)
++         if ([name hasSuffix:@".dxil_irconverter_object_shader"]) object = name;
++      for (NSString *name in gs_lib.functionNames)
++         if (![name hasPrefix:@"irconverter_"]) mesh = name;
++      *reason = "MSC emulation object or mesh function missing";
++      if (!object || (gs && !mesh)) return false;
++      MTL4MeshRenderPipelineDescriptor *desc = [[MTL4MeshRenderPipelineDescriptor new] autorelease];
++      desc.objectFunctionDescriptor = msc_tess_function(vs_lib, object, object_constants);
++      if (gs)
++         desc.meshFunctionDescriptor = msc_tess_function(gs_lib, mesh, geometry_constants);
++      else
++         desc.meshFunctionDescriptor = msc_tess_function(ds_lib,
++            r->hs_primitive == 1 ? @"irconverter_domain_shader_point_passthrough" :
++            r->hs_primitive == 2 ? @"irconverter_domain_shader_line_passthrough" :
++            @"irconverter_domain_shader_triangle_passthrough", nil);
++      if (fs)
++         desc.fragmentFunctionDescriptor = msc_tess_function((id<MTLLibrary>)fs->msc.library,
++            @(fs->msc.entry), nil);
++      MTL4StaticLinkingDescriptor *object_links = [[MTL4StaticLinkingDescriptor new] autorelease];
++      object_links.functionDescriptors = tessellated ? @[
++         msc_tess_function(stage_in, @"irconverter_stage_in_shader", nil),
++         msc_tess_function(hs_lib, @"irconverter_hull_shader", hull_constants)] :
++         @[msc_tess_function(stage_in, @"irconverter_stage_in_shader", nil)];
++      desc.objectStaticLinkingDescriptor = object_links;
++      if (tessellated) {
++         MTL4StaticLinkingDescriptor *mesh_links = [[MTL4StaticLinkingDescriptor new] autorelease];
++         mesh_links.functionDescriptors = @[
++            msc_tess_function(hs_lib, @"irconverter_tessellator", hull_constants),
++            msc_tess_function(ds_lib, @"irconverter_dxil_domain_shader", nil)];
++         desc.meshStaticLinkingDescriptor = mesh_links;
++      }
++      desc.rasterSampleCount = vs->info.vs.sample_count;
++      desc.alphaToCoverageState = state->ms && state->ms->alpha_to_coverage_enable ? MTL4AlphaToCoverageStateEnabled : MTL4AlphaToCoverageStateDisabled;
++      desc.alphaToOneState = state->ms && state->ms->alpha_to_one_enable ? MTL4AlphaToOneStateEnabled : MTL4AlphaToOneStateDisabled;
++      msc_set_color_attachments(desc.colorAttachments, vs, state);
++      NSError *error = nil;
++      id<MTLRenderPipelineState> pipeline =
++         [(id<MTL4Compiler>)dev->mtl_compiler_handle newRenderPipelineStateWithDescriptor:desc
++                                                                   compilerTaskOptions:nil
++                                                                                 error:&error];
++      *reason = "Metal mesh PSO creation failed";
++      if (!pipeline) {
++         fprintf(stderr, "LIMEN_KK_MSC_TESS pipeline-error=%s\n",
++                 error.localizedDescription.UTF8String ?: "");
++         if (getenv("LIMEN_KK_MSC_TESS_DEBUG"))
++            fprintf(stderr, "LIMEN_KK_MSC_TESS_DEBUG libraries vs=[%s] hs=[%s] ds=[%s] gs=[%s] vs_output=%d\n",
++                    [vs_lib.functionNames componentsJoinedByString:@","].UTF8String,
++                    [hs_lib.functionNames componentsJoinedByString:@","].UTF8String ?: "",
++                    [ds_lib.functionNames componentsJoinedByString:@","].UTF8String ?: "",
++                    [gs_lib.functionNames componentsJoinedByString:@","].UTF8String ?: "", vs_output);
++         return false;
++      }
++      vs->pipeline.gfx.render = (void *)pipeline;
++   }
++   if (vs->info.vs.has_ds) {
++      vs->pipeline.gfx.ds_handle = kk_compile_depth_stencil_state(dev, state->ds,
++         state->rp->depth_attachment_format != VK_FORMAT_UNDEFINED,
++         state->rp->stencil_attachment_format != VK_FORMAT_UNDEFINED);
++      if (!vs->pipeline.gfx.ds_handle) return false;
++   }
++   vs->msc.tess.enabled = true;
++   vs->msc.tess.tessellated = tessellated;
++   vs->msc.tess.geometry = geometry;
++   vs->msc.tess.output_primitive = r->hs_primitive;
++   vs->msc.tess.patches_per_group = r->hs_patches;
++   vs->msc.tess.input_points = input_points;
++   vs->msc.tess.threads_per_patch = r->hs_threads;
++   vs->msc.tess.mesh_primitives = geometry ? r->gs_primitives : r->ds_primitives;
++   vs->msc.tess.gs_instances = geometry ? MAX2(r->gs_instances, 1) : 1;
++   vs->msc.tess.vertex_size = r->vs_output;
++   return true;
++}
++
++static bool
++msc_writes_point_size(const nir_shader *nir)
++{
++   if (!(nir->info.outputs_written & VARYING_BIT_PSIZ))
++      return false;
++   bool other = false;
++   nir_foreach_function_impl(impl, nir) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_intrinsic) continue;
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++            if (intr->intrinsic != nir_intrinsic_store_deref) continue;
++            nir_variable *var = nir_intrinsic_get_var(intr, 0);
++            if (!var || var->data.mode != nir_var_shader_out ||
++                var->data.location != VARYING_SLOT_PSIZ) continue;
++            other |= !nir_src_is_const(intr->src[1]) ||
++                     nir_src_as_float(intr->src[1]) != 1.0;
++         }
++      }
++   }
++   return other;
++}
++
++static bool
++msc_tess_pipeline_key(KKMSCCache *cache, uint32_t count, struct vk_shader_compile_info *infos,
++                      const struct vk_graphics_pipeline_state *state, uint32_t emulation,
++                      unsigned inputs, unsigned outputs, uint8_t key[32])
++{
++   struct blob b;
++   blob_init(&b);
++   blob_write_string(&b, "limen-msc-tess-v2");
++   blob_write_uint32(&b, count);
++   blob_write_uint32(&b, inputs);
++   blob_write_uint32(&b, outputs);
++   blob_write_uint32(&b, msc_tess_triangles);
++   bool ok = true;
++   for (unsigned i = 0; ok && i < count; i++) {
++      uint8_t stage_key[32];
++      ok = msc_cache_key(cache, &infos[i], state, emulation, stage_key);
++      blob_write_bytes(&b, stage_key, sizeof(stage_key));
++   }
++   ok &= !b.out_of_memory && b.size <= UINT32_MAX;
++   if (ok) CC_SHA256(b.data, (CC_LONG)b.size, key);
++   blob_finish(&b);
++   return ok;
++}
++
++static bool
++msc_tess_cache_load(struct kk_device *dev, uint32_t count, struct vk_shader_compile_info *infos,
++                    const struct vk_graphics_pipeline_state *state,
++                    const VkAllocationCallbacks *alloc, struct vk_shader **out,
++                    uint8_t stage_keys[][32], const uint8_t extras_key[32], const char **reason)
++{
++   KKMSCCache *cache = dev->msc->cache;
++   struct kk_msc_cache_record record;
++   struct msc_tess_reflection r;
++   if (!msc_cache_read(cache, extras_key, MESA_SHADER_TESS_CTRL, &record) ||
++       record.kind != KK_MSC_CACHE_DXIL || record.payload_size < sizeof(r) + 4)
++      return false;
++   memcpy(&r, record.payload, sizeof(r));
++   uint32_t stage_in_size = kk_msc_cache_u32((const uint8_t *)record.payload + sizeof(r));
++   if (record.payload_size != sizeof(r) + 4 + stage_in_size || !stage_in_size)
++      return false;
++   msc_tess_out_reset();
++   msc_tess_out.r = r;
++   if (!msc_tess_out_set_stage_in((const uint8_t *)record.payload + sizeof(r) + 4, stage_in_size))
++      return false;
++   for (unsigned i = 0; i < count; i++) {
++      if (msc_cache_read(cache, stage_keys[i], infos[i].stage, &record) &&
++          record.kind == KK_MSC_CACHE_AIR &&
++          msc_finish_cached_stage(dev, &infos[i], state, alloc, &record, stage_keys[i], &out[i], reason))
++         continue;
++      for (unsigned j = 0; j < count; j++) {
++         if (!out[j]) continue;
++         out[j]->ops->destroy(&dev->vk, out[j], alloc);
++         out[j] = NULL;
++      }
++      msc_tess_out_reset();
++      return false;
++   }
++   msc_cache_log("tess", "hit", extras_key);
++   return true;
++}
++
++static void
++msc_tess_cache_store(struct kk_device *dev, const uint8_t extras_key[32])
++{
++   struct blob b;
++   blob_init(&b);
++   blob_write_bytes(&b, &msc_tess_out.r, sizeof(msc_tess_out.r));
++   uint8_t size[4];
++   kk_msc_cache_put_u32(size, msc_tess_out.stage_in_size);
++   blob_write_bytes(&b, size, sizeof(size));
++   blob_write_bytes(&b, msc_tess_out.stage_in_air, msc_tess_out.stage_in_size);
++   if (!b.out_of_memory && b.size <= KK_MSC_CACHE_MAX_PAYLOAD) {
++      struct kk_msc_cache_record record = {
++         .kind = KK_MSC_CACHE_DXIL, .stage = MESA_SHADER_TESS_CTRL,
++         .payload = b.data, .payload_size = b.size,
++      };
++      msc_cache_write(dev->msc->cache, extras_key, &record);
++      msc_cache_log("tess", "stored", extras_key);
++   }
++   blob_finish(&b);
++}
++
++static const char msc_tess_negative_prefix[] = "limen-msc-tess-negative:";
++
++static const char *
++msc_tess_negative_load(struct kk_device *dev, const uint8_t key[32])
++{
++   static const char *const reasons[] = {
++      "Metal mesh PSO creation failed",
++      "MSC compiler worker exceeded its memory limit",
++   };
++   struct kk_msc_cache_record record;
++   const size_t prefix = sizeof(msc_tess_negative_prefix) - 1;
++   if (!msc_cache_read(dev->msc->cache, key, MESA_SHADER_TESS_CTRL, &record) ||
++       record.kind != KK_MSC_CACHE_DXIL || record.payload_size <= prefix ||
++       memcmp(record.payload, msc_tess_negative_prefix, prefix))
++      return NULL;
++   for (unsigned i = 0; i < ARRAY_SIZE(reasons); i++)
++      if (record.payload_size == prefix + strlen(reasons[i]) &&
++          !memcmp((const char *)record.payload + prefix, reasons[i], strlen(reasons[i])))
++         return reasons[i];
++   return NULL;
++}
++
++static void
++msc_tess_negative_store(struct kk_device *dev, const uint8_t key[32], const char *reason)
++{
++   if (strcmp(reason, "Metal mesh PSO creation failed") &&
++       strcmp(reason, "MSC compiler worker exceeded its memory limit"))
++      return;
++   char payload[160];
++   int size = snprintf(payload, sizeof(payload), "%s%s", msc_tess_negative_prefix, reason);
++   struct kk_msc_cache_record record = {
++      .kind = KK_MSC_CACHE_DXIL, .stage = MESA_SHADER_TESS_CTRL,
++      .payload = payload, .payload_size = (uint32_t)size,
++   };
++   msc_cache_write(dev->msc->cache, key, &record);
++   msc_cache_log("tess-negative", "stored", key);
++}
++
++static bool
++msc_compile_tess(struct kk_device *dev, uint32_t count, struct vk_shader_compile_info *infos,
++                 const struct vk_graphics_pipeline_state *state,
++                 const VkAllocationCallbacks *alloc, struct vk_shader **out,
++                 const char **reason)
++{
++   int tcs = -1, tes_index = -1, gs = -1, fs = -1;
++   for (unsigned i = 1; i < count; i++) {
++      if (infos[i].stage == MESA_SHADER_TESS_CTRL) tcs = i;
++      else if (infos[i].stage == MESA_SHADER_TESS_EVAL) tes_index = i;
++      else if (infos[i].stage == MESA_SHADER_GEOMETRY) gs = i;
++      else if (infos[i].stage == MESA_SHADER_FRAGMENT) fs = i;
++   }
++   *reason = "MSC emulated stage combination unsupported";
++   if (count < 2 || count > 5 || infos[0].stage != MESA_SHADER_VERTEX ||
++       (tcs >= 0) != (tes_index >= 0) || (tcs >= 0 && (tcs != 1 || tes_index != 2)) ||
++       (gs >= 0 && gs != (tcs >= 0 ? 3 : 1)) || (fs >= 0 && fs != (int)count - 1) ||
++       (tcs < 0 && gs < 0) ||
++       (unsigned)(1 + (tcs >= 0) * 2 + (gs >= 0) + (fs >= 0)) != count) return false;
++   *reason = "graphics pipeline state unsupported";
++   if (!state->vi || !state->rp || !state->ia || !state->mv || state->mv->view_mask ||
++       (state->rs && state->rs->polygon_mode != VK_POLYGON_MODE_FILL)) return false;
++   if (gs >= 0) {
++      const struct shader_info *g = &infos[gs].nir->info;
++      *reason = "MSC geometry shader with several streams unsupported";
++      if (g->gs.active_stream_mask > 1) return false;
++      if (getenv("LIMEN_KK_MSC_TESS_DEBUG"))
++         fprintf(stderr, "LIMEN_KK_MSC_TESS_DEBUG gs vertices_out=%u invocations=%u outputs=%llx slots=%u input=%u output=%u\n",
++                 g->gs.vertices_out, g->gs.invocations, (unsigned long long)g->outputs_written,
++                 util_bitcount64(g->outputs_written), g->gs.input_primitive, g->gs.output_primitive);
++      *reason = "MSC geometry input topology unsupported";
++      if (!BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
++          (state->ia->primitive_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ||
++           state->ia->primitive_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY))
++         return false;
++      *reason = "MSC tessellation with a large geometry output unsupported";
++      if (tcs >= 0 && g->gs.vertices_out * MAX2(g->gs.invocations, 1) > 256) return false;
++      *reason = "MSC geometry primitive ID output unsupported";
++      if (g->outputs_written & VARYING_BIT_PRIMITIVE_ID) return false;
++      *reason = "MSC point size output unsupported";
++      if (g->gs.output_primitive == MESA_PRIM_POINTS && msc_writes_point_size(infos[gs].nir))
++         return false;
++      msc_tess_triangles = g->gs.output_primitive == MESA_PRIM_TRIANGLE_STRIP ||
++                           g->gs.output_primitive == MESA_PRIM_TRIANGLES;
++   }
++   if (tes_index >= 0) {
++      const struct shader_info *tes = &infos[tes_index].nir->info;
++      if (gs < 0)
++         msc_tess_triangles = !tes->tess.point_mode &&
++            tes->tess._primitive_mode != TESS_PRIMITIVE_ISOLINES;
++      *reason = tes->tess._primitive_mode == TESS_PRIMITIVE_ISOLINES ?
++         "MSC tessellation isolines unsupported" : tes->tess.point_mode ?
++         "MSC tessellation point mode unsupported" : "MSC tessellation without a position output unsupported";
++      if (tes->tess._primitive_mode == TESS_PRIMITIVE_ISOLINES || tes->tess.point_mode ||
++          (gs < 0 && !(tes->outputs_written & VARYING_BIT_POS))) {
++         msc_tess_triangles = false;
++         return false;
++      }
++      *reason = "MSC point size output unsupported";
++      if (gs < 0 && tes->tess.point_mode && msc_writes_point_size(infos[tes_index].nir)) {
++         msc_tess_triangles = false;
++         return false;
++      }
++   }
++   msc_emulated_raster = true;
++   for (unsigned i = 0; i < count; i++) {
++      *reason = "embedded immutable sampler ABI not qualified";
++      if (infos[i].embedded_sampler_count ||
++          !kk_msc_preflight_resources(dev, &infos[i], reason) ||
++          !kk_msc_preflight_sample_shading(dev, &infos[i], state, reason) ||
++          !msc_preflight_loop_policy(&infos[i], state, reason)) {
++         msc_tess_triangles = msc_emulated_raster = false;
++         return false;
++      }
++   }
++   msc_emulated_raster = false;
++   const uint32_t emulation = msc_prune() ? msc_supported_emulation(dev) : KK_MSC_EMULATE_ALL;
++   const unsigned outputs = tcs >= 0 ? infos[tcs].nir->info.tess.tcs_vertices_out : 0;
++   const unsigned inputs = tcs < 0 ? 0 : state->ts && state->ts->patch_control_points ?
++      state->ts->patch_control_points : outputs;
++   uint8_t pipeline_key[32], stage_keys[5][32], extras_key[32], negative_key[32];
++   const bool keyed = dev->msc->cache &&
++      msc_tess_pipeline_key(dev->msc->cache, count, infos, state, emulation, inputs, outputs,
++                            pipeline_key);
++   if (keyed) {
++      for (unsigned i = 0; i < count; i++)
++         msc_cache_kind_key(pipeline_key, 0x54455300u + i, stage_keys[i]);
++      msc_cache_kind_key(pipeline_key, 0x54455380u, extras_key);
++      msc_cache_kind_key(pipeline_key, 0x54455381u, negative_key);
++      const char *negative = msc_tess_negative_load(dev, negative_key);
++      if (negative) {
++         *reason = negative;
++         msc_tess_triangles = false;
++         msc_cache_log("tess-negative", "hit", negative_key);
++         return false;
++      }
++   }
++   struct vk_shader_compile_info linked[5] = {0};
++   bool ok = true;
++   bool cached = keyed && msc_tess_cache_load(dev, count, infos, state, alloc, out,
++                                              stage_keys, extras_key, reason);
++   for (unsigned i = 0; cached && i < count; i++)
++      container_of(out[i], struct kk_shader, vk)->msc.emulation = emulation;
++   for (unsigned i = 0; !cached && i < count; i++) {
++      linked[i] = infos[i];
++      linked[i].nir = nir_shader_clone(NULL, infos[i].nir);
++      ok &= linked[i].nir != NULL;
++      if (linked[i].nir)
++         nir_shader_gather_info(linked[i].nir, nir_shader_get_entrypoint(linked[i].nir));
++   }
++   if (!cached) *reason = "NIR clone allocation";
++   pthread_once(&msc_tess_nir_options_once, msc_tess_nir_options_init);
++   if (!cached) msc_tess_out_reset();
++   msc_emulation_override = emulation;
++   nir_shader *post[5] = {0};
++   for (unsigned i = 0; !cached && ok && i < count; i++) {
++      uint32_t rejection = 0;
++      msc_tess_request.mode = MSC_TESS_FRONT;
++      msc_tess_request.patch_vertices = (int)i == tcs ? inputs : (int)i == tes_index ? outputs : 0;
++      msc_tess_request.nir = linked[i].nir;
++      msc_tess_request.result = NULL;
++      msc_compile_isolated(dev, &linked[i], state, alloc, &out[i], reason, NULL,
++                           &rejection, emulation);
++      post[i] = msc_tess_request.result;
++      msc_tess_request.mode = MSC_TESS_NONE;
++      msc_tess_request.nir = msc_tess_request.result = NULL;
++      ok = post[i] != NULL;
++   }
++   for (unsigned i = 0; !cached && ok && i < count; i++)
++      nir_shader_gather_info(post[i], nir_shader_get_entrypoint(post[i]));
++   if (!cached && ok && getenv("LIMEN_KK_MSC_TESS_DEBUG"))
++      for (unsigned i = 1; i < count; i++) {
++         fprintf(stderr, "LIMEN_KK_MSC_TESS_DEBUG prelink stage=%u patch_out=%x patch_in=%x\n", linked[i].stage,
++                 post[i]->info.patch_outputs_written, post[i]->info.patch_inputs_read);
++         nir_foreach_variable_with_modes(var, post[i], nir_var_shader_in | nir_var_shader_out)
++            fprintf(stderr, "LIMEN_KK_MSC_TESS_DEBUG prelink stage=%u mode=%s location=%d patch=%d type=%s\n",
++                    linked[i].stage, var->data.mode == nir_var_shader_in ? "in" : "out",
++                    var->data.location, var->data.patch, glsl_get_type_name(var->type));
++      }
++
++   for (unsigned i = count; !cached && ok && i-- > 1;) {
++      struct dxil_spirv_runtime_conf link_conf = {0};
++      link_conf.runtime_data_cbv.register_space = 31;
++      link_conf.push_constant_cbv.register_space = 30;
++      struct dxil_spirv_metadata link_metadata = {0};
++      dxil_spirv_nir_link(post[i], post[i - 1], &link_conf, &link_metadata);
++   }
++   if (!cached && ok && getenv("LIMEN_KK_MSC_TESS_DEBUG"))
++      for (unsigned i = 0; i < count; i++)
++         nir_foreach_variable_with_modes(var, post[i], nir_var_shader_in | nir_var_shader_out)
++            fprintf(stderr, "LIMEN_KK_MSC_TESS_DEBUG stage=%u mode=%s name=%s location=%d driver_location=%u patch=%d\n",
++                    linked[i].stage, var->data.mode == nir_var_shader_in ? "in" : "out", var->name ?: "",
++                    var->data.location, var->data.driver_location, var->data.patch);
++   for (unsigned i = 0; !cached && ok && i < count; i++) {
++      uint32_t rejection = 0;
++      msc_tess_request.mode = MSC_TESS_BACK;
++      msc_tess_request.patch_vertices = (int)i == tcs ? inputs : (int)i == tes_index ? outputs : 0;
++      msc_tess_request.nir = post[i];
++      ok = msc_compile_isolated(dev, &linked[i], state, alloc, &out[i], reason,
++                                keyed ? stage_keys[i] : NULL, &rejection, emulation);
++      msc_tess_request.mode = MSC_TESS_NONE;
++      msc_tess_request.nir = NULL;
++      if (ok) container_of(out[i], struct kk_shader, vk)->msc.emulation = emulation;
++   }
++   for (unsigned i = 0; i < count; i++)
++      ralloc_free(post[i]);
++   msc_emulation_override = 0;
++   msc_tess_triangles = false;
++   struct kk_shader *shaders[5] = {0};
++   for (unsigned i = 0; ok && i < count; i++)
++      shaders[i] = container_of(out[i], struct kk_shader, vk);
++   if (ok)
++      ok = msc_tess_pipeline(dev, shaders, count, state, inputs, tcs >= 0, gs >= 0, fs >= 0, reason);
++   if (ok && keyed && !cached)
++      msc_tess_cache_store(dev, extras_key);
++   if (!ok && keyed && !cached)
++      msc_tess_negative_store(dev, negative_key, *reason);
++   msc_tess_out_reset();
++   for (unsigned i = 0; i < count; i++)
++      ralloc_free(linked[i].nir);
++   if (ok) return true;
++   for (unsigned i = 0; i < count; i++) {
++      if (!out[i]) continue;
++      out[i]->ops->destroy(&dev->vk, out[i], alloc);
++      out[i] = NULL;
++   }
++   return false;
++}
++
+ static bool
+ msc_compile(struct kk_device *dev, uint32_t count,
+                struct vk_shader_compile_info *infos,
+@@ -3325,6 +4033,8 @@ msc_compile(struct kk_device *dev, uint32_t count,
+       for (unsigned i = 0; i < count && i < MESA_SHADER_STAGES; i++)
+          ralloc_free(linked[i].nir);
+    }
++   if (emulated && !msc_worker_result && kk_msc_tess_enabled())
++      return msc_compile_tess(dev, count, infos, state, alloc, out, reason);
+    *reason = "MSC supports vertex/fragment stages only";
+    if (!count || count > 2 || infos[0].stage != MESA_SHADER_VERTEX ||
+        (count == 2 && infos[1].stage != MESA_SHADER_FRAGMENT)) return false;
+@@ -3871,3 +4581,180 @@ kk_msc_bind_draw(struct kk_cmd_buffer *cmd, struct kk_shader *shader,
+    memcpy(cmd->msc_bind_last_runtime, runtime, sizeof(runtime));
+    memcpy(cmd->msc_bind_last_addresses, addresses, sizeof(addresses));
+ }
++
++struct msc_tess_draw_info {
++   uint16_t index_type;
++   uint8_t topology;
++   uint8_t threads_per_patch;
++   uint16_t max_input_primitives;
++   uint16_t object_vertex_stride;
++   uint16_t mesh_primitive_stride;
++   uint16_t instances;
++   uint16_t patches_per_group;
++   uint16_t input_points;
++   uint64_t index_buffer;
++};
++static_assert(sizeof(struct msc_tess_draw_info) == 24, "IRRuntimeDrawInfo layout");
++
++static void
++msc_init_tess_groups(const void *data)
++{
++   struct kk_device *dev = (struct kk_device *)data;
++   const char *source =
++      "#include <metal_stdlib>\nusing namespace metal;\n"
++      "struct Args { device uint *out; const device uint *in; const device uint *p0; "
++      "const device uint *p1; uint stride; uint vertices; uint ops; uint count; uint overlap; };\n"
++      "vertex void tess_groups(constant Args &p [[buffer(0)]], uint i [[vertex_id]]) { "
++      "const device uint *d = p.in + ulong(i) * p.stride; bool on = true; "
++      "for (uint k = 0; k < p.count; k++) { uint v = k ? *p.p1 : *p.p0; "
++      "uint op = (p.ops >> (k * 8)) & 0xffu; "
++      "on = on && (op == 0u ? v > i : op == 1u ? v == 0u : v != 0u); } "
++      "p.out[i * 3] = on && d[0] > p.overlap ? (d[0] - p.overlap + p.vertices - 1) / p.vertices : 0u; "
++      "p.out[i * 3 + 1] = d[1]; p.out[i * 3 + 2] = 1; }\n";
++   mtl_library *lib = mtl_new_library(
++      dev->mtl_compiler_handle, source, kk_device_physical(dev)->info.msl_version,
++      MTL_MATH_MODE_SAFE, MTL_MATH_FLOATING_POINT_FUNCTIONS_PRECISE);
++   if (!lib)
++      return;
++   mtl_function_descriptor *fn = mtl_new_library_function_descriptor(lib, "tess_groups");
++   mtl_render_pipeline_descriptor *desc = mtl_new_render_pipeline_descriptor();
++   mtl_render_pipeline_descriptor_set_vertex_shader(desc, fn);
++   mtl_render_pipeline_descriptor_set_rasterization_enabled(desc, false);
++   dev->msc->tess_groups_pipeline = mtl_new_render_pipeline(dev->mtl_compiler_handle, desc);
++   mtl_release(desc);
++   mtl_release(fn);
++   mtl_release(lib);
++}
++
++struct msc_emulation_layout {
++   struct msc_tess_draw_info info;
++   uint32_t object_threads, mesh_threads, stride, overlap;
++};
++
++static bool
++msc_emulation_layout(struct kk_shader *vs, enum mesa_prim mode, uint32_t index_size,
++                     uint32_t instances, struct msc_emulation_layout *l)
++{
++   memset(l, 0, sizeof(*l));
++   l->info.index_type = index_size ? (index_size == 2 ? 1 : 2) : 0;
++   if (vs->msc.tess.tessellated) {
++      const unsigned overlap = vs->msc.tess.output_primitive == 2 ? 1 :
++                               vs->msc.tess.output_primitive >= 3 ? 2 : 0;
++      l->stride = vs->msc.tess.patches_per_group * vs->msc.tess.input_points;
++      l->info.topology = 3;
++      l->info.threads_per_patch = vs->msc.tess.threads_per_patch;
++      l->info.max_input_primitives = vs->msc.tess.mesh_primitives;
++      l->info.object_vertex_stride = l->stride;
++      l->info.mesh_primitive_stride = vs->msc.tess.mesh_primitives - overlap;
++      l->info.instances = vs->msc.tess.gs_instances;
++      l->info.patches_per_group = vs->msc.tess.patches_per_group;
++      l->info.input_points = vs->msc.tess.input_points;
++      l->object_threads = vs->msc.tess.patches_per_group * vs->msc.tess.threads_per_patch;
++      l->mesh_threads = vs->msc.tess.mesh_primitives;
++      return l->stride != 0;
++   }
++   static const struct { enum mesa_prim mode; uint8_t ir, vertices, overlap; } prims[] = {
++      {MESA_PRIM_POINTS, 0, 1, 0},
++      {MESA_PRIM_LINES, 1, 2, 0},
++      {MESA_PRIM_LINE_STRIP, 2, 2, 1},
++      {MESA_PRIM_TRIANGLES, 3, 3, 0},
++      {MESA_PRIM_TRIANGLE_STRIP, 4, 3, 2},
++      {MESA_PRIM_LINES_ADJACENCY, 5, 4, 0},
++      {MESA_PRIM_TRIANGLES_ADJACENCY, 6, 6, 0},
++      {MESA_PRIM_LINE_STRIP_ADJACENCY, 7, 4, 3},
++   };
++   int prim = -1;
++   for (unsigned i = 0; i < ARRAY_SIZE(prims); i++)
++      if (prims[i].mode == mode) prim = i;
++   if (prim < 0) return false;
++   const uint32_t vertices = prims[prim].vertices, gs_max = vs->msc.tess.mesh_primitives;
++   const uint32_t max_vertices = ((16384 - 32) / MAX2(vs->msc.tess.vertex_size, 1)) / vertices * vertices;
++   uint32_t max_prims = MIN2(max_vertices / vertices, 1024 * gs_max);
++   max_prims = MIN2(max_prims, 256 / vertices);
++   if (!max_prims) return false;
++   static int instance_mode = -1;
++   if (instance_mode < 0)
++      instance_mode = debug_get_num_option("LIMEN_KK_MSC_GS_INSTANCE_MODE", 0);
++   l->stride = max_prims * vertices;
++   l->overlap = prims[prim].overlap;
++   l->info.topology = prims[prim].ir;
++   l->info.threads_per_patch = vertices;
++   l->info.max_input_primitives = gs_max;
++   l->info.object_vertex_stride = l->stride;
++   l->info.mesh_primitive_stride = gs_max;
++   l->info.instances = instance_mode ? instances : vs->msc.tess.gs_instances;
++   l->info.patches_per_group = max_prims;
++   l->info.input_points = vertices;
++   l->object_threads = l->stride + l->overlap;
++   l->mesh_threads = gs_max;
++   return true;
++}
++
++uint64_t
++kk_msc_tess_indirect_groups(struct kk_cmd_buffer *cmd, struct kk_shader *vs, enum mesa_prim mode,
++                            uint64_t indirect, uint32_t stride, uint32_t draws,
++                            uint32_t predicates, const uint64_t predicate_addr[2],
++                            uint32_t predicate_ops)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   util_call_once_data(&dev->msc->tess_groups_once, msc_init_tess_groups, dev);
++   struct msc_emulation_layout layout;
++   if (!msc_emulation_layout(vs, mode, 0, 1, &layout) ||
++       !dev->msc->tess_groups_pipeline || !draws || stride % 4 || predicates > 2)
++      return 0;
++   struct kk_ptr out = kk_pool_alloc(cmd, 12 * draws, 4);
++   struct {
++      uint64_t out, in, p0, p1;
++      uint32_t stride, vertices, ops, count, overlap;
++   } args = {out.gpu, indirect, predicates > 0 ? predicate_addr[0] : 0,
++             predicates > 1 ? predicate_addr[1] : 0, stride / 4, layout.stride,
++             predicate_ops, predicates, layout.overlap};
++   struct kk_ptr params = kk_pool_upload(cmd, &args, sizeof(args), 8);
++   if (!out.gpu || !params.gpu) return 0;
++   mtl_render_encoder *enc = cs_get_render(cmd);
++   kk_cmd_set_address(cmd, params.gpu, 0);
++   mtl_render_set_pipeline_state(enc, dev->msc->tess_groups_pipeline);
++   mtl_barrier_after_encoder_stages(enc, MTL_STAGE_VERTEX | MTL_STAGE_FRAGMENT |
++                                    MTL_STAGE_OBJECTS | MTL_STAGE_MESH, MTL_STAGE_VERTEX);
++   mtl_draw_primitives(enc, MTL_PRIMITIVE_TYPE_POINT, 0, draws, 1, 0);
++   mtl_barrier_after_encoder_stages(enc, MTL_STAGE_VERTEX,
++                                    MTL_STAGE_VERTEX | MTL_STAGE_OBJECTS | MTL_STAGE_MESH);
++   kk_cmd_set_address(cmd, cmd->state.root_addr, 0);
++   kk_cmd_buffer_dirty_all_gfx(cmd);
++   return out.gpu;
++}
++
++void
++kk_msc_draw_tess(struct kk_cmd_buffer *cmd, struct kk_shader *vs, enum mesa_prim mode,
++                 uint64_t index_addr, uint32_t index_size, uint32_t count, uint32_t instances,
++                 uint64_t groups)
++{
++   struct msc_emulation_layout layout;
++   if ((!groups && (!count || !instances)) || !cmd->msc_bind_last.valid ||
++       !msc_emulation_layout(vs, mode, index_size, instances, &layout))
++      return;
++   if (vs->msc.tess.tessellated) {
++      kk_cmd_set_address(cmd, cmd->msc_bind_last.top, 3);
++      kk_cmd_set_address(cmd, kk_cmd_buffer_device(cmd)->msc->tess_tables->gpu, 7);
++   }
++   layout.info.index_buffer = index_size ? index_addr : 0;
++   struct kk_ptr upload = msc_draw_upload(cmd, 2, &layout.info, sizeof(layout.info), 16);
++   if (!upload.gpu) return;
++   kk_cmd_set_address(cmd, upload.gpu, 5);
++   id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)cmd->metal.render;
++   if (vs->msc.tess.tessellated)
++      [enc setObjectThreadgroupMemoryLength:15360 atIndex:0];
++   const MTLSize object = MTLSizeMake(layout.object_threads, 1, 1);
++   const MTLSize mesh = MTLSizeMake(layout.mesh_threads, 1, 1);
++   if (groups) {
++      [enc drawMeshThreadgroupsWithIndirectBuffer:groups
++                      threadsPerObjectThreadgroup:object
++                        threadsPerMeshThreadgroup:mesh];
++   } else {
++      if (count <= layout.overlap) return;
++      [enc drawMeshThreadgroups:MTLSizeMake((count - layout.overlap + layout.stride - 1) / layout.stride,
++                                            instances, 1)
++    threadsPerObjectThreadgroup:object
++      threadsPerMeshThreadgroup:mesh];
++   }
++}
+diff --git a/src/kosmickrisp/vulkan/kk_msc_worker.h b/src/kosmickrisp/vulkan/kk_msc_worker.h
+index 08bf638..dc4250c 100644
+--- a/src/kosmickrisp/vulkan/kk_msc_worker.h
++++ b/src/kosmickrisp/vulkan/kk_msc_worker.h
+@@ -371,6 +371,53 @@ msc_worker_deadline(void)
+ 
+ #include "kk_pipeline_future.h"
+ #include "kk_compile_qos.h"
++#include <libproc.h>
++
++struct msc_worker_watch {
++   pid_t pid;
++   uint64_t limit;
++   pthread_mutex_t lock;
++   pthread_cond_t cond;
++   bool done, killed;
++};
++
++static uint64_t
++msc_worker_memory_limit(void)
++{
++   static uint64_t limit;
++   if (!__atomic_load_n(&limit, __ATOMIC_RELAXED)) {
++      const char *value = getenv("LIMEN_KK_MSC_WORKER_MEMORY_MB");
++      uint64_t mb = value ? strtoull(value, NULL, 10) : 4096;
++      __atomic_store_n(&limit, (mb ? mb : 4096) << 20, __ATOMIC_RELAXED);
++   }
++   return __atomic_load_n(&limit, __ATOMIC_RELAXED);
++}
++
++static void *
++msc_worker_watch_run(void *data)
++{
++   struct msc_worker_watch *watch = data;
++   pthread_mutex_lock(&watch->lock);
++   while (!watch->done) {
++      struct rusage_info_v4 usage;
++      if (!proc_pid_rusage(watch->pid, RUSAGE_INFO_V4, (rusage_info_t *)&usage) &&
++          usage.ri_phys_footprint > watch->limit) {
++         watch->killed = true;
++         kill(watch->pid, SIGKILL);
++         fprintf(stderr, "LIMEN_KK_MSC worker_memory_limit pid=%d footprint_mb=%llu limit_mb=%llu\n",
++                 watch->pid, (unsigned long long)(usage.ri_phys_footprint >> 20),
++                 (unsigned long long)(watch->limit >> 20));
++         break;
++      }
++      struct timespec until;
++      clock_gettime(CLOCK_REALTIME, &until);
++      until.tv_nsec += 50 * 1000 * 1000;
++      if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
++      pthread_cond_timedwait(&watch->cond, &watch->lock, &until);
++   }
++   pthread_mutex_unlock(&watch->lock);
++   return NULL;
++}
+ 
+ static bool
+ msc_compile_isolated(struct kk_device *dev, struct vk_shader_compile_info *info,
+@@ -432,7 +479,10 @@ msc_compile_isolated(struct kk_device *dev, struct vk_shader_compile_info *info,
+    blob_write_uint32(&request, info->push_constant_range_count);
+    blob_write_bytes(&request, info->push_constant_ranges,
+                     info->push_constant_range_count * sizeof(VkPushConstantRange));
+-   nir_serialize(&request, info->nir, false);
++   blob_write_uint32(&request, msc_tess_request.mode);
++   blob_write_uint32(&request, msc_tess_request.patch_vertices);
++   blob_write_uint32(&request, msc_tess_triangles);
++   nir_serialize(&request, msc_tess_request.mode ? msc_tess_request.nir : info->nir, false);
+    if (profile) serialized = msc_worker_now();
+    msc_waiter_urgent = kk_future_current ? &kk_future_current->urgent : NULL;
+    kk_future_set_priority_wakeup(msc_pool_priority_changed, NULL);
+@@ -456,14 +506,47 @@ msc_compile_isolated(struct kk_device *dev, struct vk_shader_compile_info *info,
+    memcpy((uint8_t *)request.data + priority_offset, &request_sequence, sizeof(request_sequence));
+    memcpy((uint8_t *)request.data + priority_offset + sizeof(request_sequence), &request_urgent, sizeof(request_urgent));
+    fprintf(stderr, "LIMEN_KK_MSC worker_request pid=%d bytes=%zu\n", worker->pid, request.size);
++   const char *dump_dir = getenv("LIMEN_KK_MSC_REQUEST_DUMP");
++   if (dump_dir && dump_dir[0] == '/') {
++      static uint32_t dumped;
++      char path[600];
++      snprintf(path, sizeof(path), "%s/request-%04u-stage%u.bin", dump_dir,
++               p_atomic_inc_return(&dumped), info->stage);
++      FILE *f = fopen(path, "wb");
++      if (f) {
++         uint32_t size = request.size;
++         fwrite(&size, sizeof(size), 1, f);
++         fwrite(request.data, 1, request.size, f);
++         fclose(f);
++      }
++   }
+    *reason = "MSC compiler worker lost or timed out";
++   struct msc_worker_watch watch = {
++      .pid = worker->pid, .limit = msc_worker_memory_limit(),
++      .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER,
++   };
++   pthread_t watcher;
++   const bool watching = !pthread_create(&watcher, NULL, msc_worker_watch_run, &watch);
+    bool exchanged = msc_worker_send(worker->input, request.data, request.size, deadline) &&
+       (response = msc_worker_receive(worker->output, &response_size, deadline));
+    int exchange_error = errno;
++   if (watching) {
++      pthread_mutex_lock(&watch.lock);
++      watch.done = true;
++      pthread_cond_signal(&watch.cond);
++      pthread_mutex_unlock(&watch.lock);
++      pthread_join(watcher, NULL);
++   }
++   if (watch.killed) {
++      free(response);
++      response = NULL;
++      exchanged = false;
++   }
+    if (profile) transported = msc_worker_now();
+    if (!exchanged) {
+       int error = exchange_error;
+-      *reason = error == ETIMEDOUT ? "MSC compiler worker timed out" :
++      *reason = watch.killed ? "MSC compiler worker exceeded its memory limit" :
++         error == ETIMEDOUT ? "MSC compiler worker timed out" :
+          error == EMSGSIZE ? "invalid MSC compiler worker frame" : "MSC compiler worker lost";
+       snprintf(msc_dump_diagnostic, sizeof(msc_dump_diagnostic), "pid=%d errno=%d (%s)",
+                worker->pid, error, strerror(error));
+@@ -479,6 +562,15 @@ msc_compile_isolated(struct kk_device *dev, struct vk_shader_compile_info *info,
+    const char *diagnostic = blob_read_string(&reader);
+    uint32_t size = blob_read_uint32(&reader);
+    const void *encoded = blob_read_bytes(&reader, size);
++   struct msc_tess_reflection tess = {0};
++   const void *stage_in = NULL;
++   uint32_t stage_in_size = 0;
++   if (msc_tess_request.mode == MSC_TESS_BACK && size) {
++      const void *bytes = blob_read_bytes(&reader, sizeof(tess));
++      if (bytes) memcpy(&tess, bytes, sizeof(tess));
++      stage_in_size = blob_read_uint32(&reader);
++      stage_in = blob_read_bytes(&reader, stage_in_size);
++   }
+    *reason = "invalid MSC compiler worker response";
+    if (reader.overrun || reader.current != reader.end || !failure || !diagnostic ||
+        worker_rejection > KK_MSC_CACHE_REJECT_FP64 ||
+@@ -491,12 +583,42 @@ msc_compile_isolated(struct kk_device *dev, struct vk_shader_compile_info *info,
+       keep_worker = true;
+       goto done;
+    }
++   if (msc_tess_request.mode == MSC_TESS_FRONT) {
++      struct blob_reader front;
++      blob_reader_init(&front, encoded, size);
++      msc_tess_request.result = nir_deserialize(NULL, &msc_tess_nir_options, &front);
++      if (msc_tess_request.result && (front.overrun || front.current != front.end)) {
++         ralloc_free(msc_tess_request.result);
++         msc_tess_request.result = NULL;
++      }
++      keep_worker = msc_tess_request.result != NULL;
++      goto done;
++   }
+    struct kk_msc_cache_record record;
+    uint8_t zero_key[32] = {0};
+    if (!kk_msc_cache_decode(encoded, size, zero_key, info->stage, &record) ||
+        record.kind != KK_MSC_CACHE_AIR) goto done;
+    ok = msc_finish_cached_stage(dev, info, state, alloc, &record, key, out, reason);
+    if (ok && key) msc_cache_write(dev->msc->cache, key, &record);
++   if (ok && msc_tess_request.mode == MSC_TESS_BACK) {
++      if (info->stage == MESA_SHADER_VERTEX) {
++         msc_tess_out.r.vs_output = tess.vs_output;
++         if (stage_in_size) msc_tess_out_set_stage_in(stage_in, stage_in_size);
++      } else if (info->stage == MESA_SHADER_TESS_CTRL) {
++         msc_tess_out.r.hs_patches = tess.hs_patches;
++         msc_tess_out.r.hs_threads = tess.hs_threads;
++         msc_tess_out.r.hs_inputs = tess.hs_inputs;
++         msc_tess_out.r.hs_outputs = tess.hs_outputs;
++         msc_tess_out.r.hs_primitive = tess.hs_primitive;
++         msc_tess_out.r.hs_factor = tess.hs_factor;
++      } else if (info->stage == MESA_SHADER_TESS_EVAL) {
++         msc_tess_out.r.ds_primitives = tess.ds_primitives;
++      } else if (info->stage == MESA_SHADER_GEOMETRY) {
++         msc_tess_out.r.gs_primitives = tess.gs_primitives;
++         msc_tess_out.r.gs_instances = tess.gs_instances;
++         msc_tess_out.r.gs_input = tess.gs_input;
++      }
++   }
+ done:
+    kk_future_detach_priority();
+    if (profile) finalized = msc_worker_now();
+@@ -521,9 +643,27 @@ done:
+    return ok;
+ }
+ 
++#include <execinfo.h>
++static void
++msc_worker_debug_signal(int sig)
++{
++   void *frames[64];
++   int n = backtrace(frames, 64);
++   dprintf(STDERR_FILENO, "LIMEN_KK_MSC_WORKER_DEBUG signal=%d\n", sig);
++   backtrace_symbols_fd(frames, n, STDERR_FILENO);
++   _exit(128 + sig);
++}
++
+ __attribute__((visibility("default"))) int
+ kk_msc_worker_run(int input, int output)
+ {
++   if (getenv("LIMEN_KK_MSC_WORKER_DEBUG_SIGNALS")) {
++      signal(SIGSEGV, msc_worker_debug_signal);
++      signal(SIGBUS, msc_worker_debug_signal);
++      signal(SIGTRAP, msc_worker_debug_signal);
++      signal(SIGABRT, msc_worker_debug_signal);
++      signal(SIGILL, msc_worker_debug_signal);
++   }
+    bool profile = msc_worker_profile_enabled();
+    int64_t started = profile ? msc_worker_now() : 0;
+    pthread_once(&msc_once, msc_load);
+@@ -628,6 +768,12 @@ kk_msc_worker_run(int input, int output)
+          }
+          info.push_constant_ranges = blob_read_bytes(&r,
+             info.push_constant_range_count * sizeof(VkPushConstantRange));
++         const uint32_t tess_mode = blob_read_uint32(&r);
++         const uint32_t tess_vertices = blob_read_uint32(&r);
++         const uint32_t tess_triangles = blob_read_uint32(&r);
++         if (r.overrun || tess_mode > MSC_TESS_FRONT || tess_vertices > 32 || tess_triangles > 1) {
++            ralloc_free(ctx); free(request); return 2;
++         }
+          nir_shader_compiler_options opts;
+          dxil_get_nir_compiler_options(&opts, SHADER_MODEL_6_6, 16 | 32 | 64, 16 | 32 | 64);
+          if (r.overrun) { ralloc_free(ctx); free(request); return 2; }
+@@ -669,9 +815,31 @@ kk_msc_worker_run(int input, int output)
+             continue;
+          }
+          bool bad_rejection = msc_worker_test_fault == MSC_WORKER_FAULT_BAD_REJECTION;
++         if (tess_mode) {
++            msc_tess_out_reset();
++            msc_emulation_probe = msc_emulation_keep = true;
++            msc_probe_patch_vertices = tess_vertices;
++            msc_tess_triangles = tess_triangles;
++            msc_probe_prefix[0] = 0;
++            msc_tess_front = tess_mode == MSC_TESS_FRONT;
++            if (tess_mode == MSC_TESS_BACK)
++               msc_tess_nir = nir_shader_clone(NULL, info.nir);
++         }
+          int64_t prepared = profile ? msc_worker_now() : 0;
+          bool ok = !bad_rejection && msc_compile_stage_uncached(&dev, &info,
+             graphics ? &state : NULL, NULL, &unused, &reason, NULL, &rejection, true);
++         if (tess_mode == MSC_TESS_FRONT && msc_tess_nir) {
++            nir_serialize(&compiled, msc_tess_nir, false);
++            ok = !compiled.out_of_memory && compiled.size;
++         }
++         if (tess_mode) {
++            ralloc_free(msc_tess_nir);
++            msc_tess_nir = NULL;
++            msc_tess_front = false;
++            msc_emulation_probe = msc_emulation_keep = false;
++            msc_probe_patch_vertices = 0;
++            msc_tess_triangles = false;
++         }
+          int64_t compiled_at = profile ? msc_worker_now() : 0;
+          msc_request_qos_end();
+          msc_worker_result = NULL;
+@@ -687,6 +855,12 @@ kk_msc_worker_run(int input, int output)
+          blob_write_uint32(&response, ok && !compiled.out_of_memory ? compiled.size : 0);
+          if (ok && !compiled.out_of_memory)
+             blob_write_bytes(&response, compiled.data, compiled.size);
++         if (tess_mode == MSC_TESS_BACK && ok && !compiled.out_of_memory) {
++            blob_write_bytes(&response, &msc_tess_out.r, sizeof(msc_tess_out.r));
++            blob_write_uint32(&response, msc_tess_out.stage_in_size);
++            blob_write_bytes(&response, msc_tess_out.stage_in_air, msc_tess_out.stage_in_size);
++         }
++         if (tess_mode) msc_tess_out_reset();
+          if (bad_rejection) blob_write_uint32(&response, UINT32_MAX);
+          int64_t encoded_at = profile ? msc_worker_now() : 0;
+          bool sent = !response.out_of_memory && msc_worker_send(output, response.data, response.size, 0);
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index b166177..3aa8187 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -47,6 +47,9 @@ kk_compiler_reason_category(const char *reason)
+       {"worker", "worker"},
+       {"transform feedback", "transform-feedback"},
+       {"stages only", "geometry-tessellation"},
++      {"MSC tessellation", "geometry-tessellation"},
++      {"MSC geometry", "geometry-tessellation"},
++      {"MSC emulat", "geometry-tessellation"},
+       {"sample-rate", "sample-shading"},
+       {"vertex image stores", "resource-emulation"},
+       {"physical buffer address", "buffer-address"},
+diff --git a/src/microsoft/compiler/dxil_nir_tess.c b/src/microsoft/compiler/dxil_nir_tess.c
+index 61ac94d..6864472 100644
+--- a/src/microsoft/compiler/dxil_nir_tess.c
++++ b/src/microsoft/compiler/dxil_nir_tess.c
+@@ -24,6 +24,7 @@
+ #include "nir.h"
+ #include "nir_builder.h"
+ #include "nir_control_flow.h"
++#include "util/u_dynarray.h"
+ 
+ #include "dxil_nir.h"
+ 
+@@ -166,6 +167,296 @@ end_tcs_loop(nir_builder *b, struct tcs_patch_loop_state *state)
+    *state = (struct tcs_patch_loop_state ){ 0 };
+ }
+ 
++static nir_variable *
++mirror_patch_outputs(nir_function_impl *impl)
++{
++   unsigned slots = 0;
++   bool loads = false;
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic != nir_intrinsic_load_output &&
++             intr->intrinsic != nir_intrinsic_store_output)
++            continue;
++         unsigned bit_size = intr->intrinsic == nir_intrinsic_load_output ?
++            intr->def.bit_size : nir_src_bit_size(intr->src[0]);
++         if (bit_size != 32)
++            return NULL;
++         slots = MAX2(slots, nir_intrinsic_base(intr) + nir_intrinsic_io_semantics(intr).num_slots);
++         loads |= intr->intrinsic == nir_intrinsic_load_output;
++      }
++   }
++   if (!loads || !slots)
++      return NULL;
++
++   nir_variable *mirror = nir_local_variable_create(impl,
++      glsl_array_type(glsl_uvec4_type(), slots, 0), "PatchOutputMirror");
++   nir_builder b = nir_builder_create(impl);
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr_safe(instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic != nir_intrinsic_load_output &&
++             intr->intrinsic != nir_intrinsic_store_output)
++            continue;
++         const unsigned component = nir_intrinsic_component(intr);
++         b.cursor = intr->intrinsic == nir_intrinsic_store_output ?
++            nir_after_instr(instr) : nir_before_instr(instr);
++         nir_def *slot = nir_iadd_imm(&b, nir_get_io_offset_src(intr)->ssa,
++                                      nir_intrinsic_base(intr));
++         nir_deref_instr *deref =
++            nir_build_deref_array(&b, nir_build_deref_var(&b, mirror), slot);
++         if (intr->intrinsic == nir_intrinsic_store_output) {
++            nir_def *value = intr->src[0].ssa;
++            nir_def *channels[4];
++            for (unsigned i = 0; i < 4; i++)
++               channels[i] = i >= component && i < component + value->num_components ?
++                  nir_channel(&b, value, i - component) : nir_undef(&b, 1, 32);
++            nir_store_deref(&b, deref, nir_vec(&b, channels, 4),
++                            (nir_intrinsic_write_mask(intr) << component) & 0xf);
++         } else {
++            nir_def *value = nir_load_deref(&b, deref);
++            nir_def_replace(&intr->def,
++               nir_channels(&b, value, BITFIELD_MASK(intr->def.num_components) << component));
++         }
++      }
++   }
++   return mirror;
++}
++
++struct tcs_region_state {
++   struct set *dependent;
++   struct set *independent;
++};
++
++static bool tcs_def_depends_on_invocation(struct tcs_region_state *state, nir_def *def);
++
++struct tcs_src_walk {
++   struct tcs_region_state *state;
++   bool dependent;
++};
++
++static bool
++tcs_src_dependent(nir_src *src, void *data)
++{
++   struct tcs_src_walk *walk = data;
++   walk->dependent |= tcs_def_depends_on_invocation(walk->state, src->ssa);
++   return !walk->dependent;
++}
++
++static bool
++tcs_def_depends_on_invocation(struct tcs_region_state *state, nir_def *def)
++{
++   if (_mesa_set_search(state->dependent, def))
++      return true;
++   if (_mesa_set_search(state->independent, def))
++      return false;
++   nir_instr *instr = nir_def_instr(def);
++   bool dependent = false;
++   if (instr->type == nir_instr_type_intrinsic &&
++       nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_invocation_id) {
++      dependent = true;
++   } else if (instr->type == nir_instr_type_alu || instr->type == nir_instr_type_intrinsic ||
++              instr->type == nir_instr_type_phi || instr->type == nir_instr_type_tex) {
++      _mesa_set_add(state->independent, def);
++      struct tcs_src_walk walk = {state, false};
++      nir_foreach_src(instr, tcs_src_dependent, &walk);
++      dependent = walk.dependent;
++      _mesa_set_remove_key(state->independent, def);
++   }
++   _mesa_set_add(dependent ? state->dependent : state->independent, def);
++   return dependent;
++}
++
++static nir_def *tcs_rematerialize(nir_builder *b, struct tcs_region_state *state, nir_def *def,
++                                  uint8_t region, struct hash_table *remap);
++
++struct tcs_remat_walk {
++   nir_builder *b;
++   struct tcs_region_state *state;
++   uint8_t region;
++   struct hash_table *remap;
++   bool failed;
++};
++
++static bool
++tcs_remat_src(nir_src *src, void *data)
++{
++   struct tcs_remat_walk *walk = data;
++   nir_def *value = tcs_rematerialize(walk->b, walk->state, src->ssa, walk->region, walk->remap);
++   if (!value) {
++      walk->failed = true;
++      return false;
++   }
++   if (value != src->ssa)
++      _mesa_hash_table_insert(walk->remap, src->ssa, value);
++   return true;
++}
++
++static nir_def *
++tcs_rematerialize(nir_builder *b, struct tcs_region_state *state, nir_def *def,
++                  uint8_t region, struct hash_table *remap)
++{
++   if (!tcs_def_depends_on_invocation(state, def))
++      return def;
++   nir_instr *instr = nir_def_instr(def);
++   if (instr->pass_flags == region)
++      return def;
++   struct hash_entry *entry = _mesa_hash_table_search(remap, def);
++   if (entry)
++      return entry->data;
++   bool clonable = instr->type == nir_instr_type_alu;
++   if (instr->type == nir_instr_type_intrinsic) {
++      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++      clonable = intr->intrinsic == nir_intrinsic_load_invocation_id ||
++                 (nir_intrinsic_infos[intr->intrinsic].has_dest &&
++                  nir_intrinsic_can_reorder(intr) &&
++                  intr->intrinsic != nir_intrinsic_load_output &&
++                  intr->intrinsic != nir_intrinsic_load_per_vertex_output);
++   }
++   if (!clonable)
++      return NULL;
++   struct tcs_remat_walk walk = {b, state, region, remap, false};
++   nir_foreach_src(instr, tcs_remat_src, &walk);
++   if (walk.failed)
++      return NULL;
++   nir_instr *clone = nir_instr_clone_deep(b->shader, instr, remap);
++   nir_builder_instr_insert(b, clone);
++   clone->pass_flags = region;
++   nir_def *result = nir_instr_def(clone);
++   _mesa_hash_table_insert(remap, def, result);
++   return result;
++}
++
++struct tcs_region_use {
++   nir_src *src;
++   uint8_t region;
++};
++
++struct tcs_use_walk {
++   struct tcs_region_state *state;
++   nir_instr *instr;
++   struct util_dynarray *uses;
++};
++
++static bool
++tcs_collect_use(nir_src *src, void *data)
++{
++   struct tcs_use_walk *walk = data;
++   if (nir_def_instr(src->ssa)->pass_flags != walk->instr->pass_flags &&
++       tcs_def_depends_on_invocation(walk->state, src->ssa))
++      util_dynarray_append_typed(walk->uses, struct tcs_region_use,
++                                 ((struct tcs_region_use){src, walk->instr->pass_flags}));
++   return true;
++}
++
++/* Values computed from the invocation ID before a barrier and used after it
++ * would keep the last loop iteration's value once each region becomes a loop.
++ * Recompute them in the region that uses them. */
++static bool
++tcs_localize_invocation_values(nir_function_impl *impl)
++{
++   uint8_t region = 0;
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(instr, block) {
++         if (instr->type == nir_instr_type_intrinsic &&
++             is_memory_barrier_tcs_patch(nir_instr_as_intrinsic(instr))) {
++            if (region == UINT8_MAX)
++               return false;
++            region++;
++         }
++         instr->pass_flags = region;
++      }
++   }
++   if (!region)
++      return true;
++
++   struct tcs_region_state state = {
++      .dependent = _mesa_pointer_set_create(NULL),
++      .independent = _mesa_pointer_set_create(NULL),
++   };
++   struct util_dynarray uses;
++   util_dynarray_init(&uses, NULL);
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(instr, block) {
++         if (instr->type == nir_instr_type_phi)
++            continue;
++         struct tcs_use_walk walk = {&state, instr, &uses};
++         nir_foreach_src(instr, tcs_collect_use, &walk);
++      }
++      nir_if *nif = nir_block_get_following_if(block);
++      nir_instr *last = nir_block_last_instr(block);
++      uint8_t if_region = last ? last->pass_flags : 0;
++      if (!last) {
++         nir_foreach_block_reverse(prev, impl) {
++            if (prev->index < block->index && nir_block_last_instr(prev)) {
++               if_region = nir_block_last_instr(prev)->pass_flags;
++               break;
++            }
++         }
++      }
++      if (nif && nir_def_instr(nif->condition.ssa)->pass_flags != if_region &&
++          tcs_def_depends_on_invocation(&state, nif->condition.ssa))
++         util_dynarray_append_typed(&uses, struct tcs_region_use,
++                                    ((struct tcs_region_use){&nif->condition, if_region}));
++   }
++   bool ok = true;
++   nir_builder b = nir_builder_create(impl);
++   util_dynarray_foreach(&uses, struct tcs_region_use, use) {
++      struct hash_table *remap = _mesa_pointer_hash_table_create(NULL);
++      b.cursor = nir_before_src(use->src);
++      nir_def *value = tcs_rematerialize(&b, &state, use->src->ssa, use->region, remap);
++      _mesa_hash_table_destroy(remap, NULL);
++      if (!value) {
++         ok = false;
++         break;
++      }
++      nir_src_rewrite(use->src, value);
++   }
++   util_dynarray_fini(&uses);
++   _mesa_set_destroy(state.dependent, NULL);
++   _mesa_set_destroy(state.independent, NULL);
++   return ok;
++}
++
++static void
++constant_rows_for_patch_stores(nir_function_impl *impl)
++{
++   struct util_dynarray stores;
++   util_dynarray_init(&stores, NULL);
++   nir_foreach_block(block, impl) {
++      nir_foreach_instr(instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic == nir_intrinsic_store_output &&
++             !nir_src_is_const(*nir_get_io_offset_src(intr)))
++            util_dynarray_append_typed(&stores, nir_intrinsic_instr *, intr);
++      }
++   }
++   nir_builder b = nir_builder_create(impl);
++   util_dynarray_foreach(&stores, nir_intrinsic_instr *, entry) {
++      nir_intrinsic_instr *intr = *entry;
++      nir_def *offset = nir_get_io_offset_src(intr)->ssa;
++      const unsigned range = MAX2(nir_intrinsic_io_semantics(intr).num_slots, 1);
++      b.cursor = nir_before_instr(&intr->instr);
++      for (unsigned row = 0; row < range; row++) {
++         nir_push_if(&b, nir_ieq_imm(&b, offset, row));
++         nir_def *constant_row = nir_imm_int(&b, row);
++         nir_intrinsic_instr *store =
++            nir_instr_as_intrinsic(nir_instr_clone(b.shader, &intr->instr));
++         nir_builder_instr_insert(&b, &store->instr);
++         nir_src_rewrite(nir_get_io_offset_src(store), constant_row);
++         nir_pop_if(&b, NULL);
++      }
++      nir_instr_remove(&intr->instr);
++   }
++   util_dynarray_fini(&stores);
++}
++
+ /* In HLSL/DXIL, the hull (tesselation control) shader is split into two:
+  * 1. The main hull shader, which runs once per output control point.
+  * 2. A patch constant function, which runs once overall.
+@@ -210,6 +501,19 @@ dxil_nir_split_tess_ctrl(nir_shader *nir, nir_function **patch_const_func)
+       progress |= nir_opt_dce(nir);
+    } while (progress);
+ 
++   nir_variable *mirror = mirror_patch_outputs(patch_const_func_impl);
++   if (mirror) {
++      struct set *vars = _mesa_pointer_set_create(NULL);
++      _mesa_set_add(vars, mirror);
++      nir_lower_indirect_var_derefs_to_if_else_trees(nir, vars);
++      _mesa_set_destroy(vars, NULL);
++   }
++   nir_index_blocks(patch_const_func_impl);
++   if (!tcs_localize_invocation_values(patch_const_func_impl)) {
++      *patch_const_func = NULL;
++      return true;
++   }
++
+    /* Now, the patch constant function needs to be split into blocks and loops.
+     * The series of instructions up to the first block containing a load_invocation_id
+     * will run sequentially. Then a loop is inserted so load_invocation_id will load the
+@@ -222,21 +526,25 @@ dxil_nir_split_tess_ctrl(nir_shader *nir, nir_function **patch_const_func)
+     * loads whose use sits across a barrier.
+     */
+    nir_builder b = nir_builder_create(patch_const_func_impl);
++   struct util_dynarray invocation_loads;
++   util_dynarray_init(&invocation_loads, NULL);
+    nir_foreach_block(block, patch_const_func_impl) {
+-      nir_foreach_instr_safe(instr, block) {
+-         if (instr->type != nir_instr_type_intrinsic)
+-            continue;
+-         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+-         if (intr->intrinsic != nir_intrinsic_load_invocation_id ||
+-             list_is_empty(&intr->def.uses))
+-            continue;
+-         nir_foreach_use_including_if_safe(src, &intr->def) {
+-            b.cursor = nir_before_src(src);
+-            nir_src_rewrite(src, nir_load_invocation_id(&b));
+-         }
+-         nir_instr_remove(instr);
++      nir_foreach_instr(instr, block) {
++         if (instr->type == nir_instr_type_intrinsic &&
++             nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_invocation_id &&
++             !list_is_empty(&nir_instr_as_intrinsic(instr)->def.uses))
++            util_dynarray_append_typed(&invocation_loads, nir_intrinsic_instr *,
++                                       nir_instr_as_intrinsic(instr));
++      }
++   }
++   util_dynarray_foreach(&invocation_loads, nir_intrinsic_instr *, load) {
++      nir_foreach_use_including_if_safe(src, &(*load)->def) {
++         b.cursor = nir_before_src(src);
++         nir_src_rewrite(src, nir_load_invocation_id(&b));
+       }
++      nir_instr_remove(&(*load)->instr);
+    }
++   util_dynarray_fini(&invocation_loads);
+ 
+    /* Now replace those invocation ID loads with loads of a local variable that's used as a loop counter */
+    nir_variable *loop_var = NULL;
+@@ -285,6 +593,7 @@ dxil_nir_split_tess_ctrl(nir_shader *nir, nir_function **patch_const_func)
+    }
+    state.end_cursor = nir_after_block_before_jump(nir_impl_last_block(patch_const_func_impl));
+    end_tcs_loop(&b, &state);
++   constant_rows_for_patch_stores(patch_const_func_impl);
+ 
+    //TODO: this isn't correct if the def isn't loop invariant
+    /* If we have more than one loop, SSA needs to be repaired for one loop to use defs from another. */
+diff --git a/src/microsoft/compiler/nir_to_dxil.c b/src/microsoft/compiler/nir_to_dxil.c
+index f62f63c..0c137e7 100644
+--- a/src/microsoft/compiler/nir_to_dxil.c
++++ b/src/microsoft/compiler/nir_to_dxil.c
+@@ -2021,7 +2021,8 @@ emit_metadata(struct ntd_context *ctx)
+       if (!emit_tag(ctx, DXIL_SHADER_TAG_GS_STATE, emit_gs_state(ctx)))
+          return false;
+    } else if (ctx->mod.shader_kind == DXIL_HULL_SHADER) {
+-      ctx->tess_input_control_point_count = 32;
++      ctx->tess_input_control_point_count = ctx->opts->tess_input_control_points ?
++         ctx->opts->tess_input_control_points : 32;
+       nir_foreach_variable_with_modes(var, ctx->shader, nir_var_shader_in) {
+          if (nir_is_arrayed_io(var, MESA_SHADER_TESS_CTRL)) {
+             ctx->tess_input_control_point_count = glsl_array_size(var->type);
+@@ -6758,8 +6759,14 @@ nir_to_dxil(struct nir_shader *s, const struct nir_to_dxil_options *opts,
+       NIR_PASS(_, s, nir_lower_is_helper_invocation);
+    }
+ 
+-   if (ctx->mod.shader_kind == DXIL_HULL_SHADER)
++   if (ctx->mod.shader_kind == DXIL_HULL_SHADER) {
+       NIR_PASS(_, s, dxil_nir_split_tess_ctrl, &ctx->tess_ctrl_patch_constant_func);
++      if (!ctx->tess_ctrl_patch_constant_func) {
++         ctx->logger->log(ctx->logger->priv, "hull patch-constant values depend on the invocation ID across a barrier\n");
++         retval = false;
++         goto out;
++      }
++   }
+ 
+    if (ctx->mod.shader_kind == DXIL_HULL_SHADER ||
+        ctx->mod.shader_kind == DXIL_DOMAIN_SHADER) {
+diff --git a/src/microsoft/compiler/nir_to_dxil.h b/src/microsoft/compiler/nir_to_dxil.h
+index 44bd2cb..4004598 100644
+--- a/src/microsoft/compiler/nir_to_dxil.h
++++ b/src/microsoft/compiler/nir_to_dxil.h
+@@ -88,6 +88,7 @@ struct nir_to_dxil_options {
+    unsigned provoking_vertex;
+    unsigned num_kernel_globals;
+    unsigned input_clip_size;
++   unsigned tess_input_control_points;
+    enum dxil_environment environment;
+    enum dxil_shader_model shader_model_max;
+    enum dxil_validator_version validator_version_max;

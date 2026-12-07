@@ -1,0 +1,9 @@
+# Limen's virtual pointers can't bounce. libinput's 25 ms debounce merges
+# fast synthetic clicks (a double-click becomes one click).
+[Limen Absolute Pointer]
+MatchName=Limen Absolute Pointer
+ModelBouncingKeys=1
+
+[Limen Relative Pointer]
+MatchName=Limen Relative Pointer
+ModelBouncingKeys=1

@@ -1,0 +1,153 @@
+From: Limen contributors
+Subject: [PATCH] vkd3d: run the frame limiter on GPU completion without present wait
+
+Port of proton/0023 to vkd3d-proton 30b0eb9. Upstream 26961518 already
+completes frames on GPU completion without present wait but skips
+delay_next_frame(); Venus has no present wait. LIMEN_VKD3D_OVERLAP=1 runs
+the limiter there. LIMEN_VKD3D_PRESENT_TRACE=1 logs present timings.
+
+# codegen-class: runtime-only
+
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+index 2c6e9c7..1dad9e3 100644
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -177,6 +177,9 @@ struct dxgi_vk_swap_chain
+     bool low_latency_update_requested;
+ 
+     bool debug_latency;
++    bool limen_overlap;
++    bool limen_trace;
++    uint64_t limen_callback_ns, limen_acquire_ns, limen_present_ns;
+     bool swapchain_maintenance1;
+ 
+     struct
+@@ -1124,6 +1127,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_vk_swap_chain_Present(IDXGIVkSwapChain2 *i
+     struct dxgi_vk_swap_chain_present_request *request;
+     struct vkd3d_queue_timeline_trace_cookie cookie;
+     bool low_latency_enable;
++    uint64_t limen_entry_ns = chain->limen_trace ? vkd3d_get_current_time_ns() : 0;
+ 
+     TRACE("iface %p, SyncInterval %u, PresentFlags #%x, pPresentParameters %p.\n",
+             iface, SyncInterval, PresentFlags, pPresentParameters);
+@@ -1237,6 +1241,10 @@ static HRESULT STDMETHODCALLTYPE dxgi_vk_swap_chain_Present(IDXGIVkSwapChain2 *i
+     vkd3d_queue_timeline_trace_complete_present_block(
+             &chain->queue->device->queue_timeline_trace, cookie);
+ 
++    if (chain->limen_trace)
++        INFO("LIMEN_PRESENT_RETURN count=%"PRIu64" entry=%"PRIu64" return=%"PRIu64" overlap=%u\n",
++                chain->user.present_count, limen_entry_ns, vkd3d_get_current_time_ns(), chain->limen_overlap);
++
+     return S_OK;
+ }
+ 
+@@ -1610,8 +1618,11 @@ static HRESULT dxgi_vk_swap_chain_init_sync_objects(struct dxgi_vk_swap_chain *c
+             chain->frame_latency_internal = latency_override;
+     }
+ 
+-    INFO("Ensure maximum latency of %u frames with KHR_present_wait.\n",
+-            chain->frame_latency_internal);
++    chain->limen_overlap = vkd3d_get_env_var("LIMEN_VKD3D_OVERLAP", env, sizeof(env)) && !strcmp(env, "1");
++    chain->limen_trace = vkd3d_get_env_var("LIMEN_VKD3D_PRESENT_TRACE", env, sizeof(env)) && !strcmp(env, "1");
++
++    INFO("Ensure maximum latency of %u frames with present wait or GPU completion (overlap %u).\n",
++            chain->frame_latency_internal, chain->limen_overlap);
+ 
+     /* On the first frame, we are supposed to acquire,
+      * but we only acquire after a Present, so do the implied one here.
+@@ -2306,6 +2317,10 @@ static void dxgi_vk_swap_chain_recreate_swapchain_in_present_task(struct dxgi_vk
+     VK_CALL(vkGetSwapchainImagesKHR(vk_device, chain->present.vk_swapchain, &chain->present.backbuffer_count, chain->present.vk_backbuffer_images));
+ 
+     INFO("Got %u swapchain images.\n", chain->present.backbuffer_count);
++    INFO("LIMEN_SWAPCHAIN mode=%u images=%u min=%u requested=%u max=%u wait=%u overlap=%u\n",
++            swapchain_create_info.presentMode, chain->present.backbuffer_count, surface_caps.minImageCount,
++            swapchain_create_info.minImageCount, surface_caps.maxImageCount,
++            chain->present.wait, chain->limen_overlap);
+ 
+     memset(&view_info, 0, sizeof(view_info));
+     view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+@@ -2789,6 +2804,7 @@ static VkResult dxgi_vk_swap_chain_try_acquire_next_image(struct dxgi_vk_swap_ch
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &chain->queue->device->vk_procs;
+     VkDevice vk_device = chain->queue->device->vk_device;
++    uint64_t limen_start;
+     uint32_t semaphore_index;
+     VkResult vr;
+ 
+@@ -2814,9 +2830,12 @@ static VkResult dxgi_vk_swap_chain_try_acquire_next_image(struct dxgi_vk_swap_ch
+     if (vr != VK_SUCCESS)
+         return vr;
+ 
++    limen_start = chain->limen_trace ? vkd3d_get_current_time_ns() : 0;
+     vr = VK_CALL(vkAcquireNextImageKHR(vk_device, chain->present.vk_swapchain, UINT64_MAX,
+             chain->present.vk_acquire_semaphore[semaphore_index], VK_NULL_HANDLE,
+             &chain->present.current_backbuffer_index));
++    if (chain->limen_trace)
++        chain->limen_acquire_ns += vkd3d_get_current_time_ns() - limen_start;
+ 
+     if (vr < 0)
+         chain->present.current_backbuffer_index = UINT32_MAX;
+@@ -2977,6 +2996,7 @@ static void dxgi_vk_swap_chain_present_iteration(struct dxgi_vk_swap_chain *chai
+     VkPresentInfoKHR present_info;
+     VkPresentId2KHR present_id2;
+     VkPresentIdKHR present_id;
++    uint64_t limen_present_start;
+     uint32_t swapchain_index;
+     bool pacing_should_wait;
+     bool use_present_id;
+@@ -3112,7 +3132,10 @@ static void dxgi_vk_swap_chain_present_iteration(struct dxgi_vk_swap_chain *chai
+ 
+     vk_queue = vkd3d_queue_acquire(chain->queue->vkd3d_queue);
+     VKD3D_REGION_BEGIN(queue_present);
++    limen_present_start = chain->limen_trace ? vkd3d_get_current_time_ns() : 0;
+     vr = VK_CALL(vkQueuePresentKHR(vk_queue, &present_info));
++    if (chain->limen_trace)
++        chain->limen_present_ns += vkd3d_get_current_time_ns() - limen_present_start;
+     VKD3D_REGION_END(queue_present);
+     vkd3d_queue_release(chain->queue->vkd3d_queue);
+ 
+@@ -3198,6 +3221,9 @@ static void dxgi_vk_swap_chain_present_callback(void *chain_)
+     struct dxgi_vk_swap_chain *chain = chain_;
+     uint64_t next_present_count;
+ 
++    chain->limen_callback_ns = chain->limen_trace ? vkd3d_get_current_time_ns() : 0;
++    chain->limen_acquire_ns = chain->limen_present_ns = 0;
++
+     next_present_count = chain->present.present_count + 1;
+     next_request = &chain->request_ring[next_present_count % ARRAY_SIZE(chain->request_ring)];
+     if (dxgi_vk_swap_chain_request_needs_swapchain_recreation(chain, next_request, &chain->request))
+@@ -3232,6 +3258,11 @@ static void dxgi_vk_swap_chain_present_callback(void *chain_)
+      * No need to signal a condition variable, main thread can poll to deduce. */
+     vkd3d_atomic_uint64_store_explicit(&chain->present.present_count, next_present_count, vkd3d_memory_order_release);
+ 
++    if (chain->limen_trace)
++        INFO("LIMEN_PRESENT_CALLBACK count=%"PRIu64" start=%"PRIu64" end=%"PRIu64" acquire=%"PRIu64" present=%"PRIu64"\n",
++                next_present_count, chain->limen_callback_ns, vkd3d_get_current_time_ns(),
++                chain->limen_acquire_ns, chain->limen_present_ns);
++
+ #ifdef VKD3D_ENABLE_BREADCRUMBS
+     vkd3d_breadcrumb_tracer_update_barrier_hashes(&chain->queue->device->breadcrumb_tracer);
+ #endif
+@@ -3521,7 +3552,7 @@ static void dxgi_vk_swap_chain_delay_next_frame(struct dxgi_vk_swap_chain *chain
+         if (!chain->frame_rate_limit.enable)
+         {
+             /* Ignore app-provided frame latency since it may not be reliable */
+-            if (chain->present.wait)
++            if (chain->present.wait || chain->limen_overlap)
+                 frame_latency = chain->frame_latency_internal;
+ 
+             frame_count = chain->frame_rate_limit.heuristic_frame_count;
+@@ -3663,7 +3694,12 @@ static void *dxgi_vk_swap_chain_wait_worker(void *chain_)
+ 
+         end_frame_time_ns = vkd3d_get_current_time_ns();
+ 
+-        if (chain->present.wait && !entry.present_timing_enabled)
++        if (chain->limen_trace)
++            INFO("LIMEN_PRESENT_COMPLETE count=%"PRIu64" end=%"PRIu64" id=%"PRIu64"\n",
++                    entry.present_count, end_frame_time_ns, entry.id);
++
++        /* Limen: pace on GPU completion when there is no present wait. */
++        if ((chain->present.wait || chain->limen_overlap) && !entry.present_timing_enabled)
+             dxgi_vk_swap_chain_delay_next_frame(chain, end_frame_time_ns);
+ 
+         /* If we're rendering with IMMEDIATE, we ignore present timing. */

@@ -24,9 +24,10 @@
     "on-click": "/usr/local/bin/limen-apps"
   },
   "custom/controls": {
-    "exec": "/usr/local/bin/limen-status controls | tail -1",
+    "exec": "LC_ALL=C /usr/bin/pactl subscribe | /usr/local/bin/limen-volume watch-panel",
     "format": "{}",
-    "interval": 2,
+    "restart-interval": 2,
+    "exec-on-event": false,
     "on-click": "/usr/local/bin/limen-quick-settings",
     "on-scroll-up": "/usr/local/bin/limen-status volume-up",
     "on-scroll-down": "/usr/local/bin/limen-status volume-down",

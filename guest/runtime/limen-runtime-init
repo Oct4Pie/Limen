@@ -403,6 +403,15 @@ stop_desktop_account() {
     echo LIMEN_DESKTOP_STOP_END
 }
 
+desktop_child_is_running() {
+    # The PID is a child of this supervisor. Read its state without starting ps.
+    # The command name can contain parentheses, so remove it through the last ") ".
+    IFS= read -r desktop_child_stat 2>/dev/null < "/proc/$1/stat" || return 1
+    case ${desktop_child_stat##*) } in
+        Z\ *|X\ *) return 1 ;;
+    esac
+}
+
 prepare_internet() {
     grep -qw limen.internet=1 /proc/cmdline || return 0
 
@@ -523,13 +532,23 @@ if ! configure_graphics_cache; then
 fi
 
 configure_fex_cache() {
-    # FEX's disk cache has no upstream size limit. Keep it off unless a
-    # measurement explicitly asks for the bounded, boot-local diagnostic mode.
-    # This applies before the desktop or Proton starts, so ARM64EC FEX modules
-    # inherit the same policy as regular x86/x64 guest programs.
+    # FEX's disk cache is off for anything that doesn't select a namespace.
+    # In persistent mode each game launch selects its own bounded per-title
+    # namespace (limen-shader-cache); the bounded boot-local mode is a
+    # diagnostic. This applies before the desktop or Proton starts, so ARM64EC
+    # FEX modules inherit the same policy as regular x86/x64 guest programs.
     fex_cache_mode=$(kernel_parameter limen.fex_cache || true)
     : "${fex_cache_mode:=disabled}"
     case "$fex_cache_mode" in
+        persistent)
+            export FEX_DISKCACHE=0
+            unset FEX_DISKCACHEPATH
+            if test -f /opt/limen/proton/limen-fex-disk-cache; then
+                echo LIMEN_FEX_CACHE:persistent:per-title
+            else
+                echo LIMEN_FEX_CACHE:persistent-unsupported:disabled
+            fi
+            ;;
         disabled)
             export FEX_DISKCACHE=0
             unset FEX_DISKCACHEPATH
@@ -682,8 +701,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
         SEATD_VTBOUND=0 seatd -g video > /var/log/limen/seatd.log 2>&1 &
         seatd_pid=$!
         ensure_desktop_seat() {
-            if ! kill -0 "$seatd_pid" 2>/dev/null ||
-               ps -p "$seatd_pid" -o stat= 2>/dev/null | grep -q Z; then
+            if ! desktop_child_is_running "$seatd_pid"; then
                 wait "$seatd_pid" 2>/dev/null || true
                 echo LIMEN_DESKTOP_RESTARTING:seat-service
                 sleep 5
@@ -717,8 +735,13 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
     # BusyBox prefers its own su applet for an unqualified command. That
     # bypasses PAM and loses the audio group's realtime limit, stalling the
     # shared sound clock. Use Debian's PAM-aware su for every user session.
+    worker_desktop_cgroup=
+    if test -f /etc/limen/worker-governor &&
+       /usr/local/bin/limen-worker-governor --prepare; then
+        worker_desktop_cgroup=/sys/fs/cgroup/limen-workloads/desktop
+    fi
     start_desktop_session() {
-    /bin/busybox setsid /usr/bin/su -s /bin/sh "$desktop_user" -c '
+    set -- /usr/bin/su -s /bin/sh "$desktop_user" -c '
         export TERM=xterm-256color
         export HOME=/home/limen
         export USER=limen
@@ -729,7 +752,17 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
         fi
         export DISPLAY=:99
         exec /usr/local/bin/limen-desktop-session
-    ' </dev/null &
+    '
+    if test -n "$worker_desktop_cgroup"; then
+        set -- /bin/sh -c '
+            if ! printf "%s\n" "$$" > "$1/cgroup.procs"; then
+                echo LIMEN_WORKER_GOVERNOR:desktop-placement-failed >&2
+            fi
+            shift
+            exec "$@"
+        ' limen-desktop "$worker_desktop_cgroup" "$@"
+    fi
+    /bin/busybox setsid "$@" </dev/null &
     desktop_session_pid=$!
     }
     restart_desktop_session() {
@@ -758,8 +791,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
             desktop_ready=1
             break
         fi
-        if ! kill -0 "$desktop_session_pid" 2>/dev/null ||
-           ps -p "$desktop_session_pid" -o stat= 2>/dev/null | grep -q Z; then
+        if ! desktop_child_is_running "$desktop_session_pid"; then
             if grep -qw limen.linux_shell_test=1 /proc/cmdline; then break; fi
             wait "$desktop_session_pid" 2>/dev/null || true
             restart_desktop_session
@@ -949,8 +981,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
                 break
             fi
             if test "$desktop_backend" = labwc; then ensure_desktop_seat; fi
-            if ! kill -0 "$desktop_session_pid" 2>/dev/null ||
-               ps -p "$desktop_session_pid" -o stat= 2>/dev/null | grep -q Z; then
+            if ! desktop_child_is_running "$desktop_session_pid"; then
                 wait "$desktop_session_pid" 2>/dev/null || true
                 if test -e /run/user/1000/limen-desktop.shutdown; then break; fi
                 restart_desktop_session

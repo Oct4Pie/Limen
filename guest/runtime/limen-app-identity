@@ -1,0 +1,284 @@
+#!/usr/bin/python3 -I
+"""Print a guest app's name and icon for its Mac app as JSON.
+
+Usage: limen-app-identity APP_ID [TITLE]. The icon is the app's desktop
+entry icon, an icon named after its window class, or its X11 window icon,
+as base64 PNG or SVG. Read only; never runs the app.
+"""
+import base64
+import ctypes as C
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import sys
+import zlib
+
+MAX_ICON = 256 * 1024
+MAX_DESKTOP_FILES = 4000
+
+
+def data_dirs():
+    home = os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local/share')
+    system = os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'
+    return [Path(path) for path in [home, *system.split(':')] if path]
+
+
+def parse_desktop(path):
+    entry, section = {}, None
+    try:
+        lines = path.read_text(errors='replace').splitlines()
+    except OSError:
+        return entry
+    for line in lines[:400]:
+        line = line.strip()
+        if line.startswith('['):
+            section = line
+        elif section == '[Desktop Entry]' and '=' in line:
+            key, value = line.split('=', 1)
+            entry.setdefault(key.strip(), value.strip())
+    return entry
+
+
+def desktop_entry(app_id):
+    """The entry named after the class, else one whose StartupWMClass is it."""
+    wanted = app_id.lower()
+    by_class = None
+    paths = (path for root in data_dirs() if (root / 'applications').is_dir()
+             for path in (root / 'applications').rglob('*.desktop'))
+    for count, path in enumerate(paths):
+        if count >= MAX_DESKTOP_FILES:
+            break
+        stem = path.stem.lower()
+        if stem == wanted or stem.endswith('.' + wanted):
+            return parse_desktop(path)
+        if by_class is None:
+            entry = parse_desktop(path)
+            if entry.get('StartupWMClass', '').lower() == wanted:
+                by_class = entry
+    return by_class
+
+
+def icon_file(name):
+    """The largest PNG or any SVG named `name` in the icon themes."""
+    if not name or ('/' in name and not name.startswith('/')):
+        return None
+    if name.startswith('/'):
+        path = Path(name)
+        return path if path.is_file() else None
+    best, best_size = None, 0
+    for root in data_dirs():
+        for theme in ('hicolor', 'Adwaita'):
+            for folder in (root / 'icons' / theme).glob('*/apps'):
+                size_name = folder.parent.name
+                if size_name == 'scalable':
+                    size = 4096
+                else:
+                    match = re.fullmatch(r'(\d+)x\d+(@\d)?', size_name)
+                    if not match:
+                        continue
+                    size = int(match.group(1)) * (2 if match.group(2) else 1)
+                for suffix in ('.png', '.svg'):
+                    path = folder / (name + suffix)
+                    if size > best_size and path.is_file():
+                        best, best_size = path, size
+        for suffix in ('.png', '.svg'):
+            path = root / 'pixmaps' / (name + suffix)
+            if best is None and path.is_file():
+                best = path
+    return best
+
+
+def png(width, height, rows):
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack('>I', len(data)) + body + struct.pack('>I', zlib.crc32(body) & 0xffffffff)
+    raw = b''.join(b'\0' + row for row in rows)
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+
+
+def x11_window(app_id):
+    """(pid, PNG) for a window of this class: its _NET_WM_PID and the largest
+    _NET_WM_ICON image."""
+    x11 = C.CDLL('libX11.so.6')
+    display_type, xid_type = C.c_void_p, C.c_ulong
+    x11.XOpenDisplay.argtypes = [C.c_char_p]
+    x11.XOpenDisplay.restype = display_type
+    x11.XCloseDisplay.argtypes = [display_type]
+    x11.XDefaultRootWindow.argtypes = [display_type]
+    x11.XDefaultRootWindow.restype = xid_type
+    x11.XInternAtom.argtypes = [display_type, C.c_char_p, C.c_int]
+    x11.XInternAtom.restype = xid_type
+    x11.XFree.argtypes = [C.c_void_p]
+    x11.XGetWindowProperty.argtypes = [display_type, xid_type, xid_type,
+        C.c_long, C.c_long, C.c_int, xid_type, C.POINTER(xid_type),
+        C.POINTER(C.c_int), C.POINTER(C.c_ulong), C.POINTER(C.c_ulong),
+        C.POINTER(C.c_void_p)]
+    display = x11.XOpenDisplay(None)
+    if not display:
+        return None, None
+
+    def prop(window, name, kind, length):
+        atom = x11.XInternAtom(display, name, 0)
+        expected = x11.XInternAtom(display, kind, 0)
+        actual, fmt = xid_type(), C.c_int()
+        count, remaining, data = C.c_ulong(), C.c_ulong(), C.c_void_p()
+        try:
+            if x11.XGetWindowProperty(display, window, atom, 0, length, 0, expected,
+                                      C.byref(actual), C.byref(fmt), C.byref(count),
+                                      C.byref(remaining), C.byref(data)):
+                return None
+            if actual.value != expected or not data.value:
+                return None
+            if fmt.value == 32:
+                # Xlib widens format-32 items to unsigned long.
+                return list(C.cast(data, C.POINTER(xid_type))[:count.value])
+            return C.string_at(data, count.value)
+        finally:
+            if data.value:
+                x11.XFree(data)
+
+    try:
+        root = x11.XDefaultRootWindow(display)
+        for xid in prop(root, b'_NET_CLIENT_LIST', b'WINDOW', 16384) or []:
+            classes = prop(xid, b'WM_CLASS', b'STRING', 1024)
+            if not classes or app_id.encode() not in classes.rstrip(b'\0').split(b'\0'):
+                continue
+            pid = (prop(xid, b'_NET_WM_PID', b'CARDINAL', 1) or [None])[0]
+            values = prop(xid, b'_NET_WM_ICON', b'CARDINAL', 1 << 20)
+            if not values:
+                return pid, None
+            best, offset = None, 0
+            while offset + 2 <= len(values):
+                width, height = values[offset], values[offset + 1]
+                size = width * height
+                if not 0 < width <= 1024 or not 0 < height <= 1024 or offset + 2 + size > len(values):
+                    break
+                if best is None or (width > best[0] and width <= 512):
+                    best = (width, height, offset + 2)
+                offset += 2 + size
+            if best is None:
+                return pid, None
+            width, height, start = best
+            rows = []
+            for y in range(height):
+                row = bytearray()
+                for value in values[start + y * width:start + (y + 1) * width]:
+                    row += bytes(((value >> 16) & 255, (value >> 8) & 255, value & 255, (value >> 24) & 255))
+                rows.append(bytes(row))
+            return pid, png(width, height, rows)
+        return None, None
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def steam_icon(app_id):
+    """The game's icon from Steam's library cache."""
+    match = re.fullmatch(r'steam_app_(\d+)', app_id)
+    if not match:
+        return None
+    cache = Path.home() / '.local/share/Steam/appcache/librarycache'
+    candidates = [cache / f'{match.group(1)}_icon.jpg']
+    try:
+        # Current layout: <appid>/<sha1 of the client icon>.jpg.
+        candidates += sorted(path for path in (cache / match.group(1)).iterdir()
+                             if re.fullmatch(r'[0-9a-f]{40}\.(jpg|png)', path.name))
+    except OSError:
+        pass
+    for path in candidates:
+        try:
+            if path.is_file() and path.stat().st_size <= MAX_ICON:
+                return path.read_bytes()
+        except OSError:
+            continue
+    return None
+
+
+def steam_name(app_id):
+    """The game's name from its Steam manifest."""
+    match = re.fullmatch(r'steam_app_(\d+)', app_id)
+    if not match:
+        return None
+    steam = Path.home() / '.local/share/Steam'
+    libraries = [steam]
+    try:
+        text = (steam / 'steamapps/libraryfolders.vdf').read_text(errors='replace')
+        libraries += [Path(path) for path in re.findall(r'"path"\s+"([^"]+)"', text)]
+    except OSError:
+        pass
+    for library in libraries:
+        try:
+            text = (library / 'steamapps' / f'appmanifest_{match.group(1)}.acf').read_text(errors='replace')
+        except OSError:
+            continue
+        name = re.search(r'"name"\s+"([^"]+)"', text)
+        if name:
+            return name.group(1)
+    return None
+
+
+def process_name(pid):
+    """A Wine program's exe name, from its command line."""
+    try:
+        argv0 = Path(f'/proc/{int(pid)}/cmdline').read_bytes().split(b'\0')[0].decode(errors='replace')
+    except (OSError, ValueError, TypeError):
+        return None
+    name = re.split(r'[\\/]', argv0)[-1]
+    if not name.lower().endswith('.exe') or len(name) <= 4:
+        return None
+    name = name[:-4]
+    return name[:1].upper() + name[1:]
+
+
+def fallback_name(app_id, title):
+    if app_id.startswith('steam_app_') and title:
+        return title
+    name = app_id
+    if name.lower().endswith('.exe'):
+        name = name[:-4]
+    elif re.fullmatch(r'[A-Za-z0-9-]+(\.[A-Za-z0-9-]+){2,}', name):
+        name = name.rsplit('.', 1)[-1]
+    name = name.replace('_', ' ').strip()
+    return name[:1].upper() + name[1:] if name else 'App'
+
+
+def identity(app_id, title=''):
+    entry = desktop_entry(app_id) or {}
+    pid, window_icon = None, None
+    if os.environ.get('DISPLAY'):
+        try:
+            pid, window_icon = x11_window(app_id)
+        except OSError:
+            pass
+    # Proton names every window of a game steam_app_<id>.
+    name = (entry.get('Name') or steam_name(app_id) or process_name(pid)
+            or fallback_name(app_id, title))
+    data = None
+    steam_id = re.fullmatch(r'steam_app_(\d+)', app_id)
+    for candidate in (entry.get('Icon'), app_id, app_id.lower(),
+                      app_id[:-4] if app_id.lower().endswith('.exe') else None,
+                      f'steam_icon_{steam_id.group(1)}' if steam_id else None):
+        path = icon_file(candidate) if candidate else None
+        if path is not None and path.stat().st_size <= MAX_ICON:
+            data = path.read_bytes()
+            break
+    if data is None:
+        data = steam_icon(app_id) or window_icon
+    if data is not None and len(data) > MAX_ICON:
+        data = None
+    return {'name': name[:64], 'icon': base64.b64encode(data).decode() if data else None}
+
+
+def main():
+    if len(sys.argv) not in (2, 3) or not re.fullmatch(r'[^\0/]{1,256}', sys.argv[1]):
+        print('usage: limen-app-identity APP_ID [TITLE]', file=sys.stderr)
+        return 64
+    print(json.dumps(identity(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else '')))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

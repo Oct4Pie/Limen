@@ -1,0 +1,661 @@
+#!/usr/bin/python3
+"""Per-window GPU export for App windows (capture compositor only).
+
+One Wayland connection: ext-foreign-toplevel-list identifiers select windows,
+ext-image-copy-capture fills two linear GBM buffers per window and a
+virtio-gpu transfer on a dedicated render-node file tells the VMM which
+resource holds the finished frame. Waiting on that transfer before reusing a
+buffer keeps it leased until the host copy completes.
+Wire layouts: wayland-protocols 1.47 ext-foreign-toplevel-list,
+ext-image-capture-source and ext-image-copy-capture v1, linux-dmabuf v3,
+Linux virtgpu_drm.h.
+"""
+import array
+import ctypes as C
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import struct
+import sys
+import time
+
+MAX_STREAMS = 16
+MAX_EDGE = 8192
+MAX_BYTES = 512 * 1024 * 1024
+DOORBELL_LEVEL = 0x4C57494E
+INVALID_MODIFIER = (1 << 56) - 1
+FORMATS = [int.from_bytes(code, 'little') for code in (b'XR24', b'AR24')]
+GBM_RENDERING = 1 << 2
+GBM_LINEAR = 1 << 4
+
+# AArch64 Linux UAPI.
+DRM_IOCTL_PRIME_FD_TO_HANDLE = 0xc00c642e
+DRM_IOCTL_GEM_CLOSE = 0x40086409
+DRM_IOCTL_VIRTGPU_RESOURCE_INFO = 0xc0106445
+DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST = 0xc02c6447
+DRM_IOCTL_VIRTGPU_WAIT = 0xc0086448
+VIRTGPU_WAIT_NOWAIT = 1
+PR_SET_NAME = 15
+PR_SET_PDEATHSIG = 1
+
+
+def uint(value):
+    return struct.pack('=I', value)
+
+
+def string(value):
+    data = value.encode() + b'\0'
+    return uint(len(data)) + data + b'\0' * (-len(data) % 4)
+
+
+def read_string(data, offset=0):
+    size, = struct.unpack_from('=I', data, offset)
+    if size < 1 or offset + 4 + size > len(data):
+        raise ValueError('Invalid Wayland string')
+    return data[offset + 4:offset + 3 + size].decode(errors='replace'), offset + 4 + (size + 3) // 4 * 4
+
+
+def transfer_args(handle, damage, stream, generation, sequence):
+    x, y, w, h = damage
+    return bytearray(struct.pack('=11I', handle, x, y, 0, w, h, 1, DOORBELL_LEVEL,
+                                 stream, generation, sequence & 0xffffffff))
+
+
+def union(rects, width, height):
+    boxes = [(max(0, x), max(0, y), min(width, x + w), min(height, y + h))
+             for x, y, w, h in rects if w > 0 and h > 0]
+    boxes = [b for b in boxes if b[2] > b[0] and b[3] > b[1]]
+    if not boxes:
+        return 0, 0, width, height
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    return x0, y0, x1 - x0, y1 - y0
+
+
+class Doorbell:
+    """Separate DRM file: its implicit virtio context carries the thread name."""
+    def __init__(self, node, ioctl=fcntl.ioctl):
+        self.ioctl = ioctl
+        self.fd = os.open(node, os.O_RDWR | os.O_CLOEXEC)
+
+    def import_fd(self, dmabuf_fd):
+        prime = bytearray(struct.pack('=IIi', 0, 0, dmabuf_fd))
+        self.ioctl(self.fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, prime)
+        handle, _, _ = struct.unpack('=IIi', prime)
+        info = bytearray(struct.pack('=4I', handle, 0, 0, 0))
+        self.ioctl(self.fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, info)
+        _, resource, _, _ = struct.unpack('=4I', info)
+        if not resource:
+            raise RuntimeError('virtio-gpu returned no resource for a capture buffer')
+        return handle, resource
+
+    def ring(self, handle, damage, stream, generation, sequence):
+        self.ioctl(self.fd, DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST,
+                   transfer_args(handle, damage, stream, generation, sequence))
+
+    def wait(self, handle):
+        try:
+            self.ioctl(self.fd, DRM_IOCTL_VIRTGPU_WAIT, bytearray(struct.pack('=II', handle, 0)))
+        except OSError:
+            pass
+
+    def idle(self, handle):
+        try:
+            self.ioctl(self.fd, DRM_IOCTL_VIRTGPU_WAIT,
+                       bytearray(struct.pack('=II', handle, VIRTGPU_WAIT_NOWAIT)))
+            return True
+        except OSError as error:
+            if error.errno == errno.EBUSY:
+                return False
+            raise
+
+    def close_handle(self, handle):
+        try:
+            self.ioctl(self.fd, DRM_IOCTL_GEM_CLOSE, bytearray(struct.pack('=II', handle, 0)))
+        except OSError:
+            pass
+
+
+class Gbm:
+    SIGNATURES = {
+        'create_device': (C.c_void_p, [C.c_int]),
+        'bo_create': (C.c_void_p, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_uint32]),
+        'bo_create_with_modifiers2': (C.c_void_p, [
+            C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32,
+            C.POINTER(C.c_uint64), C.c_uint, C.c_uint32]),
+        'bo_destroy': (None, [C.c_void_p]),
+        'bo_get_modifier': (C.c_uint64, [C.c_void_p]),
+        'bo_get_plane_count': (C.c_int, [C.c_void_p]),
+        'bo_get_fd_for_plane': (C.c_int, [C.c_void_p, C.c_int]),
+        'bo_get_offset': (C.c_uint32, [C.c_void_p, C.c_int]),
+        'bo_get_stride_for_plane': (C.c_uint32, [C.c_void_p, C.c_int]),
+    }
+
+    def __init__(self, node):
+        self.lib = C.CDLL('libgbm.so.1')
+        for name, (restype, argtypes) in self.SIGNATURES.items():
+            function = getattr(self.lib, 'gbm_' + name)
+            function.restype, function.argtypes = restype, argtypes
+        self.fd = os.open(node, os.O_RDWR | os.O_CLOEXEC)
+        self.device = self.lib.gbm_create_device(self.fd)
+        if not self.device:
+            raise RuntimeError(f'GBM could not open {node}')
+
+    def allocate(self, width, height, formats):
+        """Linear single-plane BO, or None. Returns (bo, fd, fourcc, modifier, offset, stride)."""
+        for fmt in FORMATS:
+            modifiers = formats.get(fmt, ())
+            bo, modifier = None, INVALID_MODIFIER
+            if 0 in modifiers:
+                bo = self.lib.gbm_bo_create_with_modifiers2(
+                    self.device, width, height, fmt, (C.c_uint64 * 1)(0), 1, GBM_RENDERING)
+                modifier = 0
+            if not bo and INVALID_MODIFIER in modifiers:
+                bo = self.lib.gbm_bo_create(self.device, width, height, fmt,
+                                            GBM_RENDERING | GBM_LINEAR)
+                modifier = INVALID_MODIFIER
+            if not bo:
+                continue
+            if self.lib.gbm_bo_get_plane_count(bo) != 1:
+                self.lib.gbm_bo_destroy(bo)
+                continue
+            fd = self.lib.gbm_bo_get_fd_for_plane(bo, 0)
+            if fd < 0:
+                self.lib.gbm_bo_destroy(bo)
+                continue
+            return (bo, fd, fmt, modifier, self.lib.gbm_bo_get_offset(bo, 0),
+                    self.lib.gbm_bo_get_stride_for_plane(bo, 0))
+        return None
+
+    def free(self, bo, fd):
+        os.close(fd)
+        self.lib.gbm_bo_destroy(bo)
+
+
+class Stream:
+    def __init__(self, capture_id, key):
+        self.capture_id = capture_id
+        self.key = key
+        self.handle = None        # ext handle
+        self.source = self.session = None
+        self.constraints = {}
+        self.pending = {}
+        self.generation = 0
+        self.buffers = []         # dicts: bo, fd, wl, gem, resource, params, bytes
+        self.layout = None        # (width, height, fourcc, stride)
+        self.frame = None
+        self.target = None        # buffer index being captured
+        self.next_target = 0
+        self.last_ready = None
+        self.stale_damage = {}    # buffer index -> rects since that buffer was written
+        self.frames = self.drops = 0
+        self.sequence = 0
+        self.refresh = False
+        self.realloc = False
+        self.full = True          # host copy may be missing regions
+        self.damage = []
+
+    def state(self):
+        if not self.layout or not all(b.get('wl') for b in self.buffers):
+            return None
+        width, height, fourcc, stride = self.layout
+        return dict(capture_id=self.capture_id, stream=self.key, generation=self.generation,
+                    width=width, height=height, stride=stride, format=fourcc,
+                    resources=[b['resource'] for b in self.buffers],
+                    frames=self.frames, drops=self.drops)
+
+
+class Exporter:
+    def __init__(self, node='/dev/dri/renderD128', gbm=None, doorbell=None, connect=True):
+        runtime = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/1000'))
+        self.state_path = runtime / 'limen-window-export.json'
+        self.control_path = runtime / 'limen-window-export.sock'
+        self.gbm = gbm
+        self.doorbell = doorbell
+        self.node = node
+        self.objects = {1: 'display', 2: 'registry'}
+        self.next_id = 3
+        self.globals = {}
+        self.ext = {}             # ext handle -> identifier
+        self.streams = {}         # capture_id -> Stream
+        self.by_object = {}       # session/frame/params/buffer -> Stream
+        self.total_bytes = 0
+        self.retry_at = None
+        self.dirty = True
+        self.sock = None
+        if connect:
+            self.connect()
+
+    # Wayland wire
+    def connect(self):
+        runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+        self.sock.connect(str(runtime / os.environ.get('WAYLAND_DISPLAY', 'wayland-0')))
+        self.buffer = b''
+        self.send(1, 1, uint(2))
+        self.roundtrip()
+        missing = [name for name in ('ext_foreign_toplevel_list_v1',
+                                     'ext_foreign_toplevel_image_capture_source_manager_v1',
+                                     'ext_image_copy_capture_manager_v1', 'zwp_linux_dmabuf_v1')
+                   if name not in self.globals]
+        if missing:
+            print('LIMEN_WINDOW_EXPORT_UNSUPPORTED:' + ','.join(missing), file=sys.stderr, flush=True)
+            sys.exit(3)
+        self.roundtrip()
+
+    def alloc(self, kind):
+        value = self.next_id
+        self.next_id += 1
+        self.objects[value] = kind
+        return value
+
+    def send(self, obj, opcode, body=b''):
+        self.sock.sendall(uint(obj) + uint(((len(body) + 8) << 16) | opcode) + body)
+
+    def send_fd(self, obj, opcode, body, fd):
+        message = uint(obj) + uint(((len(body) + 8) << 16) | opcode) + body
+        written = self.sock.sendmsg([message], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [fd]))])
+        if written < len(message):
+            self.sock.sendall(message[written:])
+
+    def read_events(self):
+        data = self.sock.recv(65536)
+        if not data:
+            raise OSError('Compositor disconnected')
+        self.buffer += data
+        while len(self.buffer) >= 8:
+            obj, word = struct.unpack_from('=II', self.buffer)
+            size, opcode = word >> 16, word & 0xffff
+            if size < 8:
+                raise ValueError('Invalid Wayland event')
+            if len(self.buffer) < size:
+                break
+            body, self.buffer = self.buffer[8:size], self.buffer[size:]
+            self.dispatch(obj, opcode, body)
+
+    def roundtrip(self):
+        callback = self.alloc('callback')
+        self.send(1, 0, uint(callback))
+        deadline = time.monotonic() + 2
+        while callback in self.objects:
+            if time.monotonic() > deadline:
+                raise OSError('Compositor roundtrip timed out')
+            if select.select([self.sock], [], [], 0.5)[0]:
+                self.read_events()
+
+    def bind(self, name, interface, version):
+        handle = self.alloc(interface)
+        self.globals[interface] = handle
+        self.send(2, 0, uint(name) + string(interface) + uint(version) + uint(handle))
+
+    def dispatch(self, obj, opcode, data):
+        kind = self.objects.get(obj)
+        if kind == 'display':
+            if opcode == 0:
+                raise OSError('Compositor reported a protocol error')
+            if opcode == 1:
+                self.objects.pop(struct.unpack('=I', data)[0], None)
+        elif kind == 'callback':
+            self.objects.pop(obj, None)
+        elif kind == 'registry' and opcode == 0:
+            name, = struct.unpack_from('=I', data)
+            interface, offset = read_string(data, 4)
+            version, = struct.unpack_from('=I', data, offset)
+            if interface in ('ext_foreign_toplevel_list_v1',
+                             'ext_foreign_toplevel_image_capture_source_manager_v1',
+                             'ext_image_copy_capture_manager_v1'):
+                self.bind(name, interface, 1)
+            elif interface == 'zwp_linux_dmabuf_v1' and version >= 3:
+                self.bind(name, interface, 3)
+            elif interface == 'limen_toplevel_capture_manager_v1' and version >= 4:
+                self.bind(name, interface, 4)
+        elif kind == 'ext_foreign_toplevel_list_v1' and opcode == 0:
+            handle, = struct.unpack('=I', data)
+            self.objects[handle] = 'ext-handle'
+            self.ext[handle] = None
+        elif kind == 'ext-handle':
+            if opcode == 0:
+                identifier = self.ext.pop(obj, None)
+                stream = self.streams.get(identifier)
+                if stream:
+                    self.drop(stream, closed=True)
+                self.send(obj, 0)
+            elif opcode == 4:
+                identifier = read_string(data)[0]
+                self.ext[obj] = identifier
+                stream = self.streams.get(identifier)
+                if stream and stream.handle is None:
+                    self.start(stream)
+        elif kind == 'session':
+            self.session_event(self.by_object.get(obj), obj, opcode, data)
+        elif kind == 'params':
+            stream = self.by_object.pop(obj, None)
+            if opcode == 0:
+                wl, = struct.unpack('=I', data)
+                self.objects[wl] = 'wl-buffer'
+                self.send(obj, 0)
+                if stream:
+                    entry = next((b for b in stream.buffers if b.get('params') == obj), None)
+                    if entry:
+                        entry['wl'] = wl
+                        self.by_object[wl] = stream
+                        self.dirty = True
+                        self.capture(stream)
+                    else:
+                        self.send(wl, 0)
+            elif opcode == 1:
+                self.send(obj, 0)
+                if stream:
+                    print(f'LIMEN_WINDOW_EXPORT_BUFFER_REJECTED:{stream.key}', file=sys.stderr, flush=True)
+                    self.drop(stream)
+        elif kind == 'frame':
+            self.frame_event(self.by_object.get(obj), obj, opcode, data)
+
+    def session_event(self, stream, obj, opcode, data):
+        if stream is None or stream.session != obj:
+            return
+        if opcode == 0:
+            stream.pending['size'] = struct.unpack('=II', data)
+        elif opcode == 2:
+            stream.pending['device'] = True
+        elif opcode == 3:
+            fmt, size = struct.unpack_from('=II', data)
+            stream.pending.setdefault('formats', {})[fmt] = struct.unpack_from(f'={size // 8}Q', data, 8)
+        elif opcode == 4:
+            constraints, stream.pending = stream.pending, {}
+            if constraints.get('size') != stream.constraints.get('size') or \
+                    constraints.get('formats') != stream.constraints.get('formats'):
+                stream.constraints = constraints
+                if stream.frame is None:
+                    self.allocate(stream)
+                else:
+                    stream.realloc = True
+        elif opcode == 5:
+            self.drop(stream, closed=True)
+
+    def frame_event(self, stream, obj, opcode, data):
+        if stream is None or stream.frame != obj:
+            return
+        if opcode == 1:
+            stream.damage.append(struct.unpack('=iiii', data))
+        elif opcode == 3:
+            self.send(obj, 0)
+            self.by_object.pop(obj, None)
+            stream.frame = None
+            index = stream.target
+            width, height = stream.layout[:2]
+            rect = (0, 0, width, height) if stream.full else union(stream.damage, width, height)
+            stream.full = False
+            for other in range(len(stream.buffers)):
+                if other != index:
+                    stream.stale_damage.setdefault(other, []).append(rect)
+            stream.stale_damage[index] = []
+            stream.last_ready = index
+            stream.next_target = (index + 1) % len(stream.buffers)
+            stream.sequence += 1
+            try:
+                self.doorbell.ring(stream.buffers[index]['gem'], rect, stream.key,
+                                   stream.generation, stream.sequence)
+                stream.frames += 1
+            except OSError as error:
+                stream.drops += 1
+                stream.full = True
+                print(f'LIMEN_WINDOW_EXPORT_DOORBELL_FAILED:{stream.key}:{error}', file=sys.stderr, flush=True)
+            self.dirty = True
+            if stream.realloc:
+                self.allocate(stream)
+            else:
+                self.capture(stream)
+        elif opcode == 4:
+            reason, = struct.unpack('=I', data)
+            self.send(obj, 0)
+            self.by_object.pop(obj, None)
+            stream.frame = None
+            if reason == 2:
+                self.drop(stream, closed=True)
+            elif reason == 1 or stream.realloc:
+                self.allocate(stream)
+            else:
+                stream.drops += 1
+                stream.full = True
+                self.dirty = True
+                self.retry_at = time.monotonic() + 0.05
+
+    # Streams
+    def export(self, capture_id, key):
+        if not isinstance(capture_id, str) or not 0 < len(capture_id) <= 128 or (
+                capture_id.startswith('popup:') and not (
+                    capture_id[6:].isdigit() and 0 < int(capture_id[6:]) <= 0xffffffff)):
+            raise ValueError('Invalid app window capture id')
+        if capture_id in self.streams:
+            return
+        if len(self.streams) >= MAX_STREAMS or type(key) is not int or not 0 < key <= 0xffffffff:
+            raise ValueError('Too many app window streams')
+        stream = Stream(capture_id, key)
+        self.streams[capture_id] = stream
+        self.start(stream)
+
+    def start(self, stream):
+        if stream.capture_id.startswith('popup:'):
+            # X11 menus and tooltips; the compositor ends the source on unmap.
+            manager = self.globals.get('limen_toplevel_capture_manager_v1')
+            if manager is None:
+                return
+            stream.handle = 0
+            stream.source = self.alloc('source')
+            self.send(manager, 4, uint(stream.source) + uint(int(stream.capture_id[6:])))
+        else:
+            handle = next((h for h, identifier in self.ext.items()
+                           if identifier == stream.capture_id), None)
+            if handle is None:
+                return
+            stream.handle = handle
+            stream.source = self.alloc('source')
+            self.send(self.globals['ext_foreign_toplevel_image_capture_source_manager_v1'], 0,
+                      uint(stream.source) + uint(handle))
+        stream.session = self.alloc('session')
+        self.send(self.globals['ext_image_copy_capture_manager_v1'], 0,
+                  uint(stream.session) + uint(stream.source) + uint(0))
+        self.by_object[stream.session] = stream
+
+    def release_buffers(self, stream):
+        for entry in stream.buffers:
+            if entry.get('wl'):
+                self.send(entry['wl'], 0)
+                self.by_object.pop(entry['wl'], None)
+            if entry.get('gem'):
+                # The host may still be copying the last frame out of it.
+                self.doorbell.wait(entry['gem'])
+                self.doorbell.close_handle(entry['gem'])
+            self.gbm.free(entry['bo'], entry['fd'])
+            self.total_bytes -= entry['bytes']
+        stream.buffers = []
+        stream.layout = None
+        stream.last_ready = None
+
+    def allocate(self, stream):
+        stream.realloc = False
+        size = stream.constraints.get('size')
+        formats = stream.constraints.get('formats') or {}
+        self.release_buffers(stream)
+        self.dirty = True
+        if not size or not stream.constraints.get('device'):
+            return
+        width, height = size
+        if not (0 < width <= MAX_EDGE and 0 < height <= MAX_EDGE):
+            stream.drops += 1
+            return
+        stream.generation = (stream.generation + 1) & 0xffffffff or 1
+        for _ in range(2):
+            allocated = self.gbm.allocate(width, height, formats)
+            if allocated is None:
+                print(f'LIMEN_WINDOW_EXPORT_NO_FORMAT:{stream.key}', file=sys.stderr, flush=True)
+                self.release_buffers(stream)
+                return
+            bo, fd, fourcc, modifier, offset, stride = allocated
+            entry = dict(bo=bo, fd=fd, bytes=stride * height)
+            stream.buffers.append(entry)
+            self.total_bytes += entry['bytes']
+            if self.total_bytes > MAX_BYTES:
+                print(f'LIMEN_WINDOW_EXPORT_BUDGET:{stream.key}', file=sys.stderr, flush=True)
+                self.release_buffers(stream)
+                return
+            entry['gem'], entry['resource'] = self.doorbell.import_fd(fd)
+            params = self.alloc('params')
+            entry['params'] = params
+            self.by_object[params] = stream
+            self.send(self.globals['zwp_linux_dmabuf_v1'], 1, uint(params))
+            self.send_fd(params, 1, struct.pack('=5I', 0, offset, stride, modifier >> 32,
+                                                modifier & 0xffffffff), fd)
+            self.send(params, 2, struct.pack('=iiII', width, height, fourcc, 0))
+        stream.layout = (width, height, fourcc, stride)
+        stream.stale_damage = {i: [(0, 0, width, height)] for i in range(2)}
+        stream.next_target = 0
+        stream.full = True
+
+    def capture(self, stream):
+        """Queue the next damage-driven frame once the target is host-idle."""
+        if stream.frame is not None or stream.session is None or not stream.layout:
+            return
+        if not all(b.get('wl') for b in stream.buffers):
+            return
+        if stream.refresh and stream.last_ready is not None:
+            if not self.doorbell.idle(stream.buffers[stream.last_ready]['gem']):
+                self.retry_at = time.monotonic() + 0.004
+                return
+            width, height = stream.layout[:2]
+            stream.sequence += 1
+            self.doorbell.ring(stream.buffers[stream.last_ready]['gem'], (0, 0, width, height),
+                               stream.key, stream.generation, stream.sequence)
+            stream.frames += 1
+            self.dirty = True
+        stream.refresh = False
+        index = stream.next_target
+        entry = stream.buffers[index]
+        if not self.doorbell.idle(entry['gem']):
+            self.retry_at = time.monotonic() + 0.004
+            return
+        frame = self.alloc('frame')
+        stream.frame, stream.target, stream.damage = frame, index, []
+        self.by_object[frame] = stream
+        self.send(stream.session, 0, uint(frame))
+        self.send(frame, 1, uint(entry['wl']))
+        width, height = stream.layout[:2]
+        for x, y, w, h in stream.stale_damage.get(index) or [(0, 0, width, height)]:
+            self.send(frame, 2, struct.pack('=iiii', x, y, w, h))
+        self.send(frame, 3)
+
+    def drop(self, stream, closed=False):
+        if self.streams.get(stream.capture_id) is not stream:
+            return
+        if stream.frame is not None:
+            self.send(stream.frame, 0)
+            self.by_object.pop(stream.frame, None)
+        if stream.session is not None:
+            self.send(stream.session, 1)
+            self.by_object.pop(stream.session, None)
+        if stream.source is not None:
+            self.send(stream.source, 0)
+        self.release_buffers(stream)
+        del self.streams[stream.capture_id]
+        self.dirty = True
+
+    def control(self, message):
+        if 'export' in message:
+            self.export(message['export'], message.get('stream'))
+        elif 'unexport' in message:
+            stream = self.streams.get(message['unexport'])
+            if stream:
+                self.drop(stream)
+        elif 'refresh' in message:
+            stream = self.streams.get(message['refresh'])
+            if stream:
+                stream.refresh = True
+                self.capture(stream) if stream.frame is None else self.refresh_now(stream)
+
+    def refresh_now(self, stream):
+        """A frame is pending on the other buffer; re-ring the last finished one."""
+        if stream.last_ready is None:
+            return
+        entry = stream.buffers[stream.last_ready]
+        if not self.doorbell.idle(entry['gem']):
+            self.retry_at = time.monotonic() + 0.004
+            return
+        width, height = stream.layout[:2]
+        stream.sequence += 1
+        self.doorbell.ring(entry['gem'], (0, 0, width, height), stream.key,
+                           stream.generation, stream.sequence)
+        stream.frames += 1
+        stream.refresh = False
+        self.dirty = True
+
+    def write_state(self):
+        if not self.dirty:
+            return
+        self.dirty = False
+        state = dict(pid=os.getpid(), streams=[s for s in (stream.state() for stream in self.streams.values()) if s])
+        temporary = self.state_path.with_name(self.state_path.name + '.tmp')
+        temporary.write_text(json.dumps(state, separators=(',', ':')))
+        os.replace(temporary, self.state_path)
+
+    def run(self):
+        self.control_path.unlink(missing_ok=True)
+        control = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC)
+        control.bind(str(self.control_path))
+        self.write_state()
+        while True:
+            timeout = None
+            if self.retry_at is not None:
+                timeout = max(0, self.retry_at - time.monotonic())
+            readable = select.select([self.sock, control], [], [], timeout)[0]
+            if self.sock in readable:
+                self.read_events()
+            if control in readable:
+                data = control.recv(4096)
+                try:
+                    message = json.loads(data)
+                    if isinstance(message, dict):
+                        self.control(message)
+                except (ValueError, KeyError) as error:
+                    print(f'LIMEN_WINDOW_EXPORT_BAD_REQUEST:{error}', file=sys.stderr, flush=True)
+            if self.retry_at is not None and time.monotonic() >= self.retry_at:
+                self.retry_at = None
+                for stream in list(self.streams.values()):
+                    if stream.refresh and stream.frame is not None:
+                        self.refresh_now(stream)
+                    self.capture(stream)
+            self.write_state()
+
+
+def main():
+    libc = C.CDLL(None, use_errno=True)
+    libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
+    if os.getppid() == 1:
+        sys.exit(0)
+    node = '/dev/dri/renderD128'
+    gbm = Gbm(node)
+    # GBM's own context must keep the default name: create it first.
+    probe = gbm.lib.gbm_bo_create(gbm.device, 64, 64, FORMATS[0], GBM_RENDERING | GBM_LINEAR)
+    if probe:
+        gbm.lib.gbm_bo_destroy(probe)
+    # The VMM recognises the doorbell context by this name, taken from the
+    # thread at the doorbell file's first import.
+    libc.prctl(PR_SET_NAME, C.c_char_p(b'limen-wexport'), 0, 0, 0)
+    exporter = Exporter(node, gbm=gbm, doorbell=Doorbell(node), connect=False)
+    try:
+        exporter.connect()
+        exporter.run()
+    except OSError as error:
+        print(f'LIMEN_WINDOW_EXPORT_STOPPED:{error}', file=sys.stderr, flush=True)
+        sys.exit(1)
+    finally:
+        exporter.state_path.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    main()

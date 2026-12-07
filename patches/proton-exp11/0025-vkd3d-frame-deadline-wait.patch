@@ -1,0 +1,225 @@
+Use recent sleep overshoot for the VKD3D-Proton frame limiter.
+Base: ValveSoftware/vkd3d-proton 30b0eb9 plus Limen 0023.
+The existing waiter owns the estimator; limiter and visibility writers only invalidate it.
+
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -22,6 +22,7 @@
+ #include "vkd3d_win32.h"
+ #endif
+ #include "vkd3d_private.h"
++#include "limen_deadline_wait.h"
+ #include "vkd3d_timestamp_profiler.h"
+ 
+ static inline bool vkd3d_swapchain_present_mode_parse(const char *string, VkPresentModeKHR *present_mode)
+@@ -333,6 +334,9 @@
+         uint32_t heuristic_frame_count;
+ 
+         struct platform_sleep_state sleep_state;
++        bool deadline_wait_enabled;
++        uint64_t deadline_wait_generation;
++        struct limen_deadline_wait deadline_wait;
+     } frame_rate_limit;
+ 
+     struct
+@@ -1025,6 +1029,16 @@
+ }
+ #endif
+ 
++static void dxgi_vk_swap_chain_reset_deadline_wait(struct dxgi_vk_swap_chain *chain)
++{
++    if (!chain->frame_rate_limit.deadline_wait_enabled)
++        return;
++
++    pthread_mutex_lock(&chain->frame_rate_limit.lock);
++    ++chain->frame_rate_limit.deadline_wait_generation;
++    pthread_mutex_unlock(&chain->frame_rate_limit.lock);
++}
++
+ static bool dxgi_vk_swap_chain_present_is_occluded(struct dxgi_vk_swap_chain *chain, UINT flags)
+ {
+ #ifdef _WIN32
+@@ -1037,7 +1051,11 @@
+      * to avoid an expensive vkGetPhysicalDeviceSurfaceCapabilitiesKHR roundtrip on every present. */
+     if ((occlusion_state || (flags & DXGI_PRESENT_TEST)) && dxgi_vk_swap_chain_present_task_is_idle(chain))
+     {
+-        occlusion_state = dxgi_vk_swap_chain_is_occluded(chain);
++        uint32_t new_occlusion_state = dxgi_vk_swap_chain_is_occluded(chain);
++
++        if (occlusion_state != new_occlusion_state)
++            dxgi_vk_swap_chain_reset_deadline_wait(chain);
++        occlusion_state = new_occlusion_state;
+         vkd3d_atomic_uint32_store_explicit(&chain->present.is_occlusion_state, occlusion_state,
+                 vkd3d_memory_order_relaxed);
+     }
+@@ -1359,6 +1377,7 @@
+         {
+             chain->frame_rate_limit.target_interval_ns = target_interval_ns;
+             chain->frame_rate_limit.next_deadline_ns = 0;
++            ++chain->frame_rate_limit.deadline_wait_generation;
+             chain->frame_rate_limit.heuristic_frame_time_ns = 0;
+             chain->frame_rate_limit.heuristic_frame_count = 0;
+         }
+@@ -1369,6 +1388,8 @@
+             INFO("Disabling frame rate limit.\n");
+ 
+         chain->frame_rate_limit.enable = false;
++        if (chain->frame_rate_limit.target_interval_ns)
++            ++chain->frame_rate_limit.deadline_wait_generation;
+         chain->frame_rate_limit.target_interval_ns = 0;
+     }
+ 
+@@ -2117,6 +2138,7 @@
+     uint32_t i;
+ 
+     dxgi_vk_swap_chain_destroy_swapchain_in_present_task(chain);
++    dxgi_vk_swap_chain_reset_deadline_wait(chain);
+ 
+     /* Don't bother if we've observed ERROR_SURFACE_LOST. */
+     if (chain->present.is_surface_lost)
+@@ -3544,6 +3566,7 @@
+     static const uint32_t max_window_size = 128u;
+     static const uint32_t min_window_size = 8u;
+     uint64_t next_deadline_ns = 0;
++    bool adaptive_wait = chain->frame_rate_limit.deadline_wait_enabled;
+ 
+     pthread_mutex_lock(&chain->frame_rate_limit.lock);
+ 
+@@ -3591,6 +3614,11 @@
+         {
+             next_deadline_ns = chain->frame_rate_limit.next_deadline_ns;
+ 
++            if (adaptive_wait)
++                limen_deadline_wait_update(&chain->frame_rate_limit.deadline_wait,
++                        chain->frame_rate_limit.deadline_wait_generation,
++                        chain->frame_rate_limit.target_interval_ns, current_time_ns);
++
+             /* Each frame is assigned a time window [t0,t1) during which presentation is expected to
+              * complete, with its duration being equal to one frame interval. If a frame completes
+              * before t1, just advance the next frame's time window by one frame interval and sleep
+@@ -3620,13 +3648,44 @@
+      * platform's sleep function for durations longer than the threshold, which
+      * is an estimated error based on the timer interval and sleep duration. */
+     sleep_duration_ns = next_deadline_ns - current_time_ns;
+-    sleep_threshold_ns = sleep_state->sleep_threshold_ns + sleep_duration_ns / 6;
++    sleep_threshold_ns = adaptive_wait ? limen_deadline_wait_margin(&chain->frame_rate_limit.deadline_wait) :
++            sleep_state->sleep_threshold_ns + sleep_duration_ns / 6;
+ 
+     while (sleep_duration_ns > sleep_threshold_ns)
+     {
+-        dxgi_vk_swap_chain_platform_sleep_for_ns(sleep_state, sleep_duration_ns - sleep_threshold_ns);
++        uint64_t requested_ns = sleep_duration_ns - sleep_threshold_ns;
++        uint64_t sleep_start_ns = current_time_ns;
++
++        if (adaptive_wait)
++        {
++            sleep_start_ns = vkd3d_get_current_time_ns();
++            if (next_deadline_ns <= sleep_start_ns || next_deadline_ns - sleep_start_ns <= sleep_threshold_ns)
++            {
++                current_time_ns = sleep_start_ns;
++                break;
++            }
++
++            requested_ns = next_deadline_ns - sleep_start_ns - sleep_threshold_ns;
++#ifdef _WIN32
++            /* Match the actual duration passed to NtDelayExecution or Sleep. */
++            if (sleep_state->NtDelayExecution)
++                requested_ns -= requested_ns % 100;
++            else
++                requested_ns -= requested_ns % 1000000;
++            if (!requested_ns)
++            {
++                current_time_ns = sleep_start_ns;
++                break;
++            }
++#endif
++        }
++
++        dxgi_vk_swap_chain_platform_sleep_for_ns(sleep_state, requested_ns);
+ 
+         current_time_ns = vkd3d_get_current_time_ns();
++        if (adaptive_wait)
++            limen_deadline_wait_observe(&chain->frame_rate_limit.deadline_wait,
++                    current_time_ns - sleep_start_ns, requested_ns);
+         sleep_duration_ns = next_deadline_ns > current_time_ns ? next_deadline_ns - current_time_ns : 0;
+     }
+ 
+@@ -3908,6 +3967,10 @@
+ 
+     pthread_mutex_init(&chain->frame_rate_limit.lock, NULL);
+ 
++    chain->frame_rate_limit.deadline_wait_enabled =
++            !(vkd3d_get_env_var("LIMEN_DEADLINE_WAIT", env, sizeof(env)) && !strcmp(env, "0")) &&
++            !(vkd3d_get_env_var("LIMEN_VKD3D_DEADLINE_WAIT", env, sizeof(env)) && !strcmp(env, "0"));
++
+     if (vkd3d_get_env_var("VKD3D_FRAME_RATE", env, sizeof(env)))
+     {
+         target_frame_rate = strtod(env, NULL);
+diff --git a/libs/vkd3d/limen_deadline_wait.h b/libs/vkd3d/limen_deadline_wait.h
+new file mode 100644
+--- /dev/null
++++ b/libs/vkd3d/limen_deadline_wait.h
+@@ -0,0 +1,62 @@
++/* Deadline wait state, owned by the swapchain wait worker. */
++#ifndef LIMEN_DEADLINE_WAIT_H
++#define LIMEN_DEADLINE_WAIT_H
++
++#include <stdint.h>
++
++#define LIMEN_DEADLINE_CAP_NS 2000000u
++#define LIMEN_DEADLINE_SAFETY_NS 25000u
++
++struct limen_deadline_wait
++{
++    uint32_t overshoot_ns[32];
++    unsigned int next;
++    unsigned int count;
++    uint64_t generation;
++    uint64_t last_wait_ns;
++};
++
++static inline void limen_deadline_wait_update(struct limen_deadline_wait *wait,
++        uint64_t generation, uint64_t interval_ns, uint64_t now_ns)
++{
++    uint64_t timeout_ns = 4 * (interval_ns < 1000000000u ? interval_ns : 1000000000u);
++
++    if (timeout_ns < 100000000u)
++        timeout_ns = 100000000u;
++
++    if (wait->generation != generation || now_ns - wait->last_wait_ns > timeout_ns)
++        *wait = (struct limen_deadline_wait){0};
++
++    wait->generation = generation;
++    wait->last_wait_ns = now_ns;
++}
++
++static inline uint64_t limen_deadline_wait_margin(const struct limen_deadline_wait *wait)
++{
++    uint32_t overshoot_ns = 0;
++    unsigned int i;
++
++    if (!wait->count)
++        return LIMEN_DEADLINE_CAP_NS;
++
++    for (i = 0; i < wait->count; ++i)
++        if (overshoot_ns < wait->overshoot_ns[i])
++            overshoot_ns = wait->overshoot_ns[i];
++
++    return overshoot_ns + LIMEN_DEADLINE_SAFETY_NS < LIMEN_DEADLINE_CAP_NS ?
++        overshoot_ns + LIMEN_DEADLINE_SAFETY_NS : LIMEN_DEADLINE_CAP_NS;
++}
++
++static inline void limen_deadline_wait_observe(struct limen_deadline_wait *wait,
++        uint64_t elapsed_ns, uint64_t requested_ns)
++{
++    uint64_t overshoot_ns = elapsed_ns > requested_ns ? elapsed_ns - requested_ns : 0;
++
++    wait->overshoot_ns[wait->next] = overshoot_ns < LIMEN_DEADLINE_CAP_NS ?
++        overshoot_ns : LIMEN_DEADLINE_CAP_NS;
++    wait->next = (wait->next + 1) % 32;
++    if (wait->count < 32)
++        ++wait->count;
++}
++
++#endif

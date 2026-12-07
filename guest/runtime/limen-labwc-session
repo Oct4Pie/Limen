@@ -16,9 +16,6 @@ export DESKTOP_SESSION=limen
 export GTK_THEME=Adwaita:dark
 export LIBSEAT_BACKEND=seatd
 export WLR_BACKENDS=drm,libinput
-# wlroots' hardware cursor path does not emit a virtio-gpu cursor image in
-# this pilot. Keep the pointer in the composited scanout until that path works.
-export WLR_NO_HARDWARE_CURSORS=1
 export LANG=C.UTF-8
 unset DISPLAY WAYLAND_DISPLAY
 
@@ -62,6 +59,7 @@ shutdown_request="$XDG_RUNTIME_DIR/limen-desktop.shutdown"
 rm -f "$shutdown_request" "$XDG_RUNTIME_DIR/limen-desktop.ready"
 
 LIMEN_DESKTOP_SCALE=1
+LIMEN_APP_WINDOWS=off
 # Keep fullscreen buffers on the compositor path while the X11 flip stall is
 # unresolved. The opt-in arm remains available for correctness A/B checks.
 direct_scanout=0
@@ -74,7 +72,10 @@ for argument in $(cat /proc/cmdline); do
         limen.labwc_direct_scanout=0) direct_scanout=0 ;;
         limen.labwc_direct_scanout=1) direct_scanout=1 ;;
         limen.labwc_debug=1) labwc_debug=1 ;;
+        limen.stock_labwc=1) LIMEN_STOCK_LABWC=1 ;;
         limen.desktop_scale=2) LIMEN_DESKTOP_SCALE=2 ;;
+        limen.app_windows=off|limen.app_windows=drag-out|limen.app_windows=always)
+            LIMEN_APP_WINDOWS=${argument#*=} ;;
         limen.labwc_renderer=gles2|limen.labwc_renderer=virgl)
             export WLR_RENDERER=gles2 ;;
         limen.labwc_renderer=vulkan) export WLR_RENDERER=vulkan ;;
@@ -91,13 +92,15 @@ for argument in $(cat /proc/cmdline); do
 done
 if test "$direct_scanout" = 1; then
     export WLR_SCENE_DISABLE_DIRECT_SCANOUT=0
+    unset WLR_NO_HARDWARE_CURSORS
 else
     export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
+    export WLR_NO_HARDWARE_CURSORS=1
 fi
 echo "LIMEN_DESKTOP_DIRECT_SCANOUT:$direct_scanout:WLR_SCENE_DISABLE_DIRECT_SCANOUT=$WLR_SCENE_DISABLE_DIRECT_SCANOUT"
 printf 'LIMEN_DESKTOP_DIRECT_SCANOUT:%s:WLR_SCENE_DISABLE_DIRECT_SCANOUT=%s\n' \
     "$direct_scanout" "$WLR_SCENE_DISABLE_DIRECT_SCANOUT" >> "$log"
-export LIMEN_DESKTOP_SCALE
+export LIMEN_DESKTOP_SCALE LIMEN_APP_WINDOWS
 export LIMEN_DISPLAY_TELEMETRY="$XDG_RUNTIME_DIR/limen-app-frames.json"
 rm -f "$LIMEN_DISPLAY_TELEMETRY"
 if grep -qw limen.desktop_probe=1 /proc/cmdline; then
@@ -107,6 +110,12 @@ fi
 # Native Wayland clients receive output scale from labwc. Forcing toolkit
 # scale as well would make controls 4x on a 2x output.
 unset GDK_SCALE QT_SCALE_FACTOR
+# At 2x, Xwayland sees the output in pixels (patched wlroots) so Windows
+# games can pick the panel's real resolution; X11 clients scale themselves.
+unset LIMEN_XWAYLAND_NATIVE_SCALE STEAM_FORCE_DESKTOPUI_SCALING
+if test "$LIMEN_DESKTOP_SCALE" = 2 && ! grep -qw limen.xwayland_native=0 /proc/cmdline; then
+    export LIMEN_XWAYLAND_NATIVE_SCALE=2 STEAM_FORCE_DESKTOPUI_SCALING=2
+fi
 # X11 clients (Steam's UI, Wine games) look their cursor up by theme name
 # through Xwayland. The system default already inherits Adwaita through
 # Debian's x-cursor-theme alternative; name it here too for clients whose
@@ -121,14 +130,28 @@ else
 fi
 
 cd "$HOME"
+# App windows need the capture compositor's per-window copy protocols. It
+# runs in every mode so Always on Mac can start without a restart.
+labwc_command=labwc
+capture_root=/opt/limen/labwc-capture-unqualified
+if test "${LIMEN_STOCK_LABWC:-0}" != 1 && test -x "$capture_root/bin/labwc"; then
+    # Zink's lookup stays first; its children inherit the newer, ABI-compatible libs.
+    labwc_command="env LD_LIBRARY_PATH=${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$capture_root/lib/aarch64-linux-gnu $capture_root/bin/labwc"
+    echo LIMEN_DESKTOP_COMPOSITOR:capture
+else
+    echo LIMEN_DESKTOP_COMPOSITOR:default
+fi
+
 restart_count=0
+labwc_restart_limit=10
+session_uid=$(id -u)
 steam_was_running="$XDG_RUNTIME_DIR/limen-desktop.steam-running"
 rm -f "$steam_was_running"
 while :; do
     started=$(date +%s)
     bus_failed="$XDG_RUNTIME_DIR/limen-desktop.bus-failed"
     rm -f "$bus_failed"
-    labwc $(test "$labwc_debug" = 0 || echo -d) -C /etc/xdg/labwc >> "$log" 2>&1 &
+    $labwc_command $(test "$labwc_debug" = 0 || echo -d) -C /etc/xdg/labwc >> "$log" 2>&1 &
     labwc_pid=$!
     (
         trap - EXIT HUP INT TERM
@@ -137,9 +160,9 @@ while :; do
         while sleep 1; do
             # Xwayland belongs to labwc, so its clients lose their connection
             # on compositor restart. Remember whether Steam needs reopening.
-            if pgrep -u "$(id -u)" -x steam >/dev/null 2>&1; then
-                touch "$steam_was_running"
-            else
+            if pgrep -u "$session_uid" -x steam >/dev/null 2>&1; then
+                test -e "$steam_was_running" || : > "$steam_was_running"
+            elif test -e "$steam_was_running"; then
                 rm -f "$steam_was_running"
             fi
             bus_tick=$((bus_tick + 1))
@@ -186,6 +209,18 @@ while :; do
     fi
     if test $(($(date +%s) - started)) -ge 60; then restart_count=0; fi
     restart_count=$((restart_count + 1))
+    # A compositor that keeps dying within a minute of starting will not
+    # recover by itself. Stop after a bounded number of attempts and say so,
+    # but keep Linux and this session running: exiting would only make the
+    # outer supervisors start the same failing desktop again.
+    if test "$restart_count" -gt "$labwc_restart_limit"; then
+        echo "LIMEN_DESKTOP_FAILED:labwc-restart-limit:attempts=$labwc_restart_limit:status=$status" >&2
+        until test -e "$shutdown_request" || test -e /run/limen/control.shutdown; do
+            sleep 5 || :
+        done
+        echo LIMEN_DESKTOP_SHUTDOWN_REQUESTED
+        exit 0
+    fi
     delay=$((restart_count * 2))
     test "$delay" -le 30 || delay=30
     test "$restart_count" -le 15 || restart_count=15

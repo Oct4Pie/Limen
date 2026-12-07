@@ -1,0 +1,331 @@
+#!/usr/bin/python3
+"""Optional, per-launch cpuset experiment. Run the supervisor outside the game cgroup."""
+
+import fcntl
+import json
+import os
+import signal
+import stat
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+ROOT = Path('/sys/fs/cgroup/limen-workloads')
+INTERVAL = 2.0
+MAX_FEED_AGE = 3.0
+
+
+def emit(event, **fields):
+    try:
+        print('LIMEN_WORKER_GOVERNOR:' + json.dumps(dict(event=event, **fields)),
+              file=sys.stderr, flush=True)
+    except OSError:
+        pass
+
+
+def cpu_list(value):
+    cpus = set()
+    for item in value.split(','):
+        first, _, last = item.partition('-')
+        cpus.update(range(int(first), int(last or first) + 1))
+    return sorted(cpus)
+
+
+def fields(path):
+    return {key: int(value) for key, value in
+            (line.split() for line in path.read_text().splitlines())}
+
+
+def prepare():
+    """Root-only, called at desktop boot when the experiment marker exists."""
+    mount = ROOT.parent
+    if not (mount / 'cgroup.controllers').exists():
+        subprocess.run(['mount', '-t', 'cgroup2', 'cgroup2', str(mount)], check=True)
+    if 'cpuset' not in (mount / 'cgroup.controllers').read_text().split():
+        raise ValueError('cpuset is unavailable')
+    (mount / 'cgroup.subtree_control').write_text('+cpuset')
+    ROOT.mkdir(exist_ok=True)
+    (ROOT / 'cgroup.subtree_control').write_text('+cpuset')
+    (ROOT / 'desktop').mkdir(exist_ok=True)
+    # The desktop stays full-width in its own leaf. The player may
+    # create children and move their own processes between siblings
+    # only.
+    os.chown(ROOT, 1000, 1000)
+    os.chown(ROOT / 'cgroup.procs', 1000, 1000)
+    os.chown(ROOT / 'desktop/cgroup.procs', 1000, 1000)
+    emit('delegated', effective=(ROOT / 'cpuset.cpus.effective').read_text().strip())
+
+
+def snapshot(group):
+    threads = {}
+    for tid in sorted(map(int, (group / 'cgroup.threads').read_text().split())):
+        try:
+            task = Path('/proc') / str(tid)
+            birth = int((task / 'stat').read_text().rsplit(')', 1)[1].split()[19])
+            runtime, delay, _ = map(int, (task / 'schedstat').read_text().split())
+            status = (task / 'status').read_text().splitlines()
+            allowed = next(line.split()[1] for line in status if line.startswith('Cpus_allowed_list:'))
+            birth_after = int((task / 'stat').read_text().rsplit(')', 1)[1].split()[19])
+            if birth == birth_after:
+                threads[tid] = (birth, runtime, delay, allowed)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    some = next(line for line in (group / 'cpu.pressure').read_text().splitlines()
+                if line.startswith('some '))
+    return ((group / 'cpuset.cpus.effective').read_text().strip(),
+            fields(group / 'cpu.stat')['usage_usec'],
+            int(some.rsplit('total=', 1)[1]), threads)
+
+
+def read_delivery(path, token, now):
+    if path is None or not token:
+        return None
+    try:
+        # Atomic replacement by the relay keeps partial windows out of policy.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK)) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            row = json.loads(stream.read(4096))
+        if row['token'] != token or row['ready'] is not True:
+            return None
+        end = float(row['end_unix'])
+        if not 0 <= now - end <= MAX_FEED_AGE:
+            return None
+        duration = float(row['seconds'])
+        count = int(row['frames'])
+        cap = float(row['cap'])
+        p99 = float(row['p99_ms'])
+        scene = row['scene']
+        if not (1.7 <= duration <= 2.3 and count > 0 and
+                1 <= cap <= 1000 and 0 < p99 <= duration * 1000 and
+                isinstance(scene, str) and scene):
+            return None
+        return end, (scene, cap), count / duration, p99
+    except (OSError, TypeError, ValueError, KeyError, OverflowError):
+        return None
+
+
+class Policy:
+    def __init__(self, full):
+        self.full = full
+        self.budget = full
+        self.scene = None
+        self.windows = []
+        self.baseline = None
+        self.failed = False
+        self.trial = None
+
+    def update(self, delivery, cpu_ms, pressure, queue, coverage, mode):
+        scene = delivery[1] if delivery else None
+        if scene != self.scene or delivery is None:
+            self.scene = scene
+            self.windows.clear()
+            self.baseline = self.trial = None
+            self.failed = False
+            self.budget = self.full
+            return self.full, 'scene-change' if scene else 'delivery-unavailable'
+        _, (_, cap), fps, p99 = delivery
+        healthy = (0 <= pressure <= (0.02 if queue is not None else 0.01) and
+                   (queue is None or queue <= 0.05) and coverage >= 0.90 and
+                   fps >= cap * 0.98 and p99 <= 1.6 * 1000 / cap)
+        if self.baseline:
+            baseline_fps, baseline_p99, _ = self.baseline
+            healthy &= fps >= baseline_fps * 0.98 and p99 <= baseline_p99 * 1.05
+        if not healthy:
+            self.windows.clear()
+            if self.budget < self.full:
+                self.failed = True
+            self.budget = self.full
+            self.baseline = self.trial = None
+            return self.full, 'pressure-frame-tail-or-coverage'
+        self.windows.append((fps, p99, cpu_ms))
+        self.windows = self.windows[-3:]
+        if len(self.windows) < 3 or self.failed:
+            return self.budget, 'hold'
+        fps, p99, cpu_ms = map(statistics.median, zip(*self.windows))
+        if self.trial is not None and mode == 'apply':
+            if cpu_ms > self.trial * 0.95:
+                self.budget = self.full
+                self.windows.clear()
+                self.baseline = self.trial = None
+                self.failed = True
+                return self.full, 'no-guest-cpu-saving'
+            self.trial = None
+        if self.baseline is None:
+            self.baseline = (fps, p99, cpu_ms)
+        target = {8: 6, 6: 4}.get(self.budget, self.budget)
+        headroom = 0.65 if queue is not None else 0.50
+        if target < self.budget and cpu_ms * fps / 1000 <= target * headroom:
+            self.budget = target
+            self.windows.clear()
+            self.trial = cpu_ms
+            return target, 'trial' if mode == 'apply' else 'would-try'
+        return self.budget, 'hold'
+
+
+def restore(group):
+    # Restore explicitly from the parent's current grant.
+    (group / 'cpuset.cpus').write_text((ROOT / 'cpuset.cpus.effective').read_text())
+
+
+def monitor(child, group, full_cpus, mode, feed, token):
+    policy = Policy(len(full_cpus))
+    previous = snapshot(group)
+    then = time.monotonic()
+    last_delivery = 0
+    applied = len(full_cpus)
+    # /proc/<tid>/schedstat uses CONFIG_SCHED_INFO. CONFIG_SCHEDSTATS
+    # and its sysctl control separate scheduler-wide statistics.
+    schedinfo = Path('/proc/self/schedstat').is_file()
+    while child.poll() is None:
+        try:
+            return child.wait(timeout=INTERVAL)
+        except subprocess.TimeoutExpired:
+            pass
+        current = snapshot(group)
+        now = time.monotonic()
+        mask, used, stall, threads = current
+        if cpu_list((ROOT / 'cpuset.cpus.effective').read_text().strip()) != full_cpus:
+            raise ValueError('parent effective CPU mask changed')
+        delay_ns = runtime_ns = 0
+        for tid, (birth, runtime, delay, _) in threads.items():
+            old = previous[3].get(tid)
+            if old and old[0] == birth:
+                runtime_ns += max(0, runtime - old[1])
+                delay_ns += max(0, delay - old[2])
+        usec = used - previous[1]
+        elapsed = now - then
+        pressure = (stall - previous[2]) / (elapsed * 1e6)
+        queue = delay_ns / max(1, runtime_ns + delay_ns) if schedinfo else None
+        coverage = runtime_ns / max(1, usec * 1000)
+        delivery = read_delivery(feed, token, time.time())
+        if delivery and delivery[0] > last_delivery:
+            last_delivery = delivery[0]
+        elif delivery:
+            # The producer and sampler may wake in either order at a window
+            # boundary. A still-fresh repeat supplies no new evidence.
+            continue
+        else:
+            delivery = None
+        cpu_ms = usec / (1000 * elapsed * delivery[2]) if delivery else None
+        target, reason = policy.update(delivery, cpu_ms, pressure, queue, coverage, mode)
+        if mode == 'apply' and target != applied:
+            if target == len(full_cpus):
+                restore(group)
+            else:
+                (group / 'cpuset.cpus').write_text(','.join(map(str, full_cpus[:target])))
+            applied = target
+        after = (group / 'cpuset.cpus.effective').read_text().strip()
+        if cpu_list(after) != full_cpus[:applied]:
+            raise ValueError('effective CPU mask differs from requested budget')
+        emit('window', mode=mode, group=group.name, unix=time.time(), seconds=elapsed,
+             effective_before=mask, effective_after=after, budget=target, reason=reason,
+             tids={tid: values[3] for tid, values in threads.items()}, usage_usec=usec,
+             delivery_end_unix=delivery[0] if delivery else None,
+             scene=delivery[1][0] if delivery else None,
+             cap=delivery[1][1] if delivery else None,
+             cpu_ms_per_displayed_frame=cpu_ms, fps=delivery[2] if delivery else None,
+             p99_ms=delivery[3] if delivery else None, psi_some=pressure,
+             runnable_delay_ns=delay_ns if schedinfo else None,
+             runnable_delay_fraction=queue, schedstat_coverage=coverage)
+        previous, then = current, now
+    return child.returncode
+
+
+def supervise(command, server):
+    mode = os.environ.get('LIMEN_WORKER_GOVERNOR')
+    if mode not in ('shadow', 'apply'):
+        os.execvp(command[0], command)
+    group = None
+    stage = 'prefix-lock'
+    try:
+        # fd 9 is the launcher's existing prefix transaction lock. An
+        # experimental run needs exclusive ownership before starting Wine.
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stage = 'wineserver-wait'
+        env = dict(os.environ)
+        env['WINEPREFIX'] = str(Path(env['STEAM_COMPAT_DATA_PATH']) / 'pfx')
+        # Only the wait client can be timed out. Never kill a resident server.
+        subprocess.run([server, '-w'], env=env, timeout=3, check=True,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        stage = 'cpuset-create'
+        group = Path(tempfile.mkdtemp(prefix='game-', dir=ROOT))
+        full_cpus = cpu_list(snapshot(group)[0])
+        if full_cpus != cpu_list((ROOT / 'cpuset.cpus.effective').read_text().strip()):
+            raise ValueError('game did not inherit the delegated CPU mask')
+
+        def enter_group():
+            # The supervisor is single-threaded. Join before the exec, so
+            # every subsequent fork, clone and daemonization inherits it.
+            (group / 'cgroup.procs').write_text(str(os.getpid()))
+
+        stage = 'cpuset-enter'
+        child = subprocess.Popen(command, pass_fds=(9,), preexec_fn=enter_group)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        if group is not None:
+            try:
+                group.rmdir()
+            except OSError:
+                pass
+        # flock upgrades are non-atomic. The outer launcher must retain its
+        # shared lock even when the experiment cannot take ownership.
+        try:
+            fcntl.flock(9, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            emit('unavailable', reason='prefix-lock-unavailable')
+            return 1
+        emit('unavailable', stage=stage, reason=type(error).__name__,
+             errno=getattr(error, 'errno', None))
+        os.execvp(command[0], command)
+
+    def interrupt(signum, _frame):
+        try:
+            if mode == 'apply':
+                restore(group)
+        except OSError as error:
+            emit('restore-failed', errno=error.errno)
+        if child.poll() is None:
+            child.send_signal(signum)
+
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, interrupt)
+    emit('start', mode=mode, group=group.name, full_cpus=full_cpus, child=child.pid)
+    feed = os.environ.get('LIMEN_WORKER_GOVERNOR_FEED')
+    try:
+        status = monitor(child, group, full_cpus, mode, Path(feed) if feed else None,
+                         os.environ.get('LIMEN_WORKER_GOVERNOR_TOKEN'))
+    except (OSError, ValueError, KeyError, StopIteration) as error:
+        emit('monitor-stopped', reason=type(error).__name__, errno=getattr(error, 'errno', None))
+        status = None
+    finally:
+        if mode == 'apply':
+            try:
+                restore(group)
+            except OSError as error:
+                emit('restore-failed', errno=error.errno)
+    if status is None:
+        status = child.wait()
+    try:
+        group.rmdir()
+    except OSError as error:
+        # Wine can leave children behind. Leave them full-sized and log the
+        # group for later inspection. Never kill or migrate a process here.
+        emit('group-retained', group=group.name, errno=error.errno)
+    fcntl.flock(9, fcntl.LOCK_SH)
+    return status if status >= 0 else 128 - status
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--prepare']:
+        try:
+            prepare()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            emit('unavailable', reason='cpuset-delegation-failed')
+            raise SystemExit(1)
+    else:
+        raise SystemExit(supervise(sys.argv[2:], sys.argv[1]))

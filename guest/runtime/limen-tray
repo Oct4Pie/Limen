@@ -1,0 +1,363 @@
+#!/usr/bin/python3 -I
+"""Tray and notification host for the Mac menu bar and Notification Center.
+
+Owns org.kde.StatusNotifierWatcher and org.freedesktop.Notifications on the
+session bus. Keeps each tray item's title, icon and dbusmenu layout and the
+latest notifications in $XDG_RUNTIME_DIR/limen-tray.json, and performs the
+menu clicks and activations sent to limen-tray.sock.
+"""
+import base64
+import hashlib
+import json
+import os
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+import socket
+import sys
+import time
+
+try:
+    from gi.repository import Gio, GLib
+except ImportError:  # Host tests load the pure helpers only.
+    Gio = GLib = None
+
+_LOADER = SourceFileLoader('limen_app_identity',
+                           str(Path(__file__).with_name('limen-app-identity')))
+IDENTITY = module_from_spec(spec_from_loader(_LOADER.name, _LOADER))
+_LOADER.exec_module(IDENTITY)
+
+RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/1000'))
+STATE = RUNTIME / 'limen-tray.json'
+CONTROL = RUNTIME / 'limen-tray.sock'
+MAX_ITEMS = 16
+MAX_ICON = 64 * 1024
+MAX_MENU_ENTRIES = 64
+MAX_MENU_DEPTH = 4
+ICON_SIZE = 44  # 22 points at 2x
+ITEM = 'org.kde.StatusNotifierItem'
+MENU = 'com.canonical.dbusmenu'
+
+WATCHER_XML = '''<node><interface name="org.kde.StatusNotifierWatcher">
+<method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>
+<method name="RegisterStatusNotifierHost"><arg type="s" direction="in"/></method>
+<property name="RegisteredStatusNotifierItems" type="as" access="read"/>
+<property name="IsStatusNotifierHostRegistered" type="b" access="read"/>
+<property name="ProtocolVersion" type="i" access="read"/>
+<signal name="StatusNotifierItemRegistered"><arg type="s"/></signal>
+<signal name="StatusNotifierItemUnregistered"><arg type="s"/></signal>
+<signal name="StatusNotifierHostRegistered"/>
+</interface></node>'''
+
+NOTIFICATIONS_XML = '''<node><interface name="org.freedesktop.Notifications">
+<method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/>
+<arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+<arg type="as" direction="in"/><arg type="a{sv}" direction="in"/><arg type="i" direction="in"/>
+<arg type="u" direction="out"/></method>
+<method name="CloseNotification"><arg type="u" direction="in"/></method>
+<method name="GetCapabilities"><arg type="as" direction="out"/></method>
+<method name="GetServerInformation"><arg type="s" direction="out"/><arg type="s" direction="out"/>
+<arg type="s" direction="out"/><arg type="s" direction="out"/></method>
+<signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
+<signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
+</interface></node>'''
+MAX_NOTIFICATIONS = 8
+
+
+def notification(serial, notification_id, app_name, summary, body, hints, now):
+    """What the Mac shows; markup is dropped."""
+    def plain(text, limit):
+        out, depth = [], 0
+        for char in text:
+            if char == '<':
+                depth += 1
+            elif char == '>' and depth:
+                depth -= 1
+            elif not depth:
+                out.append(char)
+        return ''.join(out).replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')[:limit]
+    entry = hints.get('desktop-entry', '')
+    return {'serial': serial, 'id': notification_id, 'app': plain(app_name, 64),
+            'desktop_entry': entry if isinstance(entry, str) else '',
+            'summary': plain(summary, 256), 'body': plain(body, 1024), 'time': now}
+
+
+def label(text):
+    """dbusmenu marks mnemonics with _; __ is a literal underscore."""
+    return text.replace('__', '\0').replace('_', '').replace('\0', '_')
+
+
+def menu_entries(children, depth=0):
+    entries = []
+    for child in children[:MAX_MENU_ENTRIES]:
+        child = child.unpack() if hasattr(child, 'unpack') else child
+        entry_id, props, grandchildren = child
+        if not props.get('visible', True):
+            continue
+        entry = {'id': entry_id, 'label': label(props.get('label', ''))[:128],
+                 'enabled': bool(props.get('enabled', True))}
+        if props.get('type') == 'separator':
+            entry = {'id': entry_id, 'separator': True}
+        else:
+            toggle = props.get('toggle-type', '')
+            if toggle in ('checkmark', 'radio'):
+                entry['check'] = props.get('toggle-state', 0) == 1
+                entry['radio'] = toggle == 'radio'
+            if depth < MAX_MENU_DEPTH and grandchildren:
+                entry['children'] = menu_entries(grandchildren, depth + 1)
+        entries.append(entry)
+    return entries
+
+
+def pixmap_png(pixmaps):
+    """The ARGB32 pixmap closest to the menu bar size, as PNG."""
+    usable = [(w, h, bytes(data)) for w, h, data in pixmaps
+              if 0 < w <= 256 and 0 < h <= 256 and len(data) == w * h * 4]
+    if not usable:
+        return None
+    width, height, data = min(usable, key=lambda p: (p[0] < ICON_SIZE, abs(p[0] - ICON_SIZE)))
+    rows = []
+    for y in range(height):
+        row = bytearray()
+        for x in range(width):
+            a, r, g, b = data[(y * width + x) * 4:(y * width + x) * 4 + 4]
+            row += bytes((r, g, b, a))
+        rows.append(bytes(row))
+    return IDENTITY.png(width, height, rows)
+
+
+def icon_data(props):
+    name = props.get('IconName') or ''
+    theme_path = props.get('IconThemePath') or ''
+    if name:
+        for root in [Path(theme_path)] if theme_path else []:
+            for path in [*root.glob(f'**/{name}.png'), *root.glob(f'**/{name}.svg')][:1]:
+                return path.read_bytes() if path.stat().st_size <= MAX_ICON else None
+        path = IDENTITY.icon_file(name)
+        if path is None:
+            for root in IDENTITY.data_dirs():
+                for found in (root / 'icons/hicolor').glob(f'*/status/{name}.png'):
+                    path = found
+                    break
+        if path is not None and path.stat().st_size <= MAX_ICON:
+            return path.read_bytes()
+    pixmap = props.get('IconPixmap')
+    if pixmap:
+        data = pixmap_png(pixmap)
+        if data and len(data) <= MAX_ICON:
+            return data
+    return None
+
+
+class Item:
+    def __init__(self, tray, bus, path):
+        self.tray, self.bus, self.path = tray, bus, path
+        self.key = bus + path
+        self.props = {}
+        self.menu = []
+        self.subscriptions = [
+            tray.conn.signal_subscribe(bus, ITEM, None, path, None,
+                                       Gio.DBusSignalFlags.NONE, self.on_item_signal),
+        ]
+        self.refresh()
+
+    def call(self, path, interface, method, args, reply_type, callback=None):
+        self.tray.conn.call(self.bus, path, interface, method, args,
+                            GLib.VariantType(reply_type) if reply_type else None,
+                            Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
+                            self.reply(callback) if callback else None)
+
+    @staticmethod
+    def reply(callback):
+        def done(conn, result):
+            try:
+                callback(conn.call_finish(result).unpack())
+            except GLib.Error as error:
+                print(f'limen-tray: {error.message}', file=sys.stderr, flush=True)
+        return done
+
+    def on_item_signal(self, *_args):
+        self.refresh()
+
+    def refresh(self):
+        self.call(self.path, 'org.freedesktop.DBus.Properties', 'GetAll',
+                  GLib.Variant('(s)', (ITEM,)), '(a{sv})', self.on_props)
+
+    def on_props(self, reply):
+        props = reply[0]
+        menu_path = props.get('Menu')
+        if menu_path and menu_path != self.props.get('Menu'):
+            self.subscriptions.append(self.tray.conn.signal_subscribe(
+                self.bus, MENU, None, menu_path, None, Gio.DBusSignalFlags.NONE,
+                lambda *_args: self.refresh_menu()))
+        self.props = props
+        if menu_path:
+            self.call(menu_path, MENU, 'AboutToShow', GLib.Variant('(i)', (0,)), '(b)',
+                      lambda _reply: self.refresh_menu())
+        self.tray.changed()
+
+    def refresh_menu(self):
+        menu_path = self.props.get('Menu')
+        if menu_path:
+            self.call(menu_path, MENU, 'GetLayout', GLib.Variant('(iias)', (0, -1, [])),
+                      '(u(ia{sv}av))', self.on_layout)
+
+    def on_layout(self, reply):
+        _revision, (_root, _props, children) = reply
+        self.menu = menu_entries(children)
+        self.tray.changed()
+
+    def state(self):
+        icon = icon_data(self.props)
+        tooltip = self.props.get('ToolTip')
+        tip = ''
+        if tooltip and len(tooltip) >= 3:
+            tip = tooltip[2] or (tooltip[3] if len(tooltip) > 3 else '')
+        state = {'key': self.key, 'title': (self.props.get('Title') or self.props.get('Id') or '')[:64],
+                 'tooltip': (tip or '')[:256], 'status': (self.props.get('Status') or 'Active')[:16],
+                 'menu': self.menu}
+        if icon:
+            state['icon'] = base64.b64encode(icon).decode()
+            state['icon_id'] = hashlib.sha256(icon).hexdigest()[:16]
+        return state
+
+    def activate(self):
+        self.call(self.path, ITEM, 'Activate', GLib.Variant('(ii)', (0, 0)), None)
+
+    def click(self, entry_id):
+        menu_path = self.props.get('Menu')
+        if menu_path:
+            self.call(menu_path, MENU, 'Event',
+                      GLib.Variant('(isvu)', (entry_id, 'clicked', GLib.Variant('i', 0),
+                                              int(time.time()) & 0xffffffff)), None)
+
+    def close(self):
+        for subscription in self.subscriptions:
+            self.tray.conn.signal_unsubscribe(subscription)
+
+
+class Tray:
+    def __init__(self, conn):
+        self.conn = conn
+        self.items = {}
+        self.watches = {}
+        self.pending = False
+        self.notifications = []
+        self.serial = 0
+        node = Gio.DBusNodeInfo.new_for_xml(WATCHER_XML)
+        self.interface = node.interfaces[0]
+        conn.register_object('/StatusNotifierWatcher', self.interface,
+                             self.on_call, self.on_get, None)
+        self.notify_interface = Gio.DBusNodeInfo.new_for_xml(NOTIFICATIONS_XML).interfaces[0]
+        conn.register_object('/org/freedesktop/Notifications', self.notify_interface,
+                             self.on_notify_call, None, None)
+        self.write()
+
+    def on_notify_call(self, conn, _sender, _path, _interface, method, args, invocation):
+        if method == 'Notify':
+            app_name, replaces, _icon, summary, body, _actions, hints, _timeout = args.unpack()
+            self.serial += 1
+            notification_id = replaces or self.serial
+            self.notifications = [n for n in self.notifications if n['id'] != notification_id]
+            self.notifications.append(notification(self.serial, notification_id, app_name,
+                                                   summary, body, hints, time.time()))
+            self.notifications = self.notifications[-MAX_NOTIFICATIONS:]
+            self.changed()
+            invocation.return_value(GLib.Variant('(u)', (notification_id,)))
+        elif method == 'CloseNotification':
+            notification_id, = args.unpack()
+            self.notifications = [n for n in self.notifications if n['id'] != notification_id]
+            conn.emit_signal(None, '/org/freedesktop/Notifications', self.notify_interface.name,
+                             'NotificationClosed', GLib.Variant('(uu)', (notification_id, 3)))
+            self.changed()
+            invocation.return_value(None)
+        elif method == 'GetCapabilities':
+            invocation.return_value(GLib.Variant('(as)', (['body'],)))
+        else:
+            invocation.return_value(GLib.Variant('(ssss)', ('Limen', 'Limen', '1', '1.2')))
+
+    def on_call(self, conn, sender, _path, _interface, method, args, invocation):
+        if method == 'RegisterStatusNotifierItem':
+            service, = args.unpack()
+            bus, path = (sender, service) if service.startswith('/') else (service, '/StatusNotifierItem')
+            if bus + path not in self.items and len(self.items) < MAX_ITEMS:
+                self.items[bus + path] = Item(self, bus, path)
+                if bus not in self.watches:
+                    self.watches[bus] = Gio.bus_watch_name_on_connection(
+                        conn, bus, Gio.BusNameWatcherFlags.NONE, None, self.on_vanished)
+                conn.emit_signal(None, '/StatusNotifierWatcher', self.interface.name,
+                                 'StatusNotifierItemRegistered',
+                                 GLib.Variant('(s)', (bus + path,)))
+        invocation.return_value(None)
+
+    def on_get(self, _conn, _sender, _path, _interface, name):
+        if name == 'RegisteredStatusNotifierItems':
+            return GLib.Variant('as', list(self.items))
+        if name == 'IsStatusNotifierHostRegistered':
+            return GLib.Variant('b', True)
+        return GLib.Variant('i', 0)
+
+    def on_vanished(self, conn, bus):
+        for key in [key for key, item in self.items.items() if item.bus == bus]:
+            self.items.pop(key).close()
+            conn.emit_signal(None, '/StatusNotifierWatcher', self.interface.name,
+                             'StatusNotifierItemUnregistered', GLib.Variant('(s)', (key,)))
+        Gio.bus_unwatch_name(self.watches.pop(bus))
+        self.changed()
+
+    def changed(self):
+        # Coalesce bursts of property and layout updates.
+        if not self.pending:
+            self.pending = True
+            GLib.timeout_add(100, self.write)
+
+    def write(self):
+        self.pending = False
+        state = {'items': [item.state() for item in self.items.values()],
+                 'notifications': self.notifications}
+        temporary = STATE.with_suffix('.tmp')
+        temporary.write_text(json.dumps(state))
+        temporary.replace(STATE)
+        return False
+
+    def on_control(self, sock, _condition):
+        try:
+            message = json.loads(sock.recv(4096))
+            item = self.items.get(message.get('key'))
+            if item is not None:
+                if message.get('activate'):
+                    item.activate()
+                elif type(message.get('menu')) is int:
+                    item.click(message['menu'])
+        except (OSError, ValueError, AttributeError):
+            pass
+        return True
+
+
+def main():
+    conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    tray = Tray(conn)
+    CONTROL.unlink(missing_ok=True)
+    control = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    control.bind(str(CONTROL))
+    GLib.io_add_watch(control.fileno(), GLib.IO_IN, lambda *_: tray.on_control(control, None))
+
+    def acquired(*_args):
+        print('LIMEN_TRAY_READY', file=sys.stderr, flush=True)
+
+    def lost(*_args):
+        print('LIMEN_TRAY_NAME_TAKEN', file=sys.stderr, flush=True)
+        loop.quit()
+
+    Gio.bus_own_name_on_connection(conn, 'org.kde.StatusNotifierWatcher',
+                                   Gio.BusNameOwnerFlags.NONE, acquired, lost)
+    # Another notification server, if one starts first, keeps its name.
+    Gio.bus_own_name_on_connection(conn, 'org.freedesktop.Notifications',
+                                   Gio.BusNameOwnerFlags.NONE, None, None)
+    loop = GLib.MainLoop()
+    loop.run()
+    return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

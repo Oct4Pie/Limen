@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
 """Shared game/replay cache policy. Never put saves or prefixes under this root.
 
-The configurable 16 GiB high-water cleanup runs between launches and skips
+The configurable high-water cleanup (an eighth of the Linux disk, 2-16 GiB)
+runs between launches and skips
 leased namespaces; it is not a filesystem quota on a running driver. Mesa uses
 the same configured byte budget. Driver UUIDs/formats own compatibility, so changing
 an app's install path, worker PID or bundle location doesn't invalidate data.
@@ -30,8 +31,18 @@ DXVK_LIBRARIES = tuple(Path('/opt/limen/proton/files/lib/wine/dxvk') / arch / 'd
                        for arch in ('aarch64-windows', 'i386-windows'))
 
 
+def default_budget(env):
+    """An eighth of the Linux disk, 2-16 GiB: caches share the games' disk."""
+    try:
+        stats = os.statvfs(env.get('HOME', '/'))
+    except OSError:
+        return BUDGET
+    size = stats.f_blocks * (stats.f_frsize or stats.f_bsize)
+    return max(2 * 1024**3, min(BUDGET, size // 8)) // 1024**2 * 1024**2
+
+
 def cache_budget(env):
-    value = env.get('LIMEN_SHADER_CACHE_BUDGET_MB', str(BUDGET // 1024**2))
+    value = env.get('LIMEN_SHADER_CACHE_BUDGET_MB', str(default_budget(env) // 1024**2))
     if not re.fullmatch(r'[1-9][0-9]*', value):
         raise ValueError('LIMEN_SHADER_CACHE_BUDGET_MB must be a positive integer')
     return int(value) * 1024**2
@@ -357,6 +368,136 @@ def prune(base, budget=BUDGET):
     return total
 
 
+# FEX translation cache: one namespace per title, local to this disk only.
+# Translated code derives from the player's game files, so it is never
+# uploaded, downloaded or shared.
+FEX_CAPABILITY = Path('/opt/limen/proton/limen-fex-disk-cache')
+FEX_TITLE_BYTES = 1024**3
+
+
+def fex_root(env):
+    return Path(env.get('XDG_CACHE_HOME', str(Path(env['HOME']) / '.cache'))) / 'limen/fex/v1'
+
+
+def fex_budget(env):
+    """A thirty-second of the Linux disk, 1-4 GiB, shared by all titles."""
+    value = env.get('LIMEN_FEX_CACHE_BUDGET_MB')
+    if value is not None:
+        if not re.fullmatch(r'[1-9][0-9]*', value):
+            raise ValueError('LIMEN_FEX_CACHE_BUDGET_MB must be a positive integer')
+        return int(value) * 1024**2
+    try:
+        stats = os.statvfs(env.get('HOME', '/'))
+        size = stats.f_blocks * (stats.f_frsize or stats.f_bsize)
+    except OSError:
+        size = 0
+    return max(1024**3, min(4 * 1024**3, size // 32)) // 1024**2 * 1024**2
+
+
+def fex_title_cap(budget):
+    # At least two titles fit; FEX's own default (1 GiB) is the ceiling.
+    return min(FEX_TITLE_BYTES, budget // 2) // 1024**2 * 1024**2
+
+
+def fex_mode(cmdline=None):
+    if cmdline is None:
+        try:
+            cmdline = Path('/proc/cmdline').read_text()
+        except OSError:
+            cmdline = ''
+    for word in cmdline.split():
+        if word.startswith('limen.fex_cache='):
+            return word.partition('=')[2]
+    return 'disabled'
+
+
+def namespace_bytes(directory):
+    return sum(p.lstat().st_size for p in directory.rglob('*') if p.is_file() and not p.is_symlink())
+
+
+def fex_main_files(directory):
+    return [p for p in directory.glob('*/RWCacheDB_*.foz')
+            if not p.name.endswith('_idx.foz') and p.is_file() and not p.is_symlink()]
+
+
+def fex_environment(env, appid, program, cmdline=None, capability=FEX_CAPABILITY):
+    """Select the title's persistent namespace; leave every other mode alone."""
+    if fex_mode(cmdline) != 'persistent':
+        return {}
+    if not capability.is_file():
+        print('LIMEN_FEX_CACHE:persistent-unsupported:runtime-fex-lacks-checked-disk-cache', file=sys.stderr)
+        return {}
+    title = title_id(appid, program)
+    directory = fex_root(env) / title
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    budget = fex_budget(env)
+    cap = fex_title_cap(budget)
+    warm = bool(fex_main_files(directory))
+    print(f'LIMEN_FEX_CACHE:title={title}:state={"warm" if warm else "cold"}:'
+          f'bytes={namespace_bytes(directory)}:title-cap={cap}:budget={budget}:path={directory}', file=sys.stderr)
+    # The Windows bridges open the database with CreateFileA, so they need a
+    # DOS path; Proton prefixes map Z: to /. FEX appends the bucket directory.
+    return dict(FEX_DISKCACHE='1', FEX_DISKCACHEPATH='Z:' + str(directory).replace('/', '\\') + '\\',
+                FEX_DISKCACHEMAXFILESIZE=str(cap), LIMEN_FEX_CACHE_ROOT=str(directory))
+
+
+def prune_fex(base, budget, keep=None):
+    """Evict whole inactive title namespaces, oldest use first."""
+    entries = []
+    for title in base.iterdir():
+        if title.is_symlink() or not title.is_dir() or not title.name.startswith(('steam-', 'portable-')):
+            continue
+        entries.append((title.stat().st_mtime_ns, title, namespace_bytes(title)))
+    total = sum(entry[2] for entry in entries)
+    for _, title, size in sorted(entries):
+        if total <= budget:
+            break
+        if keep is not None and title == keep:
+            continue
+        with (title / '.lease').open('a') as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            shutil.rmtree(title)
+            total -= size
+            print(f'LIMEN_FEX_CACHE_EVICTED:path={title}:bytes={size}', file=sys.stderr)
+    return total
+
+
+def lease_fex_namespace(env):
+    directory = Path(env['LIMEN_FEX_CACHE_ROOT'])
+    base = fex_root(env)
+    if directory.parent != base:
+        raise ValueError('FEX cache namespace is outside the cache root')
+    budget = fex_budget(env)
+    cap = int(env.get('FEX_DISKCACHEMAXFILESIZE', str(fex_title_cap(budget))))
+    base.mkdir(parents=True, exist_ok=True)
+    with (base / '.cleanup.lock').open('a') as cleanup:
+        fcntl.flock(cleanup, fcntl.LOCK_EX)
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lease = (directory / '.lease').open('a')
+        # FEX stops adding records once a database reaches its cap. When no
+        # other launch holds the title, start it over instead of freezing it.
+        if any(p.stat().st_size + 64 * 1024 >= cap for p in fex_main_files(directory)):
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                size = namespace_bytes(directory)
+                for child in directory.iterdir():
+                    if child.name != '.lease':
+                        shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
+                print(f'LIMEN_FEX_CACHE_RESET:reason=full:path={directory}:bytes={size}', file=sys.stderr)
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        os.utime(directory)
+        total = prune_fex(base, budget, keep=directory)
+        if total > budget:
+            print(f'LIMEN_FEX_CACHE_BUDGET:active-bytes={total}:high-water={budget}:cleanup-deferred', file=sys.stderr)
+    return lease
+
+
 def lease_namespace(env):
     directory = Path(env['LIMEN_SHADER_CACHE_ROOT'])
     base = root(env)
@@ -379,12 +520,15 @@ def lease_namespace(env):
 
 
 def execute(env, command):
-    if not env.get('LIMEN_SHADER_CACHE_ROOT'):
-        os.execvpe(command[0], command, env)
-    lease = lease_namespace(env)
-    # Keep the lease until the launched process and its children exit. exec
+    leases = []
+    if env.get('LIMEN_SHADER_CACHE_ROOT'):
+        leases.append(lease_namespace(env))
+    if env.get('LIMEN_FEX_CACHE_ROOT'):
+        leases.append(lease_fex_namespace(env))
+    # Keep the leases until the launched process and its children exit. exec
     # preserves Steam's control/shared-memory descriptors and signal semantics.
-    os.set_inheritable(lease.fileno(), True)
+    for lease in leases:
+        os.set_inheritable(lease.fileno(), True)
     os.execvpe(command[0], command, env)
 
 
@@ -1794,6 +1938,13 @@ def precompile_leased(appid, env):
         except UnsupportedDeviceProfile as error:
             retire_unsupported_recording(job, appid, env, str(error))
             continue
+        except subprocess.CalledProcessError as error:
+            # The game has its own renderer context: a replay that stops early
+            # (crash, hang, lost replay context) costs only cache coverage.
+            print(f'LIMEN_SHADER_PRECOMPILE:replay-failed:exit={error.returncode}:'
+                  f'replay-set={index}/{len(jobs)}:launching-with-partial-cache',
+                  file=sys.stderr, flush=True)
+            return
         if not finished:
             print(f'LIMEN_SHADER_PRECOMPILE:budget-reached:seconds={budget}:'
                   f'replay-set={index}/{len(jobs)}:launching-with-partial-cache',
@@ -1821,8 +1972,9 @@ class UnsupportedDeviceProfile(Exception):
 def run_within(command, env, deadline, *, exact_profile=False):
     """Run one replay set; False when the launch budget ran out first.
 
-    A replay failure still stops the launch. At the budget the replay's whole
-    process group is stopped (TERM, then KILL) and the launch continues.
+    A failed replay raises CalledProcessError; the caller launches with the
+    partial cache, as at the budget. At the budget the replay's whole process
+    group is stopped (TERM, then KILL) and the launch continues.
 
     With exact_profile the replayer's log is also read for its report that
     this device lacks a feature the recording's device had; that failure
@@ -1895,7 +2047,11 @@ if __name__ == '__main__':
         elif sys.argv[1] == 'replay-apis':
             print(replay_apis(os.environ, sys.argv[2]))
         elif sys.argv[1] == 'environment':
-            for key, value in environment(os.environ, sys.argv[2], sys.argv[3], sys.argv[4] == '1').items():
+            values = environment(os.environ, sys.argv[2], sys.argv[3], sys.argv[4] == '1')
+            # Shader replays run native code, and a driver probe isn't a game.
+            if sys.argv[4] != '1' and os.environ.get('LIMEN_STEAM_DRIVER_PROBE') != '1':
+                values.update(fex_environment(os.environ, sys.argv[2], sys.argv[3]))
+            for key, value in values.items():
                 print('export ' + key + '=' + shlex.quote(value))
         elif sys.argv[1] == 'replay':
             replay(sys.argv[2], sys.argv[3:])

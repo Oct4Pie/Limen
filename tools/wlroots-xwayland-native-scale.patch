@@ -1,0 +1,525 @@
+diff --color -ruN a/include/util/client_scale.h b/include/util/client_scale.h
+--- a/include/util/client_scale.h	1969-12-31 16:00:00
++++ b/include/util/client_scale.h	2026-11-30 21:20:45
+@@ -0,0 +1,15 @@
++#ifndef UTIL_CLIENT_SCALE_H
++#define UTIL_CLIENT_SCALE_H
++
++#include <stdint.h>
++#include <wayland-server-core.h>
++
++/* Integer scale for Xwayland from LIMEN_XWAYLAND_NATIVE_SCALE, or 1. X11
++ * clients then draw at output pixel density: X coordinates are physical
++ * pixels and wlroots converts them at the protocol boundary. */
++int32_t xwayland_native_scale(void);
++
++void client_scale_set(struct wl_client *client, int32_t scale);
++int32_t client_scale_get(const struct wl_client *client);
++
++#endif
+diff --color -ruN a/include/wlr/xwayland/xwayland.h b/include/wlr/xwayland/xwayland.h
+--- a/include/wlr/xwayland/xwayland.h	2025-05-15 01:47:57
++++ b/include/wlr/xwayland/xwayland.h	2026-11-30 21:21:23
+@@ -137,6 +137,9 @@
+ 
+ 	int16_t x, y;
+ 	uint16_t width, height;
++	// Geometry in X pixels when LIMEN_XWAYLAND_NATIVE_SCALE > 1.
++	int16_t x11_x, x11_y;
++	uint16_t x11_width, x11_height;
+ 	bool override_redirect;
+ 	float opacity;
+ 
+diff --color -ruN a/types/seat/wlr_seat_pointer.c b/types/seat/wlr_seat_pointer.c
+--- a/types/seat/wlr_seat_pointer.c	2025-05-15 01:47:57
++++ b/types/seat/wlr_seat_pointer.c	2026-11-30 21:20:45
+@@ -6,6 +6,7 @@
+ #include <wlr/types/wlr_compositor.h>
+ #include <wlr/util/log.h>
+ #include "types/wlr_seat.h"
++#include "util/client_scale.h"
+ 
+ static void default_pointer_enter(struct wlr_seat_pointer_grab *grab,
+ 		struct wlr_surface *surface, double sx, double sy) {
+@@ -182,6 +183,7 @@
+ 	// enter the current surface
+ 	if (client != NULL && surface != NULL) {
+ 		uint32_t serial = wlr_seat_client_next_serial(client);
++		int32_t client_scale = client_scale_get(client->client);
+ 		struct wl_resource *resource;
+ 		wl_resource_for_each(resource, &client->pointers) {
+ 			if (wlr_seat_client_from_pointer_resource(resource) == NULL) {
+@@ -189,7 +191,8 @@
+ 			}
+ 
+ 			wl_pointer_send_enter(resource, serial, surface->resource,
+-				wl_fixed_from_double(sx), wl_fixed_from_double(sy));
++				wl_fixed_from_double(sx * client_scale),
++				wl_fixed_from_double(sy * client_scale));
+ 			pointer_send_frame(resource);
+ 		}
+ 	}
+@@ -245,6 +248,11 @@
+ 	wl_fixed_t sy_fixed = wl_fixed_from_double(sy);
+ 	if (wl_fixed_from_double(wlr_seat->pointer_state.sx) != sx_fixed ||
+ 			wl_fixed_from_double(wlr_seat->pointer_state.sy) != sy_fixed) {
++		int32_t client_scale = client_scale_get(client->client);
++		if (client_scale > 1) {
++			sx_fixed = wl_fixed_from_double(sx * client_scale);
++			sy_fixed = wl_fixed_from_double(sy * client_scale);
++		}
+ 		struct wl_resource *resource;
+ 		wl_resource_for_each(resource, &client->pointers) {
+ 			if (wlr_seat_client_from_pointer_resource(resource) == NULL) {
+@@ -564,8 +572,9 @@
+ 
+ 	// Send an enter event if there is a focused client/surface stored
+ 	if (focused_client == seat_client && focused_surface != NULL) {
+-		double sx = seat_client->seat->pointer_state.sx;
+-		double sy = seat_client->seat->pointer_state.sy;
++		int32_t client_scale = client_scale_get(seat_client->client);
++		double sx = seat_client->seat->pointer_state.sx * client_scale;
++		double sy = seat_client->seat->pointer_state.sy * client_scale;
+ 
+ 		uint32_t serial = wlr_seat_client_next_serial(focused_client);
+ 		struct wl_resource *resource;
+diff --color -ruN a/types/wlr_compositor.c b/types/wlr_compositor.c
+--- a/types/wlr_compositor.c	2025-05-15 01:47:57
++++ b/types/wlr_compositor.c	2026-11-30 21:20:45
+@@ -14,6 +14,7 @@
+ #include "types/wlr_region.h"
+ #include "types/wlr_subcompositor.h"
+ #include "util/array.h"
++#include "util/client_scale.h"
+ #include "util/time.h"
+ 
+ #define COMPOSITOR_VERSION 6
+@@ -206,7 +207,40 @@
+ 		}
+ 	}
+ 
+-	if (!pending->viewport.has_src &&
++	int32_t native_scale = client_scale_get(wl_resource_get_client(surface->resource));
++	if (native_scale > 1 && surface->role != NULL &&
++			(strcmp(surface->role->name, "wl_pointer-cursor") == 0 ||
++			strcmp(surface->role->name, "wp_tablet_tool-cursor") == 0)) {
++		native_scale = 1;
++	}
++	if (native_scale > 1) {
++		if (surface->current.scale != native_scale) {
++			pending->committed |= WLR_SURFACE_STATE_SCALE;
++		}
++		pending->scale = native_scale;
++		if (pending->committed & WLR_SURFACE_STATE_VIEWPORT) {
++			if (pending->viewport.has_src) {
++				pending->viewport.src.x /= native_scale;
++				pending->viewport.src.y /= native_scale;
++				pending->viewport.src.width /= native_scale;
++				pending->viewport.src.height /= native_scale;
++			}
++			if (pending->viewport.has_dst) {
++				pending->viewport.dst_width =
++					(pending->viewport.dst_width + native_scale - 1) / native_scale;
++				pending->viewport.dst_height =
++					(pending->viewport.dst_height + native_scale - 1) / native_scale;
++			}
++		}
++		if (pending->committed & WLR_SURFACE_STATE_INPUT_REGION) {
++			wlr_region_scale(&pending->input, &pending->input, 1.0f / native_scale);
++		}
++		if (pending->committed & WLR_SURFACE_STATE_OPAQUE_REGION) {
++			wlr_region_scale(&pending->opaque, &pending->opaque, 1.0f / native_scale);
++		}
++	}
++
++	if (native_scale == 1 && !pending->viewport.has_src &&
+ 			(pending->buffer_width % pending->scale != 0 ||
+ 			pending->buffer_height % pending->scale != 0)) {
+ 		// TODO: send WL_SURFACE_ERROR_INVALID_SIZE error to cursor surfaces
+diff --color -ruN a/types/wlr_pointer_constraints_v1.c b/types/wlr_pointer_constraints_v1.c
+--- a/types/wlr_pointer_constraints_v1.c	2025-05-15 01:47:57
++++ b/types/wlr_pointer_constraints_v1.c	2026-11-30 21:20:45
+@@ -8,6 +8,8 @@
+ #include <wlr/types/wlr_pointer_constraints_v1.h>
+ #include <wlr/util/box.h>
+ #include <wlr/util/log.h>
++#include <wlr/util/region.h>
++#include "util/client_scale.h"
+ 
+ static const struct zwp_locked_pointer_v1_interface locked_pointer_impl;
+ static const struct zwp_confined_pointer_v1_interface confined_pointer_impl;
+@@ -83,6 +85,11 @@
+ 	if (region_resource) {
+ 		const pixman_region32_t *region = wlr_region_from_resource(region_resource);
+ 		pixman_region32_copy(&constraint->pending.region, region);
++		int32_t s = client_scale_get(client);
++		if (s > 1) {
++			wlr_region_scale(&constraint->pending.region,
++				&constraint->pending.region, 1.0f / s);
++		}
+ 	}
+ 
+ 	constraint->pending.committed |= WLR_POINTER_CONSTRAINT_V1_STATE_REGION;
+@@ -97,8 +104,9 @@
+ 	}
+ 
+ 	constraint->pending.cursor_hint.enabled = true;
+-	constraint->pending.cursor_hint.x = wl_fixed_to_double(x);
+-	constraint->pending.cursor_hint.y = wl_fixed_to_double(y);
++	int32_t s = client_scale_get(client);
++	constraint->pending.cursor_hint.x = wl_fixed_to_double(x) / s;
++	constraint->pending.cursor_hint.y = wl_fixed_to_double(y) / s;
+ 	constraint->pending.committed |= WLR_POINTER_CONSTRAINT_V1_STATE_CURSOR_HINT;
+ }
+ 
+@@ -268,6 +276,11 @@
+ 	if (region_resource) {
+ 		pixman_region32_copy(&constraint->current.region,
+ 			wlr_region_from_resource(region_resource));
++		int32_t s = client_scale_get(wl_resource_get_client(region_resource));
++		if (s > 1) {
++			wlr_region_scale(&constraint->current.region,
++				&constraint->current.region, 1.0f / s);
++		}
+ 		update_region(constraint);
+ 	}
+ 
+diff --color -ruN a/types/wlr_relative_pointer_v1.c b/types/wlr_relative_pointer_v1.c
+--- a/types/wlr_relative_pointer_v1.c	2025-05-15 01:47:57
++++ b/types/wlr_relative_pointer_v1.c	2026-11-30 21:20:45
+@@ -7,6 +7,7 @@
+ #include <wlr/types/wlr_seat.h>
+ #include <wlr/util/log.h>
+ #include "relative-pointer-unstable-v1-protocol.h"
++#include "util/client_scale.h"
+ 
+ #define RELATIVE_POINTER_MANAGER_VERSION 1
+ 
+@@ -201,9 +202,10 @@
+ 			continue;
+ 		}
+ 
++		double s = client_scale_get(seat_client->client);
+ 		zwp_relative_pointer_v1_send_relative_motion(pointer->resource,
+ 			(uint32_t)(time_usec >> 32), (uint32_t)time_usec,
+-			wl_fixed_from_double(dx), wl_fixed_from_double(dy),
+-			wl_fixed_from_double(dx_unaccel), wl_fixed_from_double(dy_unaccel));
++			wl_fixed_from_double(dx * s), wl_fixed_from_double(dy * s),
++			wl_fixed_from_double(dx_unaccel * s), wl_fixed_from_double(dy_unaccel * s));
+ 	}
+ }
+diff --color -ruN a/types/wlr_xdg_output_v1.c b/types/wlr_xdg_output_v1.c
+--- a/types/wlr_xdg_output_v1.c	2025-05-15 01:47:57
++++ b/types/wlr_xdg_output_v1.c	2026-11-30 21:20:45
+@@ -6,6 +6,7 @@
+ #include <wlr/types/wlr_xdg_output_v1.h>
+ #include <wlr/util/log.h>
+ #include "xdg-output-unstable-v1-protocol.h"
++#include "util/client_scale.h"
+ 
+ #define OUTPUT_MANAGER_VERSION 3
+ #define OUTPUT_DONE_DEPRECATED_SINCE_VERSION 3
+@@ -26,10 +27,11 @@
+ 
+ static void output_send_details(struct wlr_xdg_output_v1 *xdg_output,
+ 		struct wl_resource *resource) {
++	int32_t s = client_scale_get(wl_resource_get_client(resource));
+ 	zxdg_output_v1_send_logical_position(resource,
+-		xdg_output->x, xdg_output->y);
++		xdg_output->x * s, xdg_output->y * s);
+ 	zxdg_output_v1_send_logical_size(resource,
+-		xdg_output->width, xdg_output->height);
++		xdg_output->width * s, xdg_output->height * s);
+ 	if (wl_resource_get_version(resource) < OUTPUT_DONE_DEPRECATED_SINCE_VERSION) {
+ 		zxdg_output_v1_send_done(resource);
+ 	}
+diff --color -ruN a/util/client_scale.c b/util/client_scale.c
+--- a/util/client_scale.c	1969-12-31 16:00:00
++++ b/util/client_scale.c	2026-11-30 21:20:45
+@@ -0,0 +1,24 @@
++#include <stdlib.h>
++#include "util/client_scale.h"
++
++static struct wl_client *scaled_client = NULL;
++static int32_t scaled_scale = 1;
++
++int32_t xwayland_native_scale(void) {
++	static int32_t scale = 0;
++	if (scale == 0) {
++		const char *env = getenv("LIMEN_XWAYLAND_NATIVE_SCALE");
++		int value = env != NULL ? atoi(env) : 1;
++		scale = value >= 1 && value <= 4 ? value : 1;
++	}
++	return scale;
++}
++
++void client_scale_set(struct wl_client *client, int32_t scale) {
++	scaled_client = scale > 1 ? client : NULL;
++	scaled_scale = scale > 1 ? scale : 1;
++}
++
++int32_t client_scale_get(const struct wl_client *client) {
++	return client != NULL && client == scaled_client ? scaled_scale : 1;
++}
+diff --color -ruN a/util/meson.build b/util/meson.build
+--- a/util/meson.build	2025-05-15 01:47:57
++++ b/util/meson.build	2026-11-30 21:20:45
+@@ -2,6 +2,7 @@
+ 	'addon.c',
+ 	'array.c',
+ 	'box.c',
++	'client_scale.c',
+ 	'env.c',
+ 	'global.c',
+ 	'log.c',
+diff --color -ruN a/xwayland/selection/dnd.c b/xwayland/selection/dnd.c
+--- a/xwayland/selection/dnd.c	2025-05-15 01:47:57
++++ b/xwayland/selection/dnd.c	2026-11-30 21:21:37
+@@ -6,6 +6,7 @@
+ #include <wlr/types/wlr_data_device.h>
+ #include <wlr/util/log.h>
+ #include <xcb/xfixes.h>
++#include "util/client_scale.h"
+ #include "xwayland/xwm.h"
+ #include "xwayland/selection.h"
+ 
+@@ -290,8 +291,10 @@
+ 		return; // No xwayland surface focused
+ 	}
+ 
+-	xwm_dnd_send_position(xwm, event->time, surface->x + (int16_t)event->sx,
+-		surface->y + (int16_t)event->sy);
++	int32_t s = xwayland_native_scale();
++	xwm_dnd_send_position(xwm, event->time,
++		surface->x11_x + (int16_t)(event->sx * s),
++		surface->x11_y + (int16_t)(event->sy * s));
+ }
+ 
+ static void seat_handle_drag_drop(struct wl_listener *listener, void *data) {
+diff --color -ruN a/xwayland/server.c b/xwayland/server.c
+--- a/xwayland/server.c	2025-05-15 01:47:57
++++ b/xwayland/server.c	2026-11-30 21:20:45
+@@ -16,6 +16,7 @@
+ #include <wlr/xwayland.h>
+ #include "config.h"
+ #include "sockets.h"
++#include "util/client_scale.h"
+ 
+ static void safe_close(int fd) {
+ 	if (fd >= 0) {
+@@ -150,6 +151,7 @@
+ 
+ 	if (server->client) {
+ 		wl_list_remove(&server->client_destroy.link);
++		client_scale_set(NULL, 1);
+ 		wl_client_destroy(server->client);
+ 	}
+ 	if (server->pipe_source) {
+@@ -204,6 +206,7 @@
+ 	}
+ 
+ 	// Don't call client destroy: it's being destroyed already
++	client_scale_set(NULL, 1);
+ 	server->client = NULL;
+ 	wl_list_remove(&server->client_destroy.link);
+ 
+@@ -226,6 +229,7 @@
+ 
+ 	// Don't call client destroy: the display is being destroyed, it's too late
+ 	if (server->client) {
++		client_scale_set(NULL, 1);
+ 		server->client = NULL;
+ 		wl_list_remove(&server->client_destroy.link);
+ 	}
+@@ -356,6 +360,7 @@
+ 	}
+ 
+ 	server->wl_fd[0] = -1; /* not ours anymore */
++	client_scale_set(server->client, xwayland_native_scale());
+ 
+ 	server->client_destroy.notify = handle_client_destroy;
+ 	wl_client_add_destroy_listener(server->client, &server->client_destroy);
+diff --color -ruN a/xwayland/xwm.c b/xwayland/xwm.c
+--- a/xwayland/xwm.c	2025-05-15 01:47:57
++++ b/xwayland/xwm.c	2026-11-30 21:21:23
+@@ -14,8 +14,38 @@
+ #include <xcb/render.h>
+ #include <xcb/res.h>
+ #include <xcb/xfixes.h>
++#include "util/client_scale.h"
+ #include "xwayland/xwm.h"
+ 
++static int32_t x11_to_logical(int32_t value) {
++	int32_t s = xwayland_native_scale();
++	if (s == 1) {
++		return value;
++	}
++	return value >= 0 ? (value + s / 2) / s : -((-value + s / 2) / s);
++}
++
++// Keep the X value when it already maps to the requested logical value, so
++// odd X sizes don't shrink by a pixel on every round trip.
++static int32_t logical_to_x11(int32_t logical, int32_t x11) {
++	if (x11_to_logical(x11) == logical) {
++		return x11;
++	}
++	return logical * xwayland_native_scale();
++}
++
++static void xsurface_set_x11_geometry(struct wlr_xwayland_surface *surface,
++		int16_t x, int16_t y, uint16_t width, uint16_t height) {
++	surface->x11_x = x;
++	surface->x11_y = y;
++	surface->x11_width = width;
++	surface->x11_height = height;
++	surface->x = x11_to_logical(x);
++	surface->y = x11_to_logical(y);
++	surface->width = x11_to_logical(width);
++	surface->height = x11_to_logical(height);
++}
++
+ static const char *const atom_map[ATOM_LAST] = {
+ 	[WL_SURFACE_ID] = "WL_SURFACE_ID",
+ 	[WL_SURFACE_SERIAL] = "WL_SURFACE_SERIAL",
+@@ -201,10 +231,7 @@
+ 
+ 	surface->xwm = xwm;
+ 	surface->window_id = window_id;
+-	surface->x = x;
+-	surface->y = y;
+-	surface->width = width;
+-	surface->height = height;
++	xsurface_set_x11_geometry(surface, x, y, width, height);
+ 	surface->override_redirect = override_redirect;
+ 	surface->opacity = 1.0;
+ 	wl_list_init(&surface->children);
+@@ -950,6 +977,21 @@
+ 		xsurface->size_hints->max_width = -1;
+ 		xsurface->size_hints->max_height = -1;
+ 	}
++
++	if (xwayland_native_scale() > 1) {
++		xcb_size_hints_t *hints = xsurface->size_hints;
++		int32_t *fields[] = {
++			&hints->min_width, &hints->min_height,
++			&hints->max_width, &hints->max_height,
++			&hints->base_width, &hints->base_height,
++			&hints->width_inc, &hints->height_inc,
++		};
++		for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
++			if (*fields[i] > 0) {
++				*fields[i] = x11_to_logical(*fields[i]);
++			}
++		}
++	}
+ }
+ 
+ #define MWM_HINTS_FLAGS_FIELD 0
+@@ -1232,10 +1274,12 @@
+ 
+ 	struct wlr_xwayland_surface_configure_event wlr_event = {
+ 		.surface = surface,
+-		.x = mask & XCB_CONFIG_WINDOW_X ? ev->x : surface->x,
+-		.y = mask & XCB_CONFIG_WINDOW_Y ? ev->y : surface->y,
+-		.width = mask & XCB_CONFIG_WINDOW_WIDTH ? ev->width : surface->width,
+-		.height = mask & XCB_CONFIG_WINDOW_HEIGHT ? ev->height : surface->height,
++		.x = mask & XCB_CONFIG_WINDOW_X ? x11_to_logical(ev->x) : surface->x,
++		.y = mask & XCB_CONFIG_WINDOW_Y ? x11_to_logical(ev->y) : surface->y,
++		.width = mask & XCB_CONFIG_WINDOW_WIDTH ?
++			x11_to_logical(ev->width) : surface->width,
++		.height = mask & XCB_CONFIG_WINDOW_HEIGHT ?
++			x11_to_logical(ev->height) : surface->height,
+ 		.mask = mask,
+ 	};
+ 
+@@ -1267,17 +1311,13 @@
+ 		return;
+ 	}
+ 
++	int16_t old_x = xsurface->x, old_y = xsurface->y;
++	uint16_t old_width = xsurface->width, old_height = xsurface->height;
++	xsurface_set_x11_geometry(xsurface, ev->x, ev->y, ev->width, ev->height);
+ 	bool geometry_changed =
+-		(xsurface->x != ev->x || xsurface->y != ev->y ||
+-		 xsurface->width != ev->width || xsurface->height != ev->height);
++		(xsurface->x != old_x || xsurface->y != old_y ||
++		 xsurface->width != old_width || xsurface->height != old_height);
+ 
+-	if (geometry_changed) {
+-		xsurface->x = ev->x;
+-		xsurface->y = ev->y;
+-		xsurface->width = ev->width;
+-		xsurface->height = ev->height;
+-	}
+-
+ 	xwm_update_override_redirect(xsurface, ev->override_redirect);
+ 
+ 	if (geometry_changed) {
+@@ -2111,19 +2151,27 @@
+ 
+ void wlr_xwayland_surface_configure(struct wlr_xwayland_surface *xsurface,
+ 		int16_t x, int16_t y, uint16_t width, uint16_t height) {
+-	int old_w = xsurface->width;
+-	int old_h = xsurface->height;
++	int old_w = xsurface->x11_width;
++	int old_h = xsurface->x11_height;
+ 
++	int16_t x11_x = logical_to_x11(x, xsurface->x11_x);
++	int16_t x11_y = logical_to_x11(y, xsurface->x11_y);
++	uint16_t x11_width = logical_to_x11(width, xsurface->x11_width);
++	uint16_t x11_height = logical_to_x11(height, xsurface->x11_height);
+ 	xsurface->x = x;
+ 	xsurface->y = y;
+ 	xsurface->width = width;
+ 	xsurface->height = height;
++	xsurface->x11_x = x11_x;
++	xsurface->x11_y = x11_y;
++	xsurface->x11_width = x11_width;
++	xsurface->x11_height = x11_height;
+ 
+ 	struct wlr_xwm *xwm = xsurface->xwm;
+ 	uint32_t mask = XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
+ 		XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT |
+ 		XCB_CONFIG_WINDOW_BORDER_WIDTH;
+-	uint32_t values[] = {x, y, width, height, 0};
++	uint32_t values[] = {x11_x, x11_y, x11_width, x11_height, 0};
+ 	xcb_configure_window(xwm->xcb_conn, xsurface->window_id, mask, values);
+ 
+ 	// If the window size did not change, then we cannot rely on
+@@ -2131,15 +2179,15 @@
+ 	// we are supposed to send a synthetic event. See ICCCM part
+ 	// 4.1.5. But we ignore override-redirect windows as ICCCM does
+ 	// not apply to them.
+-	if (width == old_w && height == old_h && !xsurface->override_redirect) {
++	if (x11_width == old_w && x11_height == old_h && !xsurface->override_redirect) {
+ 		xcb_configure_notify_event_t configure_notify = {
+ 			.response_type = XCB_CONFIGURE_NOTIFY,
+ 			.event = xsurface->window_id,
+ 			.window = xsurface->window_id,
+-			.x = x,
+-			.y = y,
+-			.width = width,
+-			.height = height,
++			.x = x11_x,
++			.y = x11_y,
++			.width = x11_width,
++			.height = x11_height,
+ 		};
+ 
+ 		xwm_send_event_with_size(xwm->xcb_conn, 0, xsurface->window_id,
+@@ -2778,10 +2826,11 @@
+ 	}
+ 
+ 	for (size_t i = 0; i < num_workareas; i++) {
+-		data[4 * i] = workareas[i].x;
+-		data[4 * i + 1] = workareas[i].y;
+-		data[4 * i + 2] = workareas[i].width;
+-		data[4 * i + 3] = workareas[i].height;
++		int32_t s = xwayland_native_scale();
++		data[4 * i] = workareas[i].x * s;
++		data[4 * i + 1] = workareas[i].y * s;
++		data[4 * i + 2] = workareas[i].width * s;
++		data[4 * i + 3] = workareas[i].height * s;
+ 	}
+ 
+ 	struct wlr_xwm *xwm = wlr_xwayland->xwm;

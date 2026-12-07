@@ -106,10 +106,9 @@ export PROTON_USE_ARM64=1
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
 export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
-# The base image leaves FEX's unbounded persistent cache off. Keep that
-# policy for desktop/Steam launches even if this helper is invoked outside
-# the normal init path. The root-owned validator may opt into a bounded tmpfs
-# namespace before calling Proton.
+# FEX's disk cache stays off unless a launch selects a namespace: the
+# persistent per-title namespace below (limen.fex_cache=persistent) or the
+# root-owned validator's bounded tmpfs namespace.
 export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
 # A launch consumes one complete host policy generation. The old env file is
 # only a fallback for hosts that have not published a snapshot yet.
@@ -362,7 +361,7 @@ if test -f "$cache_helper"; then
     eval "$cache_environment"
 fi
 cache_exec() {
-    if test -n "${LIMEN_SHADER_CACHE_ROOT:-}"; then
+    if test -n "${LIMEN_SHADER_CACHE_ROOT:-}" || test -n "${LIMEN_FEX_CACHE_ROOT:-}"; then
         exec python3 -I "$cache_helper" execute "$@"
     fi
     exec "$@"
@@ -435,7 +434,8 @@ fi
 
 # Steam's iscriptevaluator and tool probes retain Valve's own install-script
 # path. Only game EXEs are scanned; never select dependencies for an installer.
-case "$(basename "$program" | tr '[:upper:]' '[:lower:]')" in
+program_lower=$(printf '%s' "${program##*/}" | tr '[:upper:]' '[:lower:]')
+case "$program_lower" in
     iscriptevaluator.exe|steam.exe|wineboot.exe|*setup*.exe|*install*.exe) ;;
     *.exe)
         if test "$steam_driver_probe" = 0 && test "${LIMEN_DEPS_RELAUNCH:-0}" != 1 && test -x "$launcher_dir/limen-deps"; then
@@ -496,6 +496,14 @@ case "$program" in
         esac
         export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$XDG_CACHE_HOME/limen/game-recovery-$$}"
         mkdir -p "$PROTON_LOG_DIR" || true
+        case "${LIMEN_WORKER_GOVERNOR:-}:$program_lower" in
+            *:iscriptevaluator.exe|*:wineboot.exe|*:steam.exe|*:*setup*.exe|*:*install*.exe) ;;
+            shadow:*|apply:*)
+                cache_exec /usr/local/bin/limen-worker-governor "$proton/files/bin-arm64/wineserver" \
+                    python3 /usr/local/bin/proton-loader-watch \
+                    python3 -I "$launcher_dir/limen-game-diagnostics" proton "$proton/proton" runinprefix "$program" "$@"
+                ;;
+        esac
         cache_exec python3 /usr/local/bin/proton-loader-watch \
             python3 -I "$launcher_dir/limen-game-diagnostics" proton "$proton/proton" runinprefix "$program" "$@"
         ;;

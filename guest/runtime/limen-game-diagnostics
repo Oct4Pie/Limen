@@ -1300,6 +1300,48 @@ def begin_optional_device_capture(env, program):
         return None, None
 
 
+SETTINGS_PREFIXES = ('PROTON_', 'DXVK_', 'VKD3D_', 'FEX_', 'WINE', 'LIMEN_', 'VN_', 'MESA_',
+                     'VK_', 'ZINK_', 'STEAM_FEX_', 'STEAM_COMPAT_FEX_')
+PR_GET_MEM_MODEL = 0x6d4d444c
+AGENT = Path('/usr/local/bin/limen-agent')
+
+
+def hardware_tso_available():
+    """FEX's own test: the kernel answers PR_GET_MEM_MODEL only with the TSO ABI."""
+    try:
+        import ctypes
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+        prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+        return prctl(PR_GET_MEM_MODEL, 0, 0, 0, 0) in (0, 1)
+    except (OSError, AttributeError):
+        return None
+
+
+def settings_line(env, hardware_tso=hardware_tso_available, agent=AGENT):
+    """One LIMEN_GAME_SETTINGS line from the environment the game gets."""
+    selected = {key: value if len(value) <= 256 else value[:256] + '...'
+                for key, value in sorted(env.items())
+                if key.startswith(SETTINGS_PREFIXES)
+                and not any(word in key for word in ('NOTICE', 'TOKEN', 'SECRET', 'PASSWORD'))}
+    enabled, source = env.get('FEX_TSOENABLED'), 'env'
+    if enabled is None:
+        try:
+            enabled, source = json.loads(Path(env['FEX_APP_CONFIG']).read_text())['Config']['TSOEnabled'], 'app-config'
+        except (KeyError, OSError, ValueError, TypeError):
+            enabled, source = '1', 'default'
+    hardware = hardware_tso() if str(enabled).lower() not in ('0', 'false') else None
+    mode = ('disabled' if str(enabled).lower() in ('0', 'false') else
+            'hardware' if hardware else 'software' if hardware is False else 'unknown')
+    try:
+        with open(agent, 'rb') as stream:
+            agent_sha256 = hashlib.sha256(stream.read()).hexdigest()[:16]
+    except OSError:
+        agent_sha256 = None
+    return 'LIMEN_GAME_SETTINGS:' + json.dumps(
+        dict(fex_tso=mode, fex_tso_source=source, agent_sha256=agent_sha256, env=selected),
+        separators=(',', ':'))
+
+
 def install_session_records(session_type):
     """Wrap Limen's Proton adapter seam, never patch Valve/FEX/DXMT code."""
     original = getattr(session_type, 'run_proc', None)
@@ -1326,6 +1368,13 @@ def install_session_records(session_type):
                 env = dict(env)
                 capture_policy, capture = begin_optional_device_capture(env, program)
                 local_env = env
+            log = getattr(session, 'log_file', None)
+            if record and getattr(record, 'path', None) is not None and log is not None:
+                try:
+                    log.write(settings_line(env) + '\n')
+                    log.flush()
+                except (OSError, ValueError):
+                    pass
             status = original(session, args, local_env)
             return status
         finally:

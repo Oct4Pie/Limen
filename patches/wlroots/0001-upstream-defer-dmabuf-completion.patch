@@ -1,0 +1,325 @@
+Open review, opt-in capture probe only. Diff-sha256:
+fbd95600c2bba7a2831a907dc233ac5b8543b52e18e0bee0ea7c905f192efb9f
+
+diff --git a/include/wlr/render/drm_syncobj.h b/include/wlr/render/drm_syncobj.h
+index c7dd3b34cbce99fea84c12f19a00f3cc80cc6809..390b96aa2d19d1e72a402667608e7c95010df1ac 100644
+--- a/include/wlr/render/drm_syncobj.h
++++ b/include/wlr/render/drm_syncobj.h
+@@ -90,6 +90,13 @@ bool wlr_drm_syncobj_timeline_transfer(struct wlr_drm_syncobj_timeline *dst,
+  */
+ bool wlr_drm_syncobj_timeline_check(struct wlr_drm_syncobj_timeline *timeline,
+ 	uint64_t point, uint32_t flags, bool *result);
++/**
++ * Block until a timeline point is signalled, waiting for submission if needed.
++ *
++ * Returns false on error.
++ */
++bool wlr_drm_syncobj_timeline_wait(struct wlr_drm_syncobj_timeline *timeline,
++	uint64_t point);
+ /**
+  * Signals a timeline point.
+  */
+diff --git a/include/wlr/types/wlr_ext_image_copy_capture_v1.h b/include/wlr/types/wlr_ext_image_copy_capture_v1.h
+index 0b02b98089960770befacc30609be48c747e5b8f..d19547aade2a7970d149ee03e3048af00ddc7eab 100644
+--- a/include/wlr/types/wlr_ext_image_copy_capture_v1.h
++++ b/include/wlr/types/wlr_ext_image_copy_capture_v1.h
+@@ -58,6 +58,7 @@ struct wlr_ext_image_copy_capture_frame_v1 {
+ 
+ 	struct {
+ 		struct wlr_ext_image_copy_capture_session_v1 *session;
++		struct wlr_ext_image_copy_capture_pending_v1 *pending; // may be NULL
+ 	} WLR_PRIVATE;
+ };
+ 
+@@ -67,7 +68,8 @@ struct wlr_ext_image_copy_capture_manager_v1 *wlr_ext_image_copy_capture_manager
+ /**
+  * Notify the client that the frame is ready.
+  *
+- * This function destroys the frame.
++ * Do not access the frame after this call. The ready event and destruction
++ * are deferred until any pending copy completes.
+  */
+ void wlr_ext_image_copy_capture_frame_v1_ready(struct wlr_ext_image_copy_capture_frame_v1 *frame,
+ 	enum wl_output_transform transform, const struct timespec *presentation_time);
+@@ -80,6 +82,8 @@ void wlr_ext_image_copy_capture_frame_v1_fail(struct wlr_ext_image_copy_capture_
+ 	enum ext_image_copy_capture_frame_v1_failure_reason reason);
+ /**
+  * Copy a struct wlr_buffer into the client-provided buffer for the frame.
++ *
++ * On success, call wlr_ext_image_copy_capture_frame_v1_ready().
+  */
+ bool wlr_ext_image_copy_capture_frame_v1_copy_buffer(struct wlr_ext_image_copy_capture_frame_v1 *frame,
+ 	struct wlr_buffer *src, struct wlr_renderer *renderer);
+diff --git a/render/drm_syncobj.c b/render/drm_syncobj.c
+index 15f71c536fe8eb878b3314c426e71f4504944b83..3117dd27025f993c06d565fb86941be15397bf73 100644
+--- a/render/drm_syncobj.c
++++ b/render/drm_syncobj.c
+@@ -1,4 +1,5 @@
+ #include <assert.h>
++#include <errno.h>
+ #include <xf86drm.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+@@ -177,6 +178,20 @@ bool wlr_drm_syncobj_timeline_check(struct wlr_drm_syncobj_timeline *timeline,
+ 	return true;
+ }
+ 
++bool wlr_drm_syncobj_timeline_wait(struct wlr_drm_syncobj_timeline *timeline,
++		uint64_t point) {
++	int ret;
++	do {
++		ret = drmSyncobjTimelineWait(timeline->drm_fd, &timeline->handle, &point,
++			1, INT64_MAX, DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT, NULL);
++	} while (ret == -EINTR);
++	if (ret != 0) {
++		wlr_log_errno(WLR_ERROR, "drmSyncobjTimelineWait() failed");
++		return false;
++	}
++	return true;
++}
++
+ bool wlr_drm_syncobj_timeline_signal(struct wlr_drm_syncobj_timeline *timeline, uint64_t point) {
+ 	if (drmSyncobjTimelineSignal(timeline->drm_fd, &timeline->handle, &point, 1) != 0) {
+ 		wlr_log(WLR_ERROR, "drmSyncobjTimelineSignal() failed");
+diff --git a/types/wlr_ext_image_copy_capture_v1.c b/types/wlr_ext_image_copy_capture_v1.c
+index 2e969b4a9fc2e8509d92edb17f4958ff0aea5444..0357dd9e655140b42c797fd6a52ff0eafe703c20 100644
+--- a/types/wlr_ext_image_copy_capture_v1.c
++++ b/types/wlr_ext_image_copy_capture_v1.c
+@@ -1,11 +1,14 @@
+ #include <assert.h>
++#include <fcntl.h>
+ #include <pixman.h>
+ #include <stdlib.h>
++#include <unistd.h>
+ #include <wlr/interfaces/wlr_ext_image_capture_source_v1.h>
+ #include <wlr/types/wlr_buffer.h>
+ #include <wlr/types/wlr_ext_image_copy_capture_v1.h>
+ #include <wlr/types/wlr_seat.h>
+ #include <wlr/render/wlr_renderer.h>
++#include <wlr/render/drm_syncobj.h>
+ #include "ext-image-copy-capture-v1-protocol.h"
+ #include "render/pixel_format.h"
+ 
+@@ -34,6 +37,94 @@ static const struct ext_image_copy_capture_frame_v1_interface frame_impl;
+ static const struct ext_image_copy_capture_session_v1_interface session_impl;
+ static const struct ext_image_copy_capture_cursor_session_v1_interface cursor_session_impl;
+ 
++// Buffer locks must outlive a frame cancelled while the GPU copy is pending.
++struct wlr_ext_image_copy_capture_pending_v1 {
++	struct wlr_ext_image_copy_capture_frame_v1 *frame; // may be NULL
++	struct wlr_buffer *src, *dst; // may be NULL
++	struct wlr_drm_syncobj_timeline *timeline;
++	struct wlr_drm_syncobj_timeline_waiter waiter;
++	struct wl_listener display_destroy;
++	bool ready_requested;
++	bool completed;
++};
++
++static void frame_send_ready(struct wlr_ext_image_copy_capture_frame_v1 *frame);
++
++static void pending_destroy(struct wlr_ext_image_copy_capture_pending_v1 *pending) {
++	if (pending == NULL) {
++		return;
++	}
++	wlr_drm_syncobj_timeline_waiter_finish(&pending->waiter);
++	wl_list_remove(&pending->display_destroy.link);
++	int drm_fd = pending->timeline->drm_fd;
++	wlr_drm_syncobj_timeline_unref(pending->timeline);
++	close(drm_fd);
++	wlr_buffer_unlock(pending->src);
++	wlr_buffer_unlock(pending->dst);
++	free(pending);
++}
++
++static void pending_try_complete(struct wlr_ext_image_copy_capture_pending_v1 *pending) {
++	if (!pending->completed || (pending->frame != NULL && !pending->ready_requested)) {
++		return;
++	}
++	if (pending->frame != NULL) {
++		struct wlr_ext_image_copy_capture_frame_v1 *frame = pending->frame;
++		frame->pending = NULL;
++		pending->frame = NULL;
++		frame_send_ready(frame);
++	}
++	pending_destroy(pending);
++}
++
++static void pending_handle_ready(struct wlr_drm_syncobj_timeline_waiter *waiter) {
++	struct wlr_ext_image_copy_capture_pending_v1 *pending =
++		wl_container_of(waiter, pending, waiter);
++	pending->completed = true;
++	pending_try_complete(pending);
++}
++
++static void pending_handle_display_destroy(struct wl_listener *listener, void *data) {
++	struct wlr_ext_image_copy_capture_pending_v1 *pending =
++		wl_container_of(listener, pending, display_destroy);
++	wlr_drm_syncobj_timeline_wait(pending->timeline, 1);
++	if (pending->frame != NULL) {
++		pending->frame->pending = NULL;
++	}
++	pending_destroy(pending);
++}
++
++static struct wlr_ext_image_copy_capture_pending_v1 *pending_create(
++		struct wlr_ext_image_copy_capture_frame_v1 *frame, struct wlr_renderer *renderer) {
++	if (!renderer->features.timeline) {
++		return NULL;
++	}
++	// Copies may outlive the renderer.
++	int drm_fd = fcntl(wlr_renderer_get_drm_fd(renderer), F_DUPFD_CLOEXEC, 0);
++	if (drm_fd < 0) {
++		return NULL;
++	}
++	struct wlr_ext_image_copy_capture_pending_v1 *pending = calloc(1, sizeof(*pending));
++	if (pending == NULL) {
++		close(drm_fd);
++		return NULL;
++	}
++	pending->timeline = wlr_drm_syncobj_timeline_create(drm_fd);
++	struct wl_display *display = wl_client_get_display(wl_resource_get_client(frame->resource));
++	if (pending->timeline == NULL || !wlr_drm_syncobj_timeline_waiter_init(&pending->waiter,
++			pending->timeline, 1, 0, wl_display_get_event_loop(display),
++			pending_handle_ready)) {
++		wlr_drm_syncobj_timeline_unref(pending->timeline);
++		close(drm_fd);
++		free(pending);
++		return NULL;
++	}
++	pending->frame = frame;
++	pending->display_destroy.notify = pending_handle_display_destroy;
++	wl_display_add_destroy_listener(display, &pending->display_destroy);
++	return pending;
++}
++
+ static struct wlr_ext_image_copy_capture_manager_v1 *manager_from_resource(
+ 		struct wl_resource *resource) {
+ 	assert(wl_resource_instance_of(resource,
+@@ -66,6 +157,16 @@ static void frame_destroy(struct wlr_ext_image_copy_capture_frame_v1 *frame) {
+ 	if (frame == NULL) {
+ 		return;
+ 	}
++	if (frame->pending != NULL) {
++		struct wlr_ext_image_copy_capture_pending_v1 *pending = frame->pending;
++		// Force a full refresh after cancellation.
++		struct wlr_ext_image_capture_source_v1 *source = frame->session->source;
++		pixman_region32_union_rect(&frame->session->damage,
++			&frame->session->damage, 0, 0, source->width, source->height);
++		pending->frame = NULL;
++		frame->pending = NULL;
++		pending_try_complete(pending);
++	}
+ 	wl_signal_emit_mutable(&frame->events.destroy, NULL);
+ 	assert(wl_list_empty(&frame->events.destroy.listener_list));
+ 	wl_resource_set_user_data(frame->resource, NULL);
+@@ -81,40 +182,62 @@ static void frame_handle_resource_destroy(struct wl_resource *resource) {
+ 	frame_destroy(wl_resource_get_user_data(resource));
+ }
+ 
+-void wlr_ext_image_copy_capture_frame_v1_ready(struct wlr_ext_image_copy_capture_frame_v1 *frame,
+-		enum wl_output_transform transform,
+-		const struct timespec *presentation_time) {
+-	assert(frame->capturing);
+-
++static void frame_send_damage(struct wlr_ext_image_copy_capture_frame_v1 *frame) {
++	pixman_region32_t *damage = &frame->session->damage;
+ 	int rects_len = 0;
+ 	const pixman_box32_t *rects =
+-		pixman_region32_rectangles(&frame->session->damage, &rects_len);
++		pixman_region32_rectangles(damage, &rects_len);
+ 	for (int i = 0; i < rects_len; i++) {
+ 		const pixman_box32_t *rect = &rects[i];
+ 		ext_image_copy_capture_frame_v1_send_damage(frame->resource,
+ 			rect->x1, rect->y1, rect->x2 - rect->x1, rect->y2 - rect->y1);
+ 	}
+ 
+-	pixman_region32_clear(&frame->session->damage);
++	pixman_region32_clear(damage);
++}
++
++static void frame_send_ready(struct wlr_ext_image_copy_capture_frame_v1 *frame) {
++	ext_image_copy_capture_frame_v1_send_ready(frame->resource);
++	frame_destroy(frame);
++}
++
++void wlr_ext_image_copy_capture_frame_v1_ready(struct wlr_ext_image_copy_capture_frame_v1 *frame,
++		enum wl_output_transform transform,
++		const struct timespec *presentation_time) {
++	assert(frame->capturing);
++	if (frame->pending == NULL) {
++		frame_send_damage(frame);
++	}
+ 
+ 	uint64_t pres_time_sec = (uint64_t)presentation_time->tv_sec;
+ 	ext_image_copy_capture_frame_v1_send_transform(frame->resource, transform);
+ 	ext_image_copy_capture_frame_v1_send_presentation_time(frame->resource,
+ 		pres_time_sec >> 32, (uint32_t)pres_time_sec, presentation_time->tv_nsec);
+-	ext_image_copy_capture_frame_v1_send_ready(frame->resource);
+-	frame_destroy(frame);
++	if (frame->pending != NULL) {
++		struct wlr_ext_image_copy_capture_pending_v1 *pending = frame->pending;
++		assert(!pending->ready_requested);
++		pending->ready_requested = true;
++		pending_try_complete(pending);
++		return;
++	}
++	frame_send_ready(frame);
+ }
+ 
+ static bool copy_dmabuf(struct wlr_buffer *dst,
+ 		struct wlr_buffer *src, struct wlr_renderer *renderer,
+-		const pixman_region32_t *clip) {
++		const pixman_region32_t *clip, struct wlr_ext_image_copy_capture_frame_v1 *frame) {
+ 	struct wlr_texture *texture = wlr_texture_from_buffer(renderer, src);
+ 	if (texture == NULL) {
+ 		return false;
+ 	}
+ 
+ 	bool ok = false;
+-	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(renderer, dst, NULL);
++	struct wlr_ext_image_copy_capture_pending_v1 *pending = pending_create(frame, renderer);
++	struct wlr_buffer_pass_options options = {
++		.signal_timeline = pending != NULL ? pending->timeline : NULL,
++		.signal_point = 1,
++	};
++	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(renderer, dst, &options);
+ 	if (!pass) {
+ 		goto out;
+ 	}
+@@ -126,8 +249,18 @@ static bool copy_dmabuf(struct wlr_buffer *dst,
+ 	});
+ 
+ 	ok = wlr_render_pass_submit(pass);
++	if (ok && pending != NULL) {
++		pending->src = wlr_buffer_lock(src);
++		pending->dst = wlr_buffer_lock(dst);
++		frame->pending = pending;
++		// Send damage now so new damage is saved for the next capture.
++		frame_send_damage(frame);
++	}
+ 
+ out:
++	if (!ok) {
++		pending_destroy(pending);
++	}
+ 	wlr_texture_destroy(texture);
+ 	return ok;
+ }
+@@ -174,7 +307,7 @@ bool wlr_ext_image_copy_capture_frame_v1_copy_buffer(struct wlr_ext_image_copy_c
+ 			ok = false;
+ 			failure_reason = EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS;
+ 		} else {
+-			ok = copy_dmabuf(dst, src, renderer, &frame->buffer_damage);
++			ok = copy_dmabuf(dst, src, renderer, &frame->buffer_damage, frame);
+ 		}
+ 	} else if (wlr_buffer_begin_data_ptr_access(dst,
+ 			WLR_BUFFER_DATA_PTR_ACCESS_WRITE, &data, &format, &stride)) {
+@@ -425,7 +558,7 @@ static void session_handle_source_frame(struct wl_listener *listener, void *data
+ 	pixman_region32_union(&session->damage, &session->damage, event->damage);
+ 
+ 	struct wlr_ext_image_copy_capture_frame_v1 *frame = session->frame;
+-	if (frame != NULL && frame->capturing &&
++	if (frame != NULL && frame->capturing && frame->pending == NULL &&
+ 			!pixman_region32_empty(&session->damage)) {
+ 		pixman_region32_union(&frame->buffer_damage,
+ 			&frame->buffer_damage, &session->damage);

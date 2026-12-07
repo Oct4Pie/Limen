@@ -1,0 +1,146 @@
+Subject: [LOCAL ONLY] FEX exp11: key the disk cache by the effective GPR TSO mode
+
+The disk cache key is the format version, HostFeatures and the process
+byte plus codegen config. TSOEnabled is 1 in both TSO modes, and the
+bridges enable hardware TSO after the context (and its cache) exists, so
+software- and hardware-TSO processes opened the same RWCacheDB pair.
+Hardware-mode blocks use plain loads and stores; reused without hardware
+TSO they lose x86 ordering.
+
+Enable hardware TSO before CreateNewContext (ARM64EC, WOW64, Linux
+interpreter) and store the result in the spare ProcessFeaturesHash bit,
+so each mode gets its own pair. The later TSOHandlerConfig and
+SetupTSOEmulation requests find the model already TSO and set the
+context flag as before (Linux needs patches/fex/0001). Lookup and Store
+also refuse a pair whose bit differs from the context's mode.
+
+No PR or issue adds the TSO mode to the key. Apply after 0015 (Proton
+bridges) or 0014 (Linux interpreter).
+
+--- a/FEXCore/Source/Interface/Context/Context.h	2026-12-04 15:56:04
++++ b/FEXCore/Source/Interface/Context/Context.h	2026-12-04 15:56:04
+@@ -466,6 +466,10 @@
+     UpdateAtomicTSOEmulationConfig();
+   }
+ 
++  bool IsHardwareTSOSupported() const {
++    return SupportsHardwareTSO;
++  }
++
+   void EnableExitOnHLT() override {
+     ExitOnHLT = true;
+   }
+--- a/FEXCore/Source/Interface/Core/DiskCache.cpp	2026-12-04 15:56:04
++++ b/FEXCore/Source/Interface/Core/DiskCache.cpp	2026-12-04 15:56:04
+@@ -865,9 +865,22 @@
+     }
+   };
+ 
++  // Limen: the key carries the TSO mode the host chose before the context existed.
++  // Never use or write a pair whose mode differs from the one this process runs.
++  static bool TSOModeDiffers(const FEXCore::Context::ContextImpl* CTX) {
++    if (CTX->HostFeatures.ProcessFeatures.HardwareTSO == CTX->IsHardwareTSOSupported()) {
++      return false;
++    }
++    static std::atomic<bool> Logged {};
++    if (!Logged.exchange(true)) {
++      LogMan::Msg::IFmt("DiskCache: TSO mode differs from the cache key, running without the cache");
++    }
++    return true;
++  }
++
+   std::optional<CodeHitData> DiskCache::Lookup(Core::InternalThreadState* Thread, std::optional<ExecutableFileSectionInfo> Region,
+                                                uint64_t GuestRIP, std::optional<uint64_t>& GuestCodeKey) {
+-    if (!IsReadingDiskCache()) {
++    if (!IsReadingDiskCache() || TSOModeDiffers(CTX)) {
+       return std::nullopt;
+     }
+     if (Region && Region->FileStartVA) {
+@@ -1309,7 +1322,7 @@
+   bool DiskCache::Store(Core::InternalThreadState* Thread, std::optional<ExecutableFileSectionInfo> Region, uint64_t GuestRIP,
+                         uint64_t GuestCodeKey, std::span<const uint8_t> GuestCode, const CPU::CPUBackend::CompiledCode& CompiledCode,
+                         std::span<const FEXCore::CPU::Relocation> Relocations, const Frontend::Decoder::DecodedBlockInformation* DecodedBlockInfo) {
+-    if (!IsWritingDiskCache()) {
++    if (!IsWritingDiskCache() || TSOModeDiffers(CTX)) {
+       return false;
+     }
+     if (!DecodedBlockInfo) {
+--- a/FEXCore/include/FEXCore/Core/HostFeatures.h	2026-12-04 15:56:04
++++ b/FEXCore/include/FEXCore/Core/HostFeatures.h	2026-12-04 15:56:04
+@@ -63,7 +63,8 @@
+     uint8_t SupportsSVE128 : 1 {};
+     uint8_t SupportsSVE256 : 1 {};
+ 
+-    uint8_t pad : 1 {};
++    // Limen: effective GPR TSO mode. Hardware-mode code has no ordering of its own.
++    uint8_t HardwareTSO : 1 {};
+   };
+   static_assert(sizeof(ProcessFeaturesHash) == 1);
+ 
+--- a/Source/Tools/FEXInterpreter/FEXInterpreter.cpp	2026-12-04 15:56:04
++++ b/Source/Tools/FEXInterpreter/FEXInterpreter.cpp	2026-12-04 15:56:04
+@@ -264,6 +264,20 @@
+ 
+ namespace FEX::Kernel {
+ namespace TSO {
++  // Limen: enable hardware TSO before the context exists so the disk cache key carries the mode.
++  // SetupTSOEmulation then finds the model already TSO and tells the context.
++  bool EnableHardwareTSO() {
++    FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
++    auto Result = prctl(PR_GET_MEM_MODEL, 0, 0, 0, 0);
++    if (Result == -1 || !TSOEnabled()) {
++      return false;
++    }
++    if (Result == PR_SET_MEM_MODEL_TSO) {
++      return true;
++    }
++    return Result == PR_SET_MEM_MODEL_DEFAULT && prctl(PR_SET_MEM_MODEL, PR_SET_MEM_MODEL_TSO, 0, 0, 0) == 0;
++  }
++
+   void SetupTSOEmulation(FEXCore::Context::Context* CTX) {
+     // Check to see if this is supported.
+     auto Result = prctl(PR_GET_MEM_MODEL, 0, 0, 0, 0);
+@@ -550,6 +564,7 @@
+   fextl::unique_ptr<FEXCore::Context::Context> CTX;
+   {
+     auto HostFeatures = FEX::FetchHostFeatures(Loader.Is64BitMode());
++    HostFeatures.ProcessFeatures.HardwareTSO = FEX::Kernel::TSO::EnableHardwareTSO();
+     CTX = FEXCore::Context::Context::CreateNewContext(HostFeatures);
+     SupportsAVX = HostFeatures.SupportsAVX();
+     SupportsSVE256 = HostFeatures.SupportsSVE256();
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1076,6 +1076,7 @@
+   {
+     auto HostFeatures =
+       FEX::Windows::CPUFeatures::FetchHostFeatures(IsWine, FEXCore::HostFeatures::HostTypeEnum::Arm64ec, FEX::Windows::UnixLib::GetPID());
++    HostFeatures.ProcessFeatures.HardwareTSO = FEX::Windows::TSOHandlerConfig::EnableHardwareTSO();
+     CTX = FEXCore::Context::Context::CreateNewContext(HostFeatures);
+   }
+ 
+--- a/Source/Windows/Common/TSOHandlerConfig.h
++++ b/Source/Windows/Common/TSOHandlerConfig.h
+@@ -10,6 +10,13 @@
+ namespace FEX::Windows {
+ class TSOHandlerConfig final {
+ public:
++  // Limen: enable hardware TSO before the context exists so the disk cache key carries the mode.
++  // The constructor repeats the same request, which succeeds again once the mode is TSO.
++  static bool EnableHardwareTSO() {
++    FEX_CONFIG_OPT(Enabled, TSOENABLED);
++    return Enabled() && FEX::Windows::UnixLib::TryEnableHardwareTSO();
++  }
++
+   TSOHandlerConfig(FEXCore::Context::Context& CTX) {
+     if (HalfBarrierTSOEnabled()) {
+       UnalignedHandlerType = FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::HalfBarrier;
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -644,6 +644,7 @@
+   {
+     auto HostFeatures =
+       FEX::Windows::CPUFeatures::FetchHostFeatures(IsWine, FEXCore::HostFeatures::HostTypeEnum::Wow64, FEX::Windows::UnixLib::GetPID());
++    HostFeatures.ProcessFeatures.HardwareTSO = FEX::Windows::TSOHandlerConfig::EnableHardwareTSO();
+     CTX = FEXCore::Context::Context::CreateNewContext(HostFeatures);
+   }
+ 

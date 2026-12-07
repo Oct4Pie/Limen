@@ -53,11 +53,9 @@ def change_volume(change: str) -> None:
 
 
 def controls() -> None:
-    state = mixer()
-    level = (int(state.stdout.strip()) if state.returncode == 0
-             and state.stdout.strip().isdigit() else None)
+    state = run("/usr/local/bin/limen-volume", "panel")
     print("/usr/share/icons/Papirus/24x24/apps/preferences-system.svg")
-    print("No Sound" if level is None else "Muted" if level == 0 else f"Volume {level}%")
+    print((state.stdout.strip() or "No Sound") if state.returncode == 0 else "No Sound")
 
 
 def main() -> None:

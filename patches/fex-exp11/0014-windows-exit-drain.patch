@@ -1,0 +1,215 @@
+Subject: [LOCAL ONLY] FEX exp11: finish queued disk-cache writes when a Windows process exits
+
+ARM64EC ProcessTerm and WOW64 BTCpuProcessTerm suspend every thread and
+return to Wine, which then kills the threads. Neither drains the
+low-priority DiskCache writer, so translations queued shortly before a game
+exits are lost, and a record being written is cut off. 0002 drains the
+Linux exit_group path; this covers the Windows paths games actually use
+(ExitProcess and TerminateProcess both reach NtTerminateProcess).
+
+WorkQueueThread::DrainFor rejects new work and waits at most 250 ms for the
+queue to empty and the current item to finish. It doesn't join the worker:
+this runs while the process terminates, and once the queue is idle every
+accepted record is written. It runs before SuspendAllThreads, so no
+suspended thread can hold the queue lock. On timeout the worker keeps running until Wine kills it, and 0003
+rejects a cut-off record when the cache next loads. A second termination
+call returns at once.
+
+Apply after 0002, 0003 and 0004-0009.
+
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index b10913d21..a741bd384 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -213,6 +213,9 @@ public:
+   void DrainDiskCache() override {
+     DiskCache.Drain();
+   }
++  bool DrainDiskCacheFor(uint32_t TimeoutMS) override {
++    return DiskCache.DrainFor(TimeoutMS);
++  }
+ 
+   CodeCache& GetCodeCache() override {
+     return CodeCache;
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
+index 209c601a2..2930607ab 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.h
++++ b/FEXCore/Source/Interface/Core/DiskCache.h
+@@ -195,6 +195,9 @@ namespace DiskCache {
+         Writer->Drain();
+       }
+     }
++    bool DrainFor(uint32_t TimeoutMS) {
++      return !Writer || Writer->DrainFor(TimeoutMS);
++    }
+ 
+     std::optional<CodeHitData> Lookup(Core::InternalThreadState* Thread, std::optional<ExecutableFileSectionInfo> Region, uint64_t GuestRIP,
+                                       std::optional<uint64_t>& GuestCodeKey);
+diff --git a/FEXCore/Source/Utils/WorkQueueThread.cpp b/FEXCore/Source/Utils/WorkQueueThread.cpp
+index 429a67086..cbe22ff67 100644
+--- a/FEXCore/Source/Utils/WorkQueueThread.cpp
++++ b/FEXCore/Source/Utils/WorkQueueThread.cpp
+@@ -2,6 +2,8 @@
+ #include <FEXCore/Utils/WorkQueueThread.h>
+ #include <FEXCore/Utils/LogManager.h>
+ 
++#include <chrono>
++
+ namespace FEXCore {
+ 
+ WorkQueueThread::WorkQueueThread(FEXCore::Threads::Flags ThreadFlags, const char* ThreadName) {
+@@ -28,6 +30,24 @@ void WorkQueueThread::Drain() {
+   }
+ }
+ 
++bool WorkQueueThread::DrainFor(uint32_t TimeoutMS) {
++  std::unique_lock DrainGuard {DrainMutex, std::try_to_lock};
++  if (!DrainGuard.owns_lock()) {
++    // Another thread is already draining.
++    return false;
++  }
++  bool Idle;
++  {
++    std::unique_lock lk {Mutex};
++    Stop = true;
++    CV.notify_one();
++    Idle = IdleCV.wait_for(lk, std::chrono::milliseconds(TimeoutMS), [this] { return Queue.empty() && !Running; });
++  }
++  // Don't join: this runs while the process terminates. Once idle, every
++  // accepted record is written; the stopped worker only waits to be killed.
++  return Idle;
++}
++
+ void WorkQueueThread::QueueWork(fextl::unique_ptr<WorkItem> Work) {
+   {
+     std::unique_lock lk {Mutex};
+@@ -50,15 +70,24 @@ void WorkQueueThread::ThreadProc() {
+       if (Queue.empty()) {
+         // nothing to do? must be stopping
+         LOGMAN_THROW_A_FMT(Stop, "WorkQueueThread wakes up empty but no Stop?");
++        IdleCV.notify_all();
+         return;
+       }
+ 
+       Work = std::move(Queue.front());
+       Queue.pop_front();
++      Running = true;
+     }
+ 
+     Work->Run();
+-    // Work is destroyed here
++    Work.reset();
++    {
++      std::unique_lock lk {Mutex};
++      Running = false;
++      if (Queue.empty()) {
++        IdleCV.notify_all();
++      }
++    }
+   }
+ }
+ 
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index 905478e01..3464f113a 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -140,6 +140,8 @@ public:
+ 
+   virtual void InitDiskCache() = 0;
+   virtual void DrainDiskCache() = 0;
++  // Bounded variant for process termination paths that must not stall.
++  virtual bool DrainDiskCacheFor(uint32_t TimeoutMS) = 0;
+ 
+   virtual AbstractCodeCache& GetCodeCache() = 0;
+   virtual void SetCodeMapWriter(fextl::unique_ptr<CodeMapWriter>) = 0;
+diff --git a/FEXCore/include/FEXCore/Utils/WorkQueueThread.h b/FEXCore/include/FEXCore/Utils/WorkQueueThread.h
+index 3b53afcf1..9ff1615b5 100644
+--- a/FEXCore/include/FEXCore/Utils/WorkQueueThread.h
++++ b/FEXCore/include/FEXCore/Utils/WorkQueueThread.h
+@@ -6,6 +6,7 @@
+ #include <FEXCore/fextl/memory.h>
+ 
+ #include <condition_variable>
++#include <cstdint>
+ #include <mutex>
+ 
+ namespace FEXCore {
+@@ -24,6 +25,11 @@ public:
+   void QueueWork(fextl::unique_ptr<WorkItem> Work);
+   // Reject new work and finish accepted work before process-wide exit.
+   void Drain();
++  // Process-termination drain: reject new work and wait at most TimeoutMS
++  // for accepted work to finish, without joining the worker. Returns false
++  // on timeout; a record still being written is left for load-time
++  // validation when the process dies.
++  bool DrainFor(uint32_t TimeoutMS);
+ 
+ private:
+   // static function for the ::Thread to refer to
+@@ -36,8 +42,10 @@ private:
+   std::mutex Mutex;
+   std::mutex DrainMutex;
+   std::condition_variable CV;
++  std::condition_variable IdleCV;
+   fextl::deque<fextl::unique_ptr<WorkItem>> Queue;
+   bool Stop = false;
++  bool Running = false;
+ 
+   fextl::unique_ptr<FEXCore::Threads::Thread> Thread;
+ };
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 3c977709d..a0dadbce8 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1182,6 +1182,9 @@ static void SuspendAllThreads() {
+   }
+ }
+ 
++// Bound on finishing queued disk-cache writes when the process terminates.
++static constexpr uint32_t DiskCacheExitDrainMS = 250;
++
+ void ProcessTerm(HANDLE Handle, BOOL After, NTSTATUS Status) {
+   if (After == false) {
+     // Someone called `NtTerminateProcess`. It is FEX's responsibility to spin down the threads in this moment.
+@@ -1189,6 +1192,13 @@ void ProcessTerm(HANDLE Handle, BOOL After, NTSTATUS Status) {
+     // If we don't stop them now, then locks will be held by dead threads while the final process thread is trying to finish.
+     // This isn't 100% correct since another process calling `NtTerminateProcess` on our current process will SIGQUIT without warning.
+     // We need WINE patches to capture this properly.
++    //
++    // Limen: finish queued disk-cache records first, while no thread is
++    // suspended inside the writer's queue lock. Bounded so exit never stalls;
++    // a record cut off after the timeout is rejected when the cache loads.
++    if (CTX && !CTX->DrainDiskCacheFor(DiskCacheExitDrainMS)) {
++      LogMan::Msg::IFmt("DiskCache: exit drain timed out after {} ms", DiskCacheExitDrainMS);
++    }
+     SuspendAllThreads();
+   }
+ }
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index b2964e4dc..58617ded7 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -737,6 +737,9 @@ static void SuspendAllThreads() {
+   }
+ }
+ 
++// Bound on finishing queued disk-cache writes when the process terminates.
++static constexpr uint32_t DiskCacheExitDrainMS = 250;
++
+ void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
+   if (After == false) {
+     // Someone called `NtTerminateProcess`. It is FEX's responsibility to spin down the threads in this moment.
+@@ -744,6 +747,13 @@ void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
+     // If we don't stop them now, then locks will be held by dead threads while the final process thread is trying to finish.
+     // This isn't 100% correct since another process calling `NtTerminateProcess` on our current process will SIGQUIT without warning.
+     // We need WINE patches to capture this properly.
++    //
++    // Limen: finish queued disk-cache records first, while no thread is
++    // suspended inside the writer's queue lock. Bounded so exit never stalls;
++    // a record cut off after the timeout is rejected when the cache loads.
++    if (CTX && !CTX->DrainDiskCacheFor(DiskCacheExitDrainMS)) {
++      LogMan::Msg::IFmt("DiskCache: exit drain timed out after {} ms", DiskCacheExitDrainMS);
++    }
+     SuspendAllThreads();
+   }
+ }

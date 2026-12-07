@@ -1,0 +1,43 @@
+From: Limen local patches
+Subject: [LOCAL, UNQUALIFIED] report interactive moves to the capture manager
+
+Only for the labwc 6ab9d3fe464b capture lane, after the popups patch. Home
+uses move begin/end to drag a guest window out to its own Mac window.
+
+--- a/src/interactive.c
++++ b/src/interactive.c
+@@ -11,6 +11,8 @@
+ #include "view.h"
+ #include "window-rules.h"
+ 
++void limen_capture_move(struct view *view, bool moving);
++
+ /*
+  *   pos_old  pos_cursor
+  *      v         v
+@@ -164,6 +166,9 @@
+ 	}
+ 
+ 	seat_focus_override_begin(seat, mode, cursor_shape);
++	if (mode == LAB_INPUT_STATE_MOVE) {
++		limen_capture_move(view, true);
++	}
+ 
+ 	/*
+ 	 * Un-tile maximized/tiled view immediately if <unSnapThreshold> is
+@@ -359,10 +364,15 @@
+ 		return;
+ 	}
+ 
++	bool moving = server.input_mode == LAB_INPUT_STATE_MOVE;
++
+ 	overlay_finish(&server.seat);
+ 
+ 	resize_indicator_hide(view);
+ 
+ 	/* Restore keyboard/pointer focus */
+ 	seat_focus_override_end(&server.seat, /*restore_focus*/ true);
++	if (moving) {
++		limen_capture_move(view, false);
++	}
+ }

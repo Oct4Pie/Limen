@@ -1,0 +1,257 @@
+Use recent sleep overshoot for the DXVK presenter target wait.
+Base: ValveSoftware/dxvk 9e57fa0b2c5b495ba1c890017d659935e5f1df65.
+Upstream #6018 supplies the presenter timing path.
+
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -331,6 +331,7 @@
+     frame.deadlineHost = frameTargetTime.presentTimeHost ? frameTargetTime.presentTimeHost + frameIntervalTicks : 0u;
+     frame.timingDomainId = timingInfo.timeDomainId;
+     frame.stageQueries = timingInfo.presentStageQueries;
++    frame.swapchainSerial = m_swapchainSerial;
+ 
+     pushFrame(frame);
+ 
+@@ -927,6 +928,8 @@
+       return status;
+     }
+     
++    m_swapchainSerial++;
++
+     // Import actual swap chain images
+     std::vector<VkImage> images;
+ 
+@@ -1745,8 +1748,43 @@
+   }
+ 
+ 
++  struct Presenter::TargetWait {
++    using Clock = dxvk::high_resolution_clock;
++
++    Sleep::Deadline sleep;
++    std::optional<PresenterFrame> previous;
++    Clock::time_point lastFrame;
++
++    void update(const PresenterFrame& frame) {
++      auto now = Clock::now();
++      auto interval = frame.deadlineHost - frame.targetTimeHost;
++      auto timeout = std::chrono::milliseconds(100);
++
++      if (interval) {
++        auto period = Clock::get_time_from_counter(interval).time_since_epoch();
++        auto boundedPeriod = std::chrono::ceil<std::chrono::milliseconds>(
++          std::clamp(period, Clock::duration::zero(), Clock::duration(std::chrono::seconds(1))));
++        timeout = std::max(timeout, 4 * boundedPeriod);
++      }
++
++      // Swapchain recreation covers surface loss/minimize. A gap also covers
++      // WSI paths where a hidden surface stops producing frames but survives.
++      if (!previous || !frame.targetTimeHost || frame.result < 0 || previous->result < 0
++          || frame.swapchainSerial != previous->swapchainSerial
++          || frame.mode != previous->mode || frame.targetStage != previous->targetStage
++          || interval != previous->deadlineHost - previous->targetTimeHost
++          || now - lastFrame > timeout)
++        sleep = Sleep::Deadline();
++
++      previous = frame;
++      lastFrame = now;
++    }
++  };
++
++
+   bool Presenter::waitUntilFrameTargetTime(
+-    const PresenterFrame&           frame) {
++    const PresenterFrame&           frame,
++          TargetWait*               targetWait) {
+     if (!frame.targetTimeHost)
+       return false;
+ 
+@@ -1765,7 +1803,10 @@
+       return false;
+     }
+ 
+-    Sleep::sleepUntil(now, dxvkTargetTime);
++    if (targetWait)
++      Sleep::sleepUntilDeadline(dxvkTargetTime, targetWait->sleep);
++    else
++      Sleep::sleepUntil(now, dxvkTargetTime);
+     return true;
+   }
+ 
+@@ -2134,6 +2175,9 @@
+   void Presenter::runFrameThread() {
+     env::setThreadName("dxvk-frame");
+ 
++    TargetWait waitState;
++    auto* targetWait = Sleep::deadlineWaitEnabled() ? &waitState : nullptr;
++
+     while (true) {
+       PresenterFrame frame = { };
+ 
+@@ -2158,7 +2202,10 @@
+       // intentionally does not line up with vblank in fixed refresh rate
+       // scenarios and is done so that the application's render thread can
+       // see consistent frame pacing.
+-      bool waited = frame.targetStage && waitUntilFrameTargetTime(frame);
++      if (targetWait)
++        targetWait->update(frame);
++
++      bool waited = frame.targetStage && waitUntilFrameTargetTime(frame, targetWait);
+ 
+       // If we haven't waited yet, use present_wait to
+       bool isFifoMode = frame.mode == VK_PRESENT_MODE_FIFO_KHR
+@@ -2190,7 +2237,7 @@
+       // than native frame rate limits. We should do so *after* committing present
+       // timings so that reported timings are reasonably close to actual vblank.
+       if (!waited)
+-        waitUntilFrameTargetTime(frame);
++        waitUntilFrameTargetTime(frame, targetWait);
+ 
+       // Wake up any thread that may be waiting for the queue to become empty
+       bool canSignal = false;
+diff --git a/src/dxvk/dxvk_presenter.h b/src/dxvk/dxvk_presenter.h
+--- a/src/dxvk/dxvk_presenter.h
++++ b/src/dxvk/dxvk_presenter.h
+@@ -72,6 +72,7 @@
+     uint64_t                deadlineHost    = 0u;
+     uint64_t                timingDomainId  = 0u;
+     VkPresentStageFlagsEXT  stageQueries    = 0u;
++    uint64_t                swapchainSerial = 0u;
+   };
+ 
+   /**
+@@ -364,6 +365,7 @@
+ 
+     VkSurfaceKHR                m_surface     = VK_NULL_HANDLE;
+     VkSwapchainKHR              m_swapchain   = VK_NULL_HANDLE;
++    uint64_t                    m_swapchainSerial = 0u;
+ 
+     VkFullScreenExclusiveEXT    m_fullscreenMode = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
+ 
+@@ -502,8 +504,11 @@
+     PresenterTimingFeedback computeFrameTargetTime(
+             uint64_t                  frameId) const;
+ 
++    struct TargetWait;
++
+     bool waitUntilFrameTargetTime(
+-      const PresenterFrame&           frame);
++      const PresenterFrame&           frame,
++            TargetWait*               targetWait);
+ 
+     bool hasTimeDomain(
+             VkTimeDomainKHR           timeDomain) const;
+diff --git a/src/util/util_sleep.cpp b/src/util/util_sleep.cpp
+--- a/src/util/util_sleep.cpp
++++ b/src/util/util_sleep.cpp
+@@ -1,3 +1,6 @@
++#include <algorithm>
++
++#include "util_env.h"
+ #include "util_sleep.h"
+ #include "util_string.h"
+ 
+@@ -107,6 +110,58 @@
+   }
+ 
+ 
++  bool Sleep::deadlineWaitEnabled() {
++    static const bool enabled = env::getEnvVar("LIMEN_DEADLINE_WAIT") != "0"
++                             && env::getEnvVar("LIMEN_DXVK_DEADLINE_WAIT") != "0";
++    return enabled;
++  }
++
++
++  std::chrono::nanoseconds Sleep::Deadline::margin() const {
++    constexpr std::chrono::nanoseconds cap = 2ms;
++
++    if (!m_hasSample)
++      return cap;
++
++    return std::min(cap, *std::max_element(m_overshoots.begin(), m_overshoots.end()) + 25us);
++  }
++
++
++  void Sleep::Deadline::observe(std::chrono::nanoseconds overshoot) {
++    m_overshoots[m_next] = std::max(overshoot, 0ns);
++    m_next = (m_next + 1u) % m_overshoots.size();
++    m_hasSample = true;
++  }
++
++
++  Sleep::TimePoint Sleep::sleepDeadline(TimePoint target, Deadline& deadline) {
++    if (!m_initialized.load())
++      initialize();
++
++    auto now = dxvk::high_resolution_clock::now();
++    auto margin = deadline.margin();
++
++    while (target - now > margin) {
++      auto start = dxvk::high_resolution_clock::now();
++      auto duration = std::chrono::duration_cast<TimerDuration>(target - start - margin);
++
++      now = start;
++
++      if (duration <= TimerDuration::zero())
++        break;
++
++      systemSleep(duration);
++      now = dxvk::high_resolution_clock::now();
++      deadline.observe(now - start - duration);
++    }
++
++    while (now < target)
++      now = dxvk::high_resolution_clock::now();
++
++    return now;
++  }
++
++
+   void Sleep::systemSleep(TimerDuration duration) {
+ #ifdef _WIN32
+     if (NtDelayExecution) {
+diff --git a/src/util/util_sleep.h b/src/util/util_sleep.h
+--- a/src/util/util_sleep.h
++++ b/src/util/util_sleep.h
+@@ -1,4 +1,6 @@
+ #pragma once
++
++#include <array>
+ 
+ #include "thread.h"
+ #include "util_time.h"
+@@ -13,6 +15,24 @@
+   public:
+ 
+     using TimePoint = dxvk::high_resolution_clock::time_point;
++
++    class Deadline {
++    public:
++      std::chrono::nanoseconds margin() const;
++
++      void observe(std::chrono::nanoseconds overshoot);
++
++    private:
++      std::array<std::chrono::nanoseconds, 32> m_overshoots = {};
++      uint32_t m_next = 0;
++      bool m_hasSample = false;
++    };
++
++    static bool deadlineWaitEnabled();
++
++    static TimePoint sleepUntilDeadline(TimePoint target, Deadline& deadline) {
++      return s_instance.sleepDeadline(target, deadline);
++    }
+ 
+     ~Sleep();
+ 
+@@ -71,6 +91,8 @@
+ 
+     TimePoint sleep(TimePoint t0, TimerDuration duration);
+ 
++    TimePoint sleepDeadline(TimePoint target, Deadline& deadline);
++
+     void systemSleep(TimerDuration duration);
+ 
+   };

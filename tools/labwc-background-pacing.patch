@@ -1,0 +1,63 @@
+From: Limen local diagnostics
+Subject: [LOCAL] labwc: fit hidden compositor output to a short pacing lease
+
+Applies after Limen's labwc 0.9.8 patches, with wlroots 0.19.0. See the
+hidden-window throttle report for upstream review and coverage limits.
+
+--- a/include/output.h
++++ b/include/output.h
+@@ -41,6 +41,8 @@
+ 	uint64_t id_bit;
+ 
+ 	bool gamma_lut_changed;
++	uint64_t limen_last_frame_ms;
++	struct wl_event_source *limen_frame_timer;
+ };
+ 
+ #undef LAB_NR_LAYERS
+--- a/src/output.c
++++ b/src/output.c
+@@ -38,6 +38,7 @@
+ #include "session-lock.h"
+ #include "view.h"
+ #include "xwayland.h"
++#include "limen-labwc-background-pacing.h"
+ 
+ static void
+ limen_trace_frame(struct output *output, const char *stage)
+@@ -145,6 +146,10 @@
+ 	 * skip painting the session when it exists but is not active.
+ 	 */
+ 	if (output->server->session && !output->server->session->active) {
++		return;
++	}
++
++	if (limen_defer_frame(output)) {
+ 		return;
+ 	}
+ 
+@@ -185,6 +190,9 @@
+ 		overlay_finish(seat);
+ 	}
+ 	wl_list_remove(&output->link);
++	if (output->limen_frame_timer) {
++		wl_event_source_remove(output->limen_frame_timer);
++	}
+ 	wl_list_remove(&output->frame.link);
+ 	wl_list_remove(&output->destroy.link);
+ 	wl_list_remove(&output->request_state.link);
+@@ -638,6 +646,7 @@
+ 	server->next_output_id_bit = (1 << 0);
+ 
+ 	output_manager_init(server);
++	limen_pacing_init(server);
+ }
+ 
+ static void output_manager_finish(struct server *server);
+@@ -646,6 +655,7 @@
+ output_finish(struct server *server)
+ {
+ 	wl_list_remove(&server->new_output.link);
++	limen_pacing_finish();
+ 	output_manager_finish(server);
+ }

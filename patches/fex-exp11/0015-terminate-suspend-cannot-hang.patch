@@ -1,0 +1,213 @@
+Subject: [LOCAL ONLY] FEX exp11: don't wait for thread suspends while holding ThreadCreationMutex at termination
+
+Upstream 71444c94b (WINE: Fixes race on TerminateProcess) makes ARM64EC
+ProcessTerm and WOW64 BTCpuProcessTerm suspend every tracked thread before
+Wine kills them. SuspendAllThreads holds ThreadCreationMutex for the whole
+pass, and after a successful suspend waits in NtGetContextThread, without a
+timeout, for the thread to reach its suspend point. A thread that is exiting
+at that moment blocks on ThreadCreationMutex in ThreadTerm (removing itself
+from Threads) inside its own termination syscall, where it can't suspend.
+Both wait forever and the process never exits.
+
+Found by Limen's media gate on Proton experimental_11.0 (FEX 727948a503f1):
+x64 Media Foundation programs (MFShutdown releases the work-queue threads
+just before the CRT calls ExitProcess) finished playback, wrote passing
+reports and stayed alive until the 45 s timeout, 3 of 3 runs, in varying
+cases. Wine +module traces show every DLL detach returned and no
+PROCESS_DETACH ran, so the main thread stopped inside NtTerminateProcess.
+It reproduced with the FEX disk cache off and without Limen's Wine 0022.
+
+Copy the thread handles under the mutex, then suspend and wait outside it,
+so an exiting thread can finish ThreadTerm and die (which ends the wait).
+Skip a thread whose suspend fails (it is gone), and stop after 40 passes
+(about 2 s), falling back to Wine's own termination as before 71444c94b.
+
+Apply after 0014.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -46,6 +46,7 @@
+ #include "Common/CRT/CRT.h"
+ #include "Common/PortabilityInfo.h"
+ #include "Common/Handle.h"
++#include <FEXCore/fextl/vector.h>
+ #include "DummyHandlers.h"
+ #include "BTInterface.h"
+ #include "Windows/Common/SHMStats.h"
+@@ -1141,39 +1142,64 @@
+ }
+ 
+ static void SuspendAllThreads() {
+-  // Pulse suspending with lock to ensure threads exit.
++  // Pulse suspending to ensure threads exit.
++  //
++  // Limen: take copies of the thread handles under ThreadCreationMutex, then
++  // release it before suspending and waiting. A thread that is exiting at
++  // this moment takes ThreadCreationMutex in ThreadTerm to remove itself,
++  // inside its own termination syscall, where it can't reach a suspend
++  // point. Waiting for it to suspend while holding the mutex deadlocked
++  // process exit. A thread that is gone fails the suspend and is skipped.
++  // After about 2 s, fall back to Wine's own termination of the rest.
+   const auto CurrentThread = GetCurrentThreadId();
++  constexpr uint32_t SuspendAllThreadsMaxAttempts = 40;
++  uint32_t Attempts = 0;
+   while (true) {
+     bool AllSuspended = true;
++    fextl::vector<FEX::Windows::ScopedHandle> Handles;
+     {
+-      // Hold the thread creation mutex so none are created while we're suspending.
++      // Hold the thread creation mutex only while copying the thread list.
+       std::scoped_lock Lock(ThreadCreationMutex);
++      Handles.reserve(Threads.size());
+       for (auto& Thread : Threads) {
+-        bool Self = Thread.first == CurrentThread;
+-        if (Self) {
++        if (Thread.first == CurrentThread) {
+           // Don't suspend self.
+           continue;
+         }
+-
+         auto FrontendData = GetFrontendThreadData(Thread.second);
+-        ULONG SuspendCount {};
+-        RtlWow64SuspendThread(*FrontendData->ThreadHandle, &SuspendCount);
++        Handles.emplace_back(FEX::Windows::DupHandle(*FrontendData->ThreadHandle, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT));
++      }
++    }
+ 
+-        if (SuspendCount != 0) {
+-          // This will wait for the thread to be suspended. Only execute if we know the thread /should/ be suspended.
+-          // SuspendCount may saturate to max, but we don't care here.
+-          CONTEXT TmpContext;
+-          TmpContext.ContextFlags = CONTEXT_CONTROL;
+-          NtGetContextThread(*FrontendData->ThreadHandle, &TmpContext);
+-        } else {
+-          // Wasn't suspended.
+-          AllSuspended = false;
+-        }
++    for (auto& Handle : Handles) {
++      if (!*Handle || *Handle == INVALID_HANDLE_VALUE) {
++        continue;
+       }
++      ULONG SuspendCount {};
++      if (RtlWow64SuspendThread(*Handle, &SuspendCount) < 0) {
++        // The thread is gone; it holds no locks.
++        continue;
++      }
++
++      if (SuspendCount != 0) {
++        // This will wait for the thread to be suspended, or to finish exiting.
++        // SuspendCount may saturate to max, but we don't care here.
++        CONTEXT TmpContext;
++        TmpContext.ContextFlags = CONTEXT_CONTROL;
++        NtGetContextThread(*Handle, &TmpContext);
++      } else {
++        // Wasn't suspended.
++        AllSuspended = false;
++      }
+     }
+ 
+     if (AllSuspended) {
+       // All threads suspended, free to continue.
++      break;
++    }
++
++    if (++Attempts >= SuspendAllThreadsMaxAttempts) {
++      LogMan::Msg::IFmt("SuspendAllThreads: giving up after {} attempts", Attempts);
+       break;
+     }
+ 
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -47,6 +47,7 @@
+ #include "Common/CRT/CRT.h"
+ #include "Common/PortabilityInfo.h"
+ #include "Common/Handle.h"
++#include <FEXCore/fextl/vector.h>
+ #include "DummyHandlers.h"
+ #include "BTInterface.h"
+ #include "Windows/Common/SHMStats.h"
+@@ -695,40 +696,64 @@
+ }
+ 
+ static void SuspendAllThreads() {
+-  // Pulse suspending with lock to ensure threads exit.
+-
++  // Pulse suspending to ensure threads exit.
++  //
++  // Limen: take copies of the thread handles under ThreadCreationMutex, then
++  // release it before suspending and waiting. A thread that is exiting at
++  // this moment takes ThreadCreationMutex in ThreadTerm to remove itself,
++  // inside its own termination syscall, where it can't reach a suspend
++  // point. Waiting for it to suspend while holding the mutex deadlocked
++  // process exit. A thread that is gone fails the suspend and is skipped.
++  // After about 2 s, fall back to Wine's own termination of the rest.
+   const auto CurrentThread = GetCurrentThreadId();
++  constexpr uint32_t SuspendAllThreadsMaxAttempts = 40;
++  uint32_t Attempts = 0;
+   while (true) {
+     bool AllSuspended = true;
++    fextl::vector<FEX::Windows::ScopedHandle> Handles;
+     {
+-      // Hold the thread creation mutex so none are created while we're suspending.
++      // Hold the thread creation mutex only while copying the thread list.
+       std::scoped_lock Lock(ThreadCreationMutex);
++      Handles.reserve(Threads.size());
+       for (auto& Thread : Threads) {
+-        bool Self = Thread.first == CurrentThread;
+-        if (Self) {
++        if (Thread.first == CurrentThread) {
+           // Don't suspend self.
+           continue;
+         }
+-
+         auto FrontendData = GetFrontendThreadData(Thread.second);
+-        ULONG SuspendCount {};
+-        RtlWow64SuspendThread(*FrontendData->ThreadHandle, &SuspendCount);
++        Handles.emplace_back(FEX::Windows::DupHandle(*FrontendData->ThreadHandle, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT));
++      }
++    }
+ 
+-        if (SuspendCount != 0) {
+-          // This will wait for the thread to be suspended. Only execute if we know the thread /should/ be suspended.
+-          // SuspendCount may saturate to max, but we don't care here.
+-          CONTEXT TmpContext;
+-          TmpContext.ContextFlags = CONTEXT_CONTROL;
+-          NtGetContextThread(*FrontendData->ThreadHandle, &TmpContext);
+-        } else {
+-          // Wasn't suspended.
+-          AllSuspended = false;
+-        }
++    for (auto& Handle : Handles) {
++      if (!*Handle || *Handle == INVALID_HANDLE_VALUE) {
++        continue;
++      }
++      ULONG SuspendCount {};
++      if (RtlWow64SuspendThread(*Handle, &SuspendCount) < 0) {
++        // The thread is gone; it holds no locks.
++        continue;
++      }
++
++      if (SuspendCount != 0) {
++        // This will wait for the thread to be suspended, or to finish exiting.
++        // SuspendCount may saturate to max, but we don't care here.
++        CONTEXT TmpContext;
++        TmpContext.ContextFlags = CONTEXT_CONTROL;
++        NtGetContextThread(*Handle, &TmpContext);
++      } else {
++        // Wasn't suspended.
++        AllSuspended = false;
+       }
+     }
+ 
+     if (AllSuspended) {
+       // All threads suspended, free to continue.
++      break;
++    }
++
++    if (++Attempts >= SuspendAllThreadsMaxAttempts) {
++      LogMan::Msg::IFmt("SuspendAllThreads: giving up after {} attempts", Attempts);
+       break;
+     }
+ 

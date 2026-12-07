@@ -588,6 +588,18 @@ def windows_arguments(arguments, environment):
     return arguments
 
 
+def apply_warframe_cpu_topology(arguments, environment):
+    """Try the smaller Warframe worker budget through Proton's launch override."""
+    if (environment.get('LIMEN_WARFRAME_CPU_TOPOLOGY') != '1'
+            or 'PROTON_CPU_TOPOLOGY' in environment or 'WINE_CPU_TOPOLOGY' in environment
+            or len(arguments) < 2 or arguments[0] not in ('run', 'waitforexitandrun')
+            or not arguments[1].lower().endswith('.exe')):
+        return
+    appids = {environment.get(key) for key in ('SteamAppId', 'STEAM_COMPAT_APP_ID')}
+    if appids - {None, ''} == {'230410'}:
+        environment['PROTON_CPU_TOPOLOGY'] = '4:0,1,2,3'
+
+
 def main():
     if sys.argv[1] == 'configure':
         configure(Path(sys.argv[2]))
@@ -662,6 +674,7 @@ def main():
         mode = '--shader-replay' if sys.argv[1] == 'replay' else '--steam'
         arguments = sys.argv[2:]
         if sys.argv[1] == 'run':
+            apply_warframe_cpu_topology(arguments, environment)
             arguments = windows_arguments(arguments, environment)
         os.execve(str(tool / 'proton-run'), ['proton-run', mode, *arguments], environment)
     else:

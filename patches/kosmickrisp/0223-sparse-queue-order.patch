@@ -1,0 +1,172 @@
+Subject: [PATCH 0223] kk: order sparse mapping updates once per bind, not once per encoder
+
+What: on a device with sparseBinding enabled every encoder starts with
+barrierAfterQueueStages:RESOURCE_STATE beforeQueueStages:ALL, so it waits for
+all earlier work on the queue, and 0214's vertex release is off. DXVK and
+VKD3D-Proton enable sparseBinding whenever Venus offers it, also when a title
+never binds anything.
+
+LIMEN_KK_SPARSE_QUEUE_ORDER=1: after a submission's mapping updates,
+vkQueueBindSparse signals the queue's sparse separator event and makes the
+queue wait for it (the ordering kk_sparse_update_texture already relies on
+between updates); encoders no longer carry the barrier.
+LIMEN_KK_SPARSE_QUEUE_ORDER=vertex also lets 0214 run on sparse devices.
+Default OFF; other values are off.
+
+LIMEN_KK_ENCODERS gains sparse_encoders (encoders on a sparse device),
+sparse_encoder_barriers (those that got the barrier) and sparse_binds
+(vkQueueBindSparse submissions with binds).
+
+Classification: runtime only. No shader output, AIR, cache key or ABI change.
+Apply after 0222. From candidates/sparse-queue-order.patch.
+
+Valley 6.77-6.89 to 5.84-5.86. CTS 1.4.6.2 sparse_resources buffer,
+image_sparse_binding, image_rebind, image_sparse_residency.2d: same pass
+counts with and without, 0 fail.
+
+
+---
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index a23cd25..af7b432 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "kk_cmd_buffer.h"
++#include "kk_sparse.h"
+ 
+ struct kk_es_state kk_es;
+ 
+@@ -123,7 +124,7 @@ kk_vertex_release_enabled(struct kk_cmd_buffer *cmd)
+    }
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    return mode && !dev->overlap_mode &&
+-          !dev->vk.enabled_features.sparseBinding &&
++          (!dev->vk.enabled_features.sparseBinding || kk_sparse_queue_order_vertex()) &&
+           !dev->vk.enabled_features.descriptorBuffer;
+ }
+ 
+@@ -498,14 +499,20 @@ kk_encoder_update_debug(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+ /* vkQueueBindSparse updates mappings on the Metal queue (kk_queue_bind_sparse)
+  * and Metal leaves ordering later work after them to us: wait for the queue's
+  * resource state stage. Earlier encoders end with a barrier before all queue
+- * stages, so mapping updates already wait for the work before them. */
++ * stages, so mapping updates already wait for the work before them.
++ * With LIMEN_KK_SPARSE_QUEUE_ORDER the bind orders the queue itself. */
+ static void
+ kk_encoder_wait_for_sparse_binds(struct kk_cmd_buffer *cmd,
+                                  mtl_command_encoder *encoder)
+ {
+-   if (kk_cmd_buffer_device(cmd)->vk.enabled_features.sparseBinding)
+-      mtl_barrier_after_queue_stages(encoder, MTL_STAGE_RESOURCE_STATE,
+-                                     MTL_STAGE_ALL);
++   if (!kk_cmd_buffer_device(cmd)->vk.enabled_features.sparseBinding)
++      return;
++   kk_es_add(KK_ES_SPARSE_ENCODERS);
++   if (kk_sparse_queue_order())
++      return;
++   kk_es_add(KK_ES_SPARSE_ENCODER_BARRIERS);
++   mtl_barrier_after_queue_stages(encoder, MTL_STAGE_RESOURCE_STATE,
++                                  MTL_STAGE_ALL);
+ }
+ 
+ void
+diff --git a/src/kosmickrisp/vulkan/kk_encoder_stats.h b/src/kosmickrisp/vulkan/kk_encoder_stats.h
+index 5c6e5d1..7f5ee80 100644
+--- a/src/kosmickrisp/vulkan/kk_encoder_stats.h
++++ b/src/kosmickrisp/vulkan/kk_encoder_stats.h
+@@ -75,6 +75,9 @@ enum kk_es {
+    KK_ES_UNROLL_VERTEX_CPU,
+    KK_ES_UNROLL_VERTEX_REUSE,
+    KK_ES_UNROLL_VERTEX_RESTART,
++   KK_ES_SPARSE_ENCODERS,
++   KK_ES_SPARSE_ENCODER_BARRIERS,
++   KK_ES_SPARSE_BINDS,
+    KK_ES_COUNT
+ };
+ 
+@@ -195,6 +198,7 @@ kk_es_maybe_print(void)
+       "unroll_vertex_fallback_indirect", "unroll_vertex_fallback_state",
+       "unroll_vertex_fallback_pipeline", "unroll_vertex_cpu",
+       "unroll_vertex_reuse", "unroll_vertex_restart",
++      "sparse_encoders", "sparse_encoder_barriers", "sparse_binds",
+    };
+    if (!kk_es_enabled())
+       return;
+diff --git a/src/kosmickrisp/vulkan/kk_sparse.c b/src/kosmickrisp/vulkan/kk_sparse.c
+index 3cc73f2..a560d03 100644
+--- a/src/kosmickrisp/vulkan/kk_sparse.c
++++ b/src/kosmickrisp/vulkan/kk_sparse.c
+@@ -11,6 +11,7 @@
+ #include "kk_descriptor_types.h"
+ #include "kk_device.h"
+ #include "kk_device_memory.h"
++#include "kk_encoder_stats.h"
+ #include "kk_format.h"
+ #include "kk_image.h"
+ #include "kk_physical_device.h"
+@@ -871,6 +872,31 @@ kk_sparse_bind_image(struct kk_queue *queue,
+    }
+ }
+ 
++static int
++kk_sparse_queue_order_mode(void)
++{
++   static int cached = -1;
++   int mode = __atomic_load_n(&cached, __ATOMIC_RELAXED);
++   if (mode < 0) {
++      const char *value = getenv("LIMEN_KK_SPARSE_QUEUE_ORDER");
++      mode = !value ? 0 : !strcmp(value, "1") ? 1 : !strcmp(value, "vertex") ? 2 : 0;
++      __atomic_store_n(&cached, mode, __ATOMIC_RELAXED);
++   }
++   return mode;
++}
++
++bool
++kk_sparse_queue_order(void)
++{
++   return kk_sparse_queue_order_mode() != 0;
++}
++
++bool
++kk_sparse_queue_order_vertex(void)
++{
++   return kk_sparse_queue_order_mode() == 2;
++}
++
+ void
+ kk_queue_bind_sparse(struct kk_queue *queue,
+                      const struct vk_queue_submit *submit)
+@@ -900,6 +926,18 @@ kk_queue_bind_sparse(struct kk_queue *queue,
+    if (unmapped)
+       kk_sparse_apply_unmaps(queue);
+ 
++   kk_es_add(KK_ES_SPARSE_BINDS);
++   if (kk_sparse_queue_order()) {
++      /* Later command buffers on this queue start after the updates. */
++      simple_mtx_lock(&queue->sparse.lock);
++      mtl_signal_event(queue->mtl_handle, queue->sparse.separator,
++                       ++queue->sparse.separator_value);
++      mtl_wait_for_event(queue->mtl_handle, queue->sparse.separator,
++                         queue->sparse.separator_value);
++      queue->sparse.buffer_after_texture = false;
++      simple_mtx_unlock(&queue->sparse.lock);
++   }
++
+    util_dynarray_foreach(&released, mtl_heap *, heap)
+       mtl_release(*heap);
+    util_dynarray_fini(&released);
+diff --git a/src/kosmickrisp/vulkan/kk_sparse.h b/src/kosmickrisp/vulkan/kk_sparse.h
+index dbf9785..6329a6b 100644
+--- a/src/kosmickrisp/vulkan/kk_sparse.h
++++ b/src/kosmickrisp/vulkan/kk_sparse.h
+@@ -58,6 +58,8 @@ VkResult kk_queue_sparse_init(struct kk_device *dev, struct kk_queue *queue);
+ void kk_queue_sparse_finish(struct kk_device *dev, struct kk_queue *queue);
+ 
+ /* vkQueueBindSparse binds of a submit, as Metal 4 queue mapping updates */
++bool kk_sparse_queue_order(void);
++bool kk_sparse_queue_order_vertex(void);
+ void kk_queue_bind_sparse(struct kk_queue *queue,
+                           const struct vk_queue_submit *submit);
+ 

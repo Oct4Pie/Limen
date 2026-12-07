@@ -1,0 +1,22 @@
+From: Limen local development
+Subject: [PATCH] kk: Keep point-list pipelines that write a point size on MSL
+
+Tracks-upstream: none
+
+diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
+index 6fd8abf..a25a056 100644
+--- a/src/kosmickrisp/vulkan/kk_msc.m
++++ b/src/kosmickrisp/vulkan/kk_msc.m
+@@ -4035,6 +4035,12 @@ msc_compile(struct kk_device *dev, uint32_t count,
+    }
+    if (emulated && !msc_worker_result && kk_msc_tess_enabled())
+       return msc_compile_tess(dev, count, infos, state, alloc, out, reason);
++   *reason = "MSC point size output unsupported";
++   if (count >= 1 && infos[0].stage == MESA_SHADER_VERTEX && msc_writes_point_size(infos[0].nir) &&
++       state->ia && (state->ia->primitive_topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ||
++                     (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
++                      kk_device_physical(dev)->vk.properties.dynamicPrimitiveTopologyUnrestricted)))
++      return false;
+    *reason = "MSC supports vertex/fragment stages only";
+    if (!count || count > 2 || infos[0].stage != MESA_SHADER_VERTEX ||
+        (count == 2 && infos[1].stage != MESA_SHADER_FRAGMENT)) return false;

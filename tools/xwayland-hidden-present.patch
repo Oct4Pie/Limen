@@ -1,0 +1,269 @@
+From: Limen local diagnostics
+Subject: [LOCAL] Xwayland: pace pixmap execution under a Limen visibility lease
+
+Gate both copy and flip before they consume or release a client buffer.
+Keep the normal X Present event and fence paths. Rate zero and lease
+expiry dispatch the pending pixmap without waiting for another frame.
+Companion labwc sends the one-byte lease in the private XDG runtime dir.
+
+--- a/hw/xwayland/xwayland-present.h
++++ b/hw/xwayland/xwayland-present.h
+@@ -47,6 +47,11 @@
+ 
+     struct wl_callback *sync_callback;
+ 
++    struct xorg_list pacing_link;
++    OsTimerPtr pacing_timer;
++    present_vblank_ptr paced_pixmap;
++    uint64_t last_present_us;
++
+     struct xorg_list wait_list;
+     struct xorg_list flip_queue;
+     struct xorg_list idle_queue;
+@@ -79,6 +84,7 @@
+ void xwl_present_reset_timer(struct xwl_present_window *xwl_present_window);
+ void xwl_present_frame_callback(struct xwl_present_window *xwl_present_window);
+ Bool xwl_present_init(ScreenPtr screen);
++void xwl_present_pacing_finish(void);
+ void xwl_present_cleanup(WindowPtr window);
+ void xwl_present_unrealize_window(struct xwl_present_window *xwl_present_window);
+ Bool xwl_present_maybe_redirect_window(WindowPtr window, PixmapPtr pixmap);
+--- a/hw/xwayland/xwayland-screen.c
++++ b/hw/xwayland/xwayland-screen.c
+@@ -262,6 +262,7 @@
+                                   &xwl_screen->pending_wl_surface_destroy, link)
+         xwl_window_surface_do_destroy(xwl_wl_surface);
+ 
++    xwl_present_pacing_finish();
+     RemoveNotifyFd(xwl_screen->wayland_fd);
+ 
+     wl_display_disconnect(xwl_screen->display);
+--- a/hw/xwayland/xwayland-present.c
++++ b/hw/xwayland/xwayland-present.c
+@@ -31,6 +31,10 @@
+ #endif
+ #include <windowstr.h>
+ #include <present.h>
++#include <errno.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
+ #ifdef DRI3
+ #include <sys/eventfd.h>
+ #endif /* DRI3 */
+@@ -59,6 +63,15 @@
+ 
+ static DevPrivateKeyRec xwl_present_window_private_key;
+ 
++#define LIMEN_PACING_LEASE_MS 3000
++#define LIMEN_PACING_MAX_HZ 30
++
++static int pacing_fd = -1;
++static struct sockaddr_un pacing_address = { .sun_family = AF_UNIX };
++static OsTimerPtr pacing_lease;
++static unsigned pacing_hz;
++static struct xorg_list paced_windows;
++
+ static struct xwl_present_window *
+ xwl_present_window_priv(WindowPtr window)
+ {
+@@ -85,6 +98,7 @@
+         xorg_list_init(&xwl_present_window->flip_queue);
+         xorg_list_init(&xwl_present_window->idle_queue);
+         xorg_list_init(&xwl_present_window->blocked_queue);
++        xorg_list_init(&xwl_present_window->pacing_link);
+ 
+         dixSetPrivate(&window->devPrivates,
+                       &xwl_present_window_private_key,
+@@ -222,6 +236,130 @@
+ static void
+ xwl_present_execute(present_vblank_ptr vblank, uint64_t ust, uint64_t crtc_msc);
+ 
++static CARD32
++xwl_present_pacing_ready(OsTimerPtr timer, CARD32 time, void *data)
++{
++    struct xwl_present_window *window = data;
++    present_vblank_ptr vblank = window->paced_pixmap;
++
++    window->paced_pixmap = NULL;
++    xorg_list_del(&window->pacing_link);
++    xwl_present_execute(vblank, window->ust, window->msc);
++    return 0;
++}
++
++static void
++xwl_present_pacing_release(void)
++{
++    pacing_hz = 0;
++    while (!xorg_list_is_empty(&paced_windows)) {
++        struct xwl_present_window *window =
++            xorg_list_first_entry(&paced_windows, struct xwl_present_window, pacing_link);
++        TimerCancel(window->pacing_timer);
++        xwl_present_pacing_ready(NULL, 0, window);
++    }
++}
++
++static CARD32
++xwl_present_pacing_expire(OsTimerPtr timer, CARD32 time, void *data)
++{
++    xwl_present_pacing_release();
++    return 0;
++}
++
++static void
++xwl_present_pacing_request(int fd, int ready, void *data)
++{
++    unsigned char bytes[2];
++    ssize_t count;
++    int rate = -1;
++
++    /* Apply the newest valid lease when the server catches up. */
++    do {
++        count = recv(fd, bytes, sizeof(bytes), 0);
++        if (count == 1 && bytes[0] <= LIMEN_PACING_MAX_HZ)
++            rate = bytes[0];
++    } while (count >= 0 || errno == EINTR);
++
++    if (rate < 0)
++        return;
++    if (rate) {
++        pacing_lease = TimerSet(pacing_lease, 0, LIMEN_PACING_LEASE_MS,
++                                xwl_present_pacing_expire, NULL);
++        if (pacing_lease) {
++            pacing_hz = rate;
++            return;
++        }
++    }
++    TimerCancel(pacing_lease);
++    xwl_present_pacing_release();
++}
++
++static void
++xwl_present_pacing_init(void)
++{
++    const char *runtime = getenv("XDG_RUNTIME_DIR");
++    int fd, length;
++
++    xorg_list_init(&paced_windows);
++    if (!runtime || !*runtime)
++        return;
++    length = snprintf(pacing_address.sun_path, sizeof(pacing_address.sun_path),
++                      "%s/limen-xwayland-pacing.sock", runtime);
++    if (length < 0 || length >= sizeof(pacing_address.sun_path))
++        return;
++
++    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++    if (fd < 0)
++        return;
++    unlink(pacing_address.sun_path);
++    if (bind(fd, (struct sockaddr *)&pacing_address, sizeof(pacing_address)) < 0) {
++        close(fd);
++        return;
++    }
++    if (!SetNotifyFd(fd, xwl_present_pacing_request, X_NOTIFY_READ, NULL)) {
++        close(fd);
++        unlink(pacing_address.sun_path);
++        return;
++    }
++    pacing_fd = fd;
++}
++
++void
++xwl_present_pacing_finish(void)
++{
++    pacing_hz = 0;
++    TimerFree(pacing_lease);
++    pacing_lease = NULL;
++    if (pacing_fd >= 0) {
++        RemoveNotifyFd(pacing_fd);
++        close(pacing_fd);
++        unlink(pacing_address.sun_path);
++        pacing_fd = -1;
++    }
++}
++
++static Bool
++xwl_present_pacing_defer(struct xwl_present_window *window,
++                         present_vblank_ptr vblank, uint64_t now)
++{
++    uint64_t interval = (1000000 + pacing_hz - 1) / pacing_hz;
++    uint64_t elapsed = now - window->last_present_us;
++    if (elapsed >= interval)
++        return FALSE;
++
++    CARD32 delay_ms = (interval - elapsed + 999) / 1000;
++    window->pacing_timer = TimerSet(window->pacing_timer, 0, delay_ms,
++                                    xwl_present_pacing_ready, window);
++    if (!window->pacing_timer)
++        return FALSE;
++
++    window->paced_pixmap = vblank;
++    window->blocking_event = vblank->event_id;
++    xorg_list_append(&window->pacing_link, &paced_windows);
++    return TRUE;
++}
++
+ static int
+ xwl_present_queue_vblank(ScreenPtr screen,
+                          WindowPtr present_window,
+@@ -487,7 +625,9 @@
+             xwl_present_free_event(event);
+     }
+ 
+-    /* Clear timer */
++    /* Clear timers */
++    xorg_list_del(&xwl_present_window->pacing_link);
++    TimerFree(xwl_present_window->pacing_timer);
+     xwl_present_free_timer(xwl_present_window);
+     TimerFree(xwl_present_window->unredirect_timer);
+ 
+@@ -1015,6 +1155,8 @@
+         }
+ 
+         xwl_present_re_execute(blocked_vblank);
++        if (xwl_present_window->paced_pixmap)
++            return;
+     }
+ }
+ 
+@@ -1087,7 +1229,16 @@
+ 
+     if (!notify_only && !event->copy_executed) {
+         ScreenPtr screen = window->drawable.pScreen;
++        uint64_t now = 0;
+         int ret;
++
++        if (pacing_hz) {
++            now = GetTimeInMicros();
++            if (xwl_present_pacing_defer(xwl_present_window, vblank, now)) {
++                vblank->queued = TRUE;
++                return;
++            }
++        }
+ 
+         if (vblank->flip) {
+             RegionPtr damage;
+@@ -1107,6 +1258,7 @@
+                 damage = RegionDuplicate(&window->clipList);
+ 
+             if (xwl_present_flip(vblank, damage)) {
++                xwl_present_window->last_present_us = now;
+                 WindowPtr toplvl_window = xwl_present_toplvl_pixmap_window(vblank->window);
+                 struct xwl_window *xwl_window = xwl_window_from_window(window);
+                 PixmapPtr old_pixmap = screen->GetWindowPixmap(window);
+@@ -1160,6 +1312,7 @@
+         else if (xwl_present_window->flip_active)
+             xwl_present_flips_stop(window);
+ 
++        xwl_present_window->last_present_us = now;
+         present_execute_copy(vblank, crtc_msc);
+         assert(!vblank->queued);
+ 
+@@ -1368,6 +1521,7 @@
+     if (!dixRegisterPrivateKey(&xwl_present_window_private_key, PRIVATE_WINDOW, 0))
+         return FALSE;
+ 
++    xwl_present_pacing_init();
+     xwl_screen->present_capabilities = XWL_PRESENT_CAPS;
+ #ifdef XWL_HAS_GLAMOR
+     if (xwl_glamor_supports_syncobjs(xwl_screen))

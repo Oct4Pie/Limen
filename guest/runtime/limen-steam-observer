@@ -53,21 +53,35 @@ def observe(command, notice=None, proc=Path('/proc'), rootfs=Path('/usr/share/gu
             route_notifications = diagnostics['RouteNotificationMonitor']()
         except Exception as error:
             print(f'LIMEN_ROUTE_NOTIFICATION_UNAVAILABLE:{error}', file=sys.stderr, flush=True)
-    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    child = None
     stopped_at = None
     previous_handlers = {}
 
     def forward_signal(signum, _frame):
         nonlocal stopped_at
         stopped_at = stopped_at or time.monotonic()
-        if child.poll() is None:
+        if child is not None and child.poll() is None:
             try:
                 child.send_signal(signum)
             except ProcessLookupError:
                 pass
 
-    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    # Desktop autostart and the wrapper both start this observer as a shell
+    # background job, which arrives with SIGINT and SIGQUIT ignored. An ignored
+    # signal stays ignored across exec, so Steam, its helpers and every game it
+    # starts would inherit that, unlike Valve's foreground steam.sh. Steam stops
+    # processes with SIGINT before SIGTERM. Install the handlers before the
+    # client starts: exec resets caught signals to their defaults.
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
         previous_handlers[signum] = signal.signal(signum, forward_signal)
+    try:
+        child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except BaseException:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
+        raise
+    if stopped_at is not None:
+        forward_signal(signal.SIGTERM, None)  # A stop request raced the start.
     started_at = time.monotonic()
     next_route_poll = 0.0
     print(f'LIMEN_STEAM_OBSERVER_STARTED:pid={child.pid}', file=sys.stderr, flush=True)
@@ -176,6 +190,48 @@ def steam_processes(uid, root, proc=Path('/proc')):
     return found
 
 
+def process_snapshot(uid, root, proc=Path('/proc'), limit=64):
+    """Record what a still-running client and its descendants are waiting in.
+
+    Steam's own Exit can stay pending on a game's launch chain, a helper or a
+    sync. Names, states and kernel wait channels identify that without reading
+    arguments or environments. Bounded, and printed before Quit acts.
+    """
+    table = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
+            table[int(entry.name)] = (int(fields[1]), fields[0], entry)
+        except (OSError, ValueError, IndexError):
+            continue
+    selected = set(steam_processes(uid, root, proc))
+    frontier = set(selected)
+    while frontier:
+        frontier = {pid for pid, (parent, _, _) in table.items()
+                    if parent in frontier and pid not in selected}
+        selected |= frontier
+    lines = []
+    for pid in sorted(selected)[:limit]:
+        if pid not in table:
+            continue
+        parent, state, entry = table[pid]
+        values = []
+        for name in ('comm', 'wchan'):
+            try:
+                values.append(re.sub(r'[^A-Za-z0-9._+-]', '_', (entry / name).read_text().strip())[:32] or '-')
+            except OSError:
+                values.append('-')
+        lines.append(f'LIMEN_STEAM_PROCESS:pid={pid}:ppid={parent}:state={state}:'
+                     f'comm={values[0]}:wait={values[1]}')
+    if len(selected) > limit:
+        lines.append(f'LIMEN_STEAM_PROCESS_LIMIT:{len(selected)}')
+    return lines
+
+
 def wait_closed(uid, root, proc, timeout):
     deadline = time.monotonic() + timeout
     while steam_processes(uid, root, proc):
@@ -212,6 +268,8 @@ def quit_client(native, proc=Path('/proc'), graceful=False, timeout=8):
         header = stream.read(20)
     if len(header) != 20 or header[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', header, 18)[0] != 183:
         raise ValueError('shutdown client is not AArch64 ELF')
+    for line in process_snapshot(uid, root, proc):
+        print(line, flush=True)
     # The owning launcher consumes this intent even if the client exits 42 or
     # the fallback has to signal it. Leave it until the next *new* launch, so
     # a late updater status cannot reopen Steam or show a false start error.

@@ -1,0 +1,27 @@
+Subject: [PATCH] image-copy-capture: require producer timeline in the probe
+Base: wlroots 0.20.1 plus upstream !5480 at 6eebf078ba37
+
+Keep the test from treating a fallback implicit copy as explicit producer completion.
+
+--- a/types/wlr_ext_image_copy_capture_v1.c
++++ b/types/wlr_ext_image_copy_capture_v1.c
+@@ -2,6 +2,7 @@
+ #include <fcntl.h>
+ #include <pixman.h>
+ #include <stdlib.h>
++#include <stdio.h>
+ #include <unistd.h>
+ #include <wlr/interfaces/wlr_ext_image_capture_source_v1.h>
+ #include <wlr/types/wlr_buffer.h>
+@@ -233,6 +234,11 @@
+ 
+ 	bool ok = false;
+ 	struct wlr_ext_image_copy_capture_pending_v1 *pending = pending_create(frame, renderer);
++	if (pending == NULL) {
++		fprintf(stderr, "LIMEN_CAPTURE_NO_PRODUCER_TIMELINE\n");
++		return false;
++	}
++
+ 	struct wlr_buffer_pass_options options = {
+ 		.signal_timeline = pending != NULL ? pending->timeline : NULL,
+ 		.signal_point = 1,
