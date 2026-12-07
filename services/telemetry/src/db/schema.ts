@@ -174,6 +174,10 @@ export const dailySlices = sqliteTable("daily_slices", {
   first_unknown: count(), first_under_10: count(), first_10_30: count(), first_30_60: count(), first_60_up: count(),
   converted: count(), fallback: count(), shader_wait_us: count(),
 }, (t) => [primaryKey({ columns: [t.day, t.app_id, t.kind, t.value] })]);
+/** Shader stages that fell back from the converter to MSL, by reason category. */
+export const dailyFallbacks = sqliteTable("daily_fallbacks", {
+  day: integer().notNull(), app_id: integer().notNull(), reason: text().notNull(), stages: count(),
+}, (t) => [primaryKey({ columns: [t.day, t.app_id, t.reason] })]);
 /** Monthly random onboarding IDs, unrelated to session IDs; deleted after 30 days. */
 export const setupSeen = sqliteTable("setup_seen", {
   install_id:text().notNull(),step:text().notNull(),day:integer().notNull(),
@@ -186,3 +190,20 @@ export const dailySetup = sqliteTable("daily_setup", {
 export const dailyShaderUploads=sqliteTable("daily_shader_uploads",{
   day:integer().primaryKey(),uploads:count(),bytes:count(),
 });
+
+/**
+ * Problem events the app sends when a crash, hang, failure or graphics
+ * incompatibility is detected. Fixed codes only: no text, paths or logs.
+ * `incident_seen` drops resent IDs (14 days); `incident_sources` caps one
+ * sender's day and is swept with the day.
+ */
+export const incidentSeen=sqliteTable("incident_seen",{
+  incident_id:text().primaryKey(),day:integer().notNull(),
+},(t)=>[index("incident_seen_day").on(t.day)]);
+export const incidentSources=sqliteTable("incident_sources",{
+  day:integer().notNull(),source:text().notNull(),count:count(),
+},(t)=>[primaryKey({columns:[t.day,t.source]})]);
+export const dailyIncidents=sqliteTable("daily_incidents",{
+  day:integer().notNull(),app_id:integer().notNull(),class:text().notNull(),detail:text().notNull(),
+  route:text().notNull(),app_version:text().notNull(),exception:text().notNull(),count:count(),
+},(t)=>[primaryKey({columns:[t.day,t.app_id,t.class,t.detail,t.route,t.app_version,t.exception]})]);

@@ -1,4 +1,5 @@
 // Rebuild totals from downloaded raw objects and print SQL for a scratch D1.
+// Usage: node scripts/rebuild-from-raw.mjs <directory of raw/*.ndjson files>
 import { build } from "esbuild"; // installed with wrangler
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";

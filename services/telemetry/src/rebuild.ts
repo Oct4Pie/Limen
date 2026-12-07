@@ -1,7 +1,7 @@
 // Rebuilds daily totals from raw R2 objects (raw_version 2). Each raw line is
 // one accepted session in its validated form plus the upload's decisions, so
 // a rebuild needs no source tags and repeats no cap or limit logic.
-import { configId, FPS_COLUMNS, outcomeColumn, fpsColumn, firstFrameColumn, sessionSlices, type Outcome, settings, worked } from "./aggregate";
+import { configId, fallbackReasons, FPS_COLUMNS, outcomeColumn, fpsColumn, firstFrameColumn, sessionSlices, type Outcome, settings, worked } from "./aggregate";
 import type { Session } from "./validate";
 
 export const RAW_VERSION = 2;
@@ -30,6 +30,8 @@ export interface Rebuilt {
   /** Key: day|app_id|config_id. */
   configSources: Map<string, number>;
   slices: Map<string, Counts>;
+  /** Key: day|app_id|reason. */
+  fallbacks: Map<string, number>;
   /** Lines skipped: other raw versions, or event IDs already seen. */
   skipped: number;
 }
@@ -40,7 +42,7 @@ function add(map: Map<string, number>, key: string, by = 1) {
 
 /** Pass raw objects' text in key order (`raw/<date>/…`). */
 export async function rebuild(objects: string[]): Promise<Rebuilt> {
-  const out: Rebuilt = { configs: new Map(), stats: new Map(), exceptions: new Map(), appSources: new Map(), configSources: new Map(), slices:new Map(), skipped: 0 };
+  const out: Rebuilt = { configs: new Map(), stats: new Map(), exceptions: new Map(), appSources: new Map(), configSources: new Map(), slices:new Map(), fallbacks: new Map(), skipped: 0 };
   const seen = new Set<string>();
   for (const text of objects) {
     for (const line of text.split("\n")) {
@@ -75,6 +77,7 @@ export async function rebuild(objects: string[]): Promise<Rebuilt> {
         row[fpsColumn(s.frame_p50_us)]++;row[firstFrameColumn(s.first_frame_ms)]++;row.converted+=s.converted??0;row.fallback+=s.fallback??0;row.shader_wait_us+=s.health?.shader_wait_us??0;
         out.slices.set(key,row);
       }
+      for (const [reason, stages] of fallbackReasons(s)) add(out.fallbacks, `${raw.day}|${s.app_id}|${reason}`, stages);
     }
   }
   return out;
@@ -105,6 +108,10 @@ export function rebuildSql(r: Rebuilt): string {
   for(const [key,row] of r.slices) {
     const [day,app,kind,value]=key.split("|");const columns=Object.keys(row);
     lines.push(`INSERT INTO daily_slices (day,app_id,kind,value,${columns.join(",")}) VALUES (${day},${app},${quote(kind)},${quote(value)},${columns.map((c)=>row[c]).join(",")});`);
+  }
+  for (const [key, n] of r.fallbacks) {
+    const [day, app, reason] = key.split("|");
+    lines.push(`INSERT INTO daily_fallbacks VALUES (${day}, ${app}, ${quote(reason)}, ${n});`);
   }
   return lines.join("\n") + "\n";
 }

@@ -13,7 +13,7 @@ type Event = typeof fixture & Record<string, unknown>;
 beforeEach(async () => {
   await caches.default.delete(new Request("https://telemetry.example/cache/recommendations-v1/5/3"));
   await env.DB.batch(["seen_events", "configs", "daily_stats", "daily_exceptions", "source_caps", "source_configs",
-    "daily_app_sources", "daily_sources", "daily_rejects", "daily_reports", "controls", "rating_sessions", "ratings", "daily_ratings", "request_votes", "daily_requests", "anti_cheat", "alerts", "slice_sources", "daily_slices"]
+    "daily_app_sources", "daily_sources", "daily_rejects", "daily_reports", "controls", "rating_sessions", "ratings", "daily_ratings", "request_votes", "daily_requests", "anti_cheat", "alerts", "slice_sources", "daily_slices", "daily_fallbacks"]
     .map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
   const listing = await env.RAW.list();
   if (listing.objects.length) await env.RAW.delete(listing.objects.map((o) => o.key));
@@ -90,6 +90,17 @@ describe("uploads", () => {
     const huge = "x".repeat(1024 * 1024 + 1);
     expect((await post([event({ app_version: huge })])).status).toBe(413);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM daily_stats").first("n")).toBe(0);
+  });
+
+  it("counts converter fallback reasons once per counted session", async () => {
+    const one = event();
+    (one as any).compiler.fallback_reasons = { "sample-shading": 40, "geometry-tessellation": 2, "metal-pipeline": 0 };
+    expect(await (await post([one, one])).json()).toEqual({ accepted: 1, duplicates: 1, limited: 0 });
+    const rows = await env.DB.prepare("SELECT reason, stages FROM daily_fallbacks WHERE app_id = 570 ORDER BY reason").all<any>();
+    expect(rows.results).toEqual([{ reason: "geometry-tessellation", stages: 2 }, { reason: "sample-shading", stages: 40 }]);
+    const unknown = event();
+    (unknown as any).compiler.fallback_reasons = { "made-up": 1 };
+    expect((await post([unknown])).status).toBe(400);
   });
 
   it("accepts older apps that omit the compiler fields", async () => {

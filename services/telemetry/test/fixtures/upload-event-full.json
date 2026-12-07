@@ -22,6 +22,9 @@
     "transform_feedback_fallback": 0,
     "unsupported_fallback": 2,
     "other_fallback": 0,
+    "fallback_reasons": {
+      "geometry-tessellation": 2
+    },
     "first_use_waits": {
       "ready": {
         "count": 40,

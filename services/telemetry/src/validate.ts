@@ -16,6 +16,13 @@ const WAIT_REASONS = [
   "other-caller", "unknown",
 ] as const;
 
+// Converter-to-MSL fallback categories (KK's compile events, CompilerReason in limen-core).
+export const FALLBACK_REASONS = [
+  "worker", "transform-feedback", "geometry-tessellation", "sample-shading", "metal-pipeline",
+  "buffer-address", "resource-emulation", "vertex-input", "descriptor-layout", "builtin",
+  "conversion", "unsupported", "other",
+] as const;
+
 // zod/mini keeps the bundle small; z.int() stops at the safe-integer range
 // (JSON numbers past 2^53 lose precision anyway).
 const range = (low: number, high?: number) =>
@@ -57,6 +64,7 @@ const compileCounts = z.strictObject({
   transform_feedback_fallback: count,
   unsupported_fallback: count,
   other_fallback: count,
+  fallback_reasons: z.optional(z.partialRecord(z.enum(FALLBACK_REASONS), count)),
   first_use_waits: z.optional(z.partialRecord(z.enum(WAIT_REASONS), waitCounts)),
   first_uses_ready: z.optional(count),
 });
@@ -99,7 +107,7 @@ const compilerPolicy = z.strictObject({
 const maybeTiming = z.nullable(timing);
 const maybeCount = z.nullable(count);
 export const CHIPS = ["M1","M1 Pro","M1 Max","M1 Ultra","M2","M2 Pro","M2 Max","M2 Ultra","M3","M3 Pro","M3 Max","M3 Ultra","M4","M4 Pro","M4 Max","M4 Ultra","M5","M5 Pro","M5 Max","M5 Ultra","other"] as const;
-const macClass=z.strictObject({chip:z.enum(CHIPS),memory_gb:z.union([z.literal(8),z.literal(16),z.literal(18),z.literal(24),z.literal(32),z.literal(36),z.literal(48),z.literal(64),z.literal(96),z.literal(128)]),macos_major:range(0,255)});
+export const macClass=z.strictObject({chip:z.enum(CHIPS),memory_gb:z.union([z.literal(8),z.literal(16),z.literal(18),z.literal(24),z.literal(32),z.literal(36),z.literal(48),z.literal(64),z.literal(96),z.literal(128)]),macos_major:range(0,255)});
 const health=z.strictObject({vm_start_ms:maybeCount,limen_failed:z.nullable(z.boolean()),vm_failed:z.nullable(z.boolean()),force_stopped:z.nullable(z.boolean()),memory_pressure_events:maybeCount,out_of_memory_events:maybeCount,shader_wait_us:maybeCount});
 const conditions=z.strictObject({resolution:z.nullable(z.enum(["up-to1080p","p1440","k4-or-more"])),refresh:z.nullable(z.enum(["up-to60","up-to120","over120"])),window:z.nullable(z.enum(["fullscreen","windowed"])),power:z.nullable(z.enum(["battery","plugged-in"])),low_power_mode:z.nullable(z.boolean()),thermal_pressure:z.nullable(z.boolean())});
 const performance = z.strictObject({
@@ -185,6 +193,7 @@ export interface Session {
   setting_changes?: {graphics:number;compilation:number;display:number} | null;
   converted?: number;
   fallback?: number;
+  fallback_reasons?: Partial<Record<(typeof FALLBACK_REASONS)[number], number>>;
 }
 
 function session(e: z.output<typeof uploadEvent>): Session {
@@ -214,6 +223,7 @@ function session(e: z.output<typeof uploadEvent>): Session {
     first_frame_ms: e.performance.time_to_first_frame_ms,
     mac_class:e.mac_class ?? null,health:e.health ?? null,conditions:e.conditions ?? null,route_mismatch:e.route_mismatch ?? null,setting_changes:e.setting_changes ?? null,
     converted:e.compiler?.msc ?? 0,fallback:e.compiler?.msl ?? 0,
+    fallback_reasons:e.compiler?.fallback_reasons,
   };
 }
 

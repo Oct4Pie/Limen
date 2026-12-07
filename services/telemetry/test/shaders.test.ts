@@ -52,3 +52,32 @@ it('caps daily bytes and object count before any R2 stream is stored',async()=>{
  await retain(env,now+31*86400000);
  expect(await env.DB.prepare('SELECT COUNT(*) FROM daily_shader_uploads').first('COUNT(*)')).toBe(0);
 });
+it("serves package pieces and the piece index, and tags uploads with an anonymous daily source",async()=>{
+ const hash="b".repeat(64);
+ await env.RAW.put(`shader-packages/objects/${hash}`,"piece-bytes");
+ let r=await request(`/v1/shaders/objects/${hash}`);expect(r.status).toBe(200);expect(await r.text()).toBe("piece-bytes");
+ r=await request(`/v1/shaders/objects/${hash}`,{headers:{range:"bytes=6-"}});expect(r.status).toBe(206);expect(await r.text()).toBe("bytes");
+ expect((await request(`/v1/shaders/objects/${"c".repeat(64)}`)).status).toBe(404);
+ expect((await request("/v1/shaders/index2")).status).toBe(404);
+ await env.RAW.put("shader-packages/index2.json","signed-index-2");
+ expect(await (await request("/v1/shaders/index2")).text()).toBe("signed-index-2");
+ const send=(address:string)=>handle(new Request("https://shader.test/v1/shaders/uploads",{method:"POST",headers:{"cf-connecting-ip":address,"content-type":"application/octet-stream","content-length":"16"},body:"0123456789abcdef"}),env,now);
+ expect((await send("198.51.100.1")).status).toBe(201);
+ expect((await send("198.51.100.1")).status).toBe(201);
+ expect((await send("198.51.100.2")).status).toBe(201);
+ const listing=await (await request("/v1/admin/shaders/uploads",{headers:{authorization:`Bearer ${env.ADMIN_TOKEN}`}})).json() as {uploads:{source:string|null}[]};
+ const sources=listing.uploads.map((u)=>u.source);
+ expect(sources).toHaveLength(3);
+ expect(sources.every((s)=>typeof s==="string"&&/^[0-9a-f]{16}$/.test(s))).toBe(true);
+ expect(new Set(sources).size).toBe(2);
+ expect(JSON.stringify(listing)).not.toContain("198.51.100");
+});
+it("records the sender's shader runtime identity and refuses malformed tags",async()=>{
+ const runtime="7".repeat(64);
+ const send=(headers:Record<string,string>)=>request("/v1/shaders/uploads",{method:"POST",headers:{"content-type":"application/octet-stream","content-length":"16",...headers},body:"0123456789abcdef"});
+ expect((await send({"x-limen-shader-runtime":runtime})).status).toBe(201);
+ expect((await send({})).status).toBe(201);
+ expect((await send({"x-limen-shader-runtime":"not-a-hash"})).status).toBe(400);
+ const listing=await (await request("/v1/admin/shaders/uploads",{headers:{authorization:`Bearer ${env.ADMIN_TOKEN}`}})).json() as {uploads:{shader_runtime:string|null}[]};
+ expect(listing.uploads.map((u)=>u.shader_runtime).sort()).toEqual([runtime,null].sort());
+});

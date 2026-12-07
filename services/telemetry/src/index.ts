@@ -1,7 +1,7 @@
-// Limen's anonymous session-summary service. Nothing here logs or stores the
-// caller's address, user agent or cookies. The address is a transient rate-limiter
-// key and the input of a keyed, daily sender tag (src/abuse.ts); only the tag
-// reaches D1, for at most two days.
+// Limen's anonymous session-summary service.
+// Nothing here logs or stores the caller's address, user agent or cookies. The
+// address is a transient rate-limiter key and the input of a keyed, daily
+// sender tag (src/abuse.ts); only the tag reaches D1, for at most two days.
 import { and, desc, eq, gte, lt, notInArray, sql } from "drizzle-orm";
 import { union } from "drizzle-orm/sqlite-core";
 import { type Context, Hono } from "hono";
@@ -21,6 +21,7 @@ import { type UploadBatch, validateBatch } from "./validate";
 import { communityRoutes, refreshAntiCheat } from "./community";
 import { shaderRoutes } from "./shaders";
 import { dashboardRoutes } from "./dashboard";
+import { incidentRoutes } from "./incidents";
 import { detectAlerts } from "./alerts";
 
 /** Bindings that a misconfigured deploy may lack; every use fails closed. */
@@ -330,10 +331,12 @@ export function createApp(clock: () => number = Date.now) {
     })
     .route("/", communityRoutes())
     .route("/", shaderRoutes())
+    .route("/", incidentRoutes())
     .route("/", dashboardRoutes());
   // Outside the typed chain: an `all` route would hide `$post` from clients.
   app.all("/v1/events", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
   app.all("/v1/reports", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
+  app.all("/v1/incidents", (c) => c.json({ error: "use POST" }, 405, NO_STORE));
   app.notFound((c) => c.json({ error: "not found" }, 404, NO_STORE));
   return app;
 }
@@ -424,7 +427,9 @@ export async function retain(env: Env, now: number): Promise<void> {
     env.DB.prepare("DELETE FROM slice_sources WHERE day < ?").bind(today),
     env.DB.prepare("DELETE FROM setup_seen WHERE day < ?").bind(today-30),
     env.DB.prepare("DELETE FROM daily_shader_uploads WHERE day < ?").bind(today-30),
-    ...["daily_ratings", "daily_requests", "daily_slices", "daily_setup", "alerts"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(old)),
+    env.DB.prepare("DELETE FROM incident_seen WHERE day < ?").bind(today - 14),
+    env.DB.prepare("DELETE FROM incident_sources WHERE day < ?").bind(today),
+    ...["daily_ratings", "daily_requests", "daily_slices", "daily_fallbacks", "daily_setup", "daily_incidents", "alerts"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(old)),
   ]);
   const reportCutoff = now - setting(env.REPORT_RETENTION_DAYS, 30) * 86_400_000;
   let uploadCursor: string | undefined;

@@ -8,8 +8,8 @@ export default defineConfig(async () => ({
       miniflare: {
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
-          ADMIN_TOKEN: "test-admin-token-0123" + "456789abcdef0123456789",
-          SOURCE_TAG_SECRET: "test-source-secret-012" + "3456789abcdef0123456789",
+          ADMIN_TOKEN: "test-admin-token-" + "0123456789abcdef0123456789",
+          SOURCE_TAG_SECRET: "test-source-secret-" + "0123456789abcdef0123456789",
         },
       },
     }),

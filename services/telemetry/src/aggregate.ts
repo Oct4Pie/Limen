@@ -106,8 +106,13 @@ export function firstFrameColumn(ms:number|null):string {
 /** Index of each meaningful statement in a session's group. */
 const STEP = { seen: 0, overLimit: 1, cap: 2, exception: 6, appSource: 6, configSource: 8 } as const;
 
+/** Reasons with a nonzero count, in a fixed order. */
+export function fallbackReasons(session: Session): [string, number][] {
+  return Object.entries(session.fallback_reasons ?? {}).filter((e): e is [string, number] => (e[1] ?? 0) > 0).sort(([a], [b]) => a.localeCompare(b));
+}
+
 export function statementCount(session: Session): number {
-  return (session.windows_exception ? 12 : 11) + 2*sessionSlices(session).length;
+  return (session.windows_exception ? 12 : 11) + 2*sessionSlices(session).length + fallbackReasons(session).length;
 }
 
 /**
@@ -198,6 +203,12 @@ export async function sessionStatements(
         converted=converted+excluded.converted,fallback=fallback+excluded.fallback,shader_wait_us=shader_wait_us+excluded.shader_wait_us`)
         .bind(day,app,kind,value,worked(session)?1:0,session.outcome==="interrupted"?1:0,session.duration_seconds,session.converted??0,session.fallback??0,session.health?.shader_wait_us??0,event,day,app,kind,value,day),
     );
+  }
+  for (const [reason, stages] of fallbackReasons(session)) {
+    statements.push(db.prepare(
+      `INSERT INTO daily_fallbacks (day, app_id, reason, stages) SELECT ?, ?, ?, ? WHERE ${counted}
+       ON CONFLICT (day, app_id, reason) DO UPDATE SET stages = stages + excluded.stages`,
+    ).bind(day, app, reason, stages, event));
   }
   statements.push(
     db.prepare(`INSERT OR IGNORE INTO rating_sessions (event_id,day,app_id) SELECT ?,?,? WHERE ${counted}`).bind(event,day,app,event),

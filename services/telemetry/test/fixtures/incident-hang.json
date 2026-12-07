@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "incident_id": "0123456789abcdef0123456789abcdef",
+  "class": "hang",
+  "detail": "no-frames",
+  "steam_app_id": 230410,
+  "windows_exception": null,
+  "route": "dxvk-kk",
+  "app_version": "0.1.0",
+  "runtime_version": "5",
+  "seconds_into_session": 412,
+  "mac_class": { "chip": "M5 Max", "memory_gb": 128, "macos_major": 27 }
+}

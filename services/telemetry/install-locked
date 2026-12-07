@@ -3,11 +3,11 @@
 # scripts. Only the reviewed `allowScripts` entries in package.json may run
 # (npm 12 enforces them; older npm ignores allowScripts, so this runs the
 # pinned npm through npx whatever npm is installed; .npmrc makes unreviewed
-# scripts fatal). The environment is emptied and HOME is a fresh directory,
-# so deploy tokens in the environment, ~/.npmrc auth and ~/.wrangler are not
-# where a script looks. Files elsewhere remain readable by the login
-# account: never run this in a shell that holds deploy credentials, and
-# deploy afterwards.
+# scripts fatal).
+# The environment is emptied and HOME is a fresh directory, so deploy tokens
+# in the environment, ~/.npmrc auth and ~/.wrangler are not where a script
+# looks. Files elsewhere remain readable by the account: never run
+# this in a shell that holds deploy credentials, and deploy afterwards.
 set -eu
 
 cd -- "$(dirname -- "$0")"

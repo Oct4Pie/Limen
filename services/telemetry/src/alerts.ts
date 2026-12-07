@@ -4,13 +4,15 @@ import { dayNumber } from "./aggregate";
 /** Idempotent finished-day comparisons. No sender tags or session IDs. */
 export async function detectAlerts(env:Env,now:number,fetcher:typeof fetch=fetch) {
   const day=dayNumber(now)-1;
-  const [today,baseline,errors,versions,rejects,reports]=await Promise.all([
+  const [today,baseline,errors,versions,rejects,reports,incidents]=await Promise.all([
     env.DB.prepare("SELECT app_id,SUM(sessions)-SUM(interrupted) AS n,SUM(worked) AS worked FROM daily_stats WHERE day=? GROUP BY app_id").bind(day).all<{app_id:number;n:number;worked:number}>(),
     env.DB.prepare("SELECT app_id,SUM(sessions)-SUM(interrupted) AS n,SUM(worked) AS worked FROM daily_stats WHERE day>=? AND day<? GROUP BY app_id").bind(day-14,day).all<{app_id:number;n:number;worked:number}>(),
     env.DB.prepare("SELECT app_id,exception,SUM(count) AS n FROM daily_exceptions WHERE day=? GROUP BY app_id,exception HAVING NOT EXISTS (SELECT 1 FROM daily_exceptions p WHERE p.app_id=daily_exceptions.app_id AND p.exception=daily_exceptions.exception AND p.day>=? AND p.day<?)").bind(day,day-14,day).all<{app_id:number;exception:string;n:number}>(),
     env.DB.prepare("SELECT value AS version,SUM(sessions)-SUM(interrupted) AS n,SUM(worked) AS worked,MIN(day) AS first_day FROM daily_slices WHERE kind='version' AND day>=? AND day<=? GROUP BY value ORDER BY first_day DESC,version DESC LIMIT 2").bind(day-90,day).all<{version:string;n:number;worked:number}>(),
     env.DB.prepare("SELECT reason,SUM(CASE WHEN day=? THEN count ELSE 0 END) AS today,SUM(CASE WHEN day<? THEN count ELSE 0 END) AS previous FROM daily_rejects WHERE day>=? AND day<=? GROUP BY reason").bind(day,day,day-14,day).all<{reason:string;today:number;previous:number}>(),
     env.RAW.list({prefix:"reports/",limit:1000}),
+    // A problem kind new for a game (or for Limen itself, app 0) that reached five in a day.
+    env.DB.prepare("SELECT app_id,class,detail,SUM(count) AS n FROM daily_incidents WHERE day=? GROUP BY app_id,class,detail HAVING SUM(count)>=5 AND NOT EXISTS (SELECT 1 FROM daily_incidents p WHERE p.app_id=daily_incidents.app_id AND p.class=daily_incidents.class AND p.detail=daily_incidents.detail AND p.day>=? AND p.day<?)").bind(day,day-14,day).all<{app_id:number;class:string;detail:string;n:number}>(),
   ]);
   const found:{kind:string;key:string;detail:unknown}[]=[];
   for(const r of today.results) {
@@ -26,6 +28,7 @@ export async function detectAlerts(env:Env,now:number,fetcher:typeof fetch=fetch
   if(current && previous && current.n>=10 && previous.n>=10 && current.worked/current.n<previous.worked/previous.n)
     found.push({kind:"version-regression",key:current.version,detail:{version:current.version,worked:current.worked/current.n,previous_version:previous.version,previous_worked:previous.worked/previous.n}});
   for(const r of rejects.results)if(r.today>=10 && r.today>=Math.max(10,3*r.previous/14))found.push({kind:"reject-spike",key:r.reason,detail:{reason:r.reason,count:r.today,previous_daily:r.previous/14}});
+  for(const r of incidents.results)found.push({kind:"new-incident",key:`${r.app_id}:${r.class}:${r.detail}`,detail:{steam_app_id:r.app_id||null,class:r.class,detail:r.detail,count:r.n}});
   const newReports=reports.objects.filter((r)=>dayNumber(r.uploaded.getTime())===day);
   if(newReports.length)found.push({kind:"new-reports",key:"reports",detail:{count:newReports.length,reader:"/admin"}});
   for(const alert of found)await env.DB.prepare("INSERT OR IGNORE INTO alerts (id,day,kind,detail,delivered) VALUES (?,?,?,?,0)").bind(`${day}:${alert.kind}:${alert.key}`,day,alert.kind,JSON.stringify(alert.detail)).run();
