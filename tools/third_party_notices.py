@@ -516,28 +516,72 @@ def fetch_archive(target, url, expected=None):
     temporary.rename(target)
 
 
-def homebrew(collector, formula, files, prefix, source_cache, fetch):
+def homebrew_kegs(project, formula, prefix):
+    """Kegs of a formula: installed ones, then pinned copies in build/host-tools."""
+    found = []
+    opt = prefix / "opt" / formula
+    candidates = [opt.resolve()] if opt.exists() else []
+    candidates += sorted((prefix / "Cellar" / formula).glob("*"))
+    candidates += sorted((project / "build/host-tools").glob(formula + "-*"))
+    for keg in candidates:
+        keg = keg.resolve()
+        if keg not in found and (keg / ".brew" / (formula + ".rb")).is_file():
+            found.append(keg)
+    return found
+
+
+def keg_version(keg, formula):
+    return keg.name.removeprefix(formula + "-")
+
+
+def keg_binary(root, artifact):
+    return root / ("bin" if artifact.name == "zstd" else "lib") / artifact.name
+
+
+def homebrew(collector, formula, files, prefix, source_cache, fetch, bundle=None):
+    """Notices for Homebrew-built bundled binaries, from the keg that built them.
+
+    The version is the keg whose binaries carry the bundled files' UUIDs, not
+    whatever Homebrew has installed now. A formula rebuilt by a Limen builder
+    (homebrew_rebuilds) is matched against that builder's output instead.
+    """
     name = safe_name("homebrew-" + formula)
-    root = (prefix / "opt" / formula).resolve()
-    receipt_path = root / "INSTALL_RECEIPT.json"
-    formula_path = root / ".brew" / (formula + ".rb")
-    if not receipt_path.is_file() or not formula_path.is_file():
-        collector.gap(name, "package_receipt_missing", formula)
-        return
-    receipt = json.loads(receipt_path.read_text())
-    text = formula_path.read_text()
-    version = root.name
+    bundled = {artifact: macho_uuids(artifact) for artifact in files}
+
+    def built(binaries, artifact):
+        installed = keg_binary(binaries, artifact)
+        return bool(bundled[artifact]) and installed.is_file() and macho_uuids(installed) == bundled[artifact]
+
+    kegs = homebrew_kegs(collector.project, formula, prefix)
+    rebuild = collector.catalog.get("homebrew_rebuilds", {}).get(formula)
+    root = binaries = None
+    if rebuild:
+        binaries = collector.project / rebuild["output"]
+        lock_path = binaries / "build.lock"
+        lock = json.loads(lock_path.read_text()) if lock_path.is_file() else {}
+        root = next((keg for keg in kegs if keg_version(keg, formula) == lock.get("version")), None)
+    else:
+        root = binaries = next((keg for keg in kegs if all(built(keg, a) for a in files)), None)
+    if root is None:
+        collector.gap(name, "package_keg_missing", "no installed or pinned keg built the bundled binary")
+    receipt_path = root / "INSTALL_RECEIPT.json" if root else None
+    receipt = json.loads(receipt_path.read_text()) if receipt_path and receipt_path.is_file() else {}
+    text = (root / ".brew" / (formula + ".rb")).read_text() if root else ""
+    version = keg_version(root, formula) if root else None
     notices = []
-    for path in root.iterdir():
-        if path.is_file() and not path.is_symlink() and notice_name(path.name):
-            notices.append(collector.add_text(name, path.name, path.read_bytes()))
-    # Only the installed docs tree, never executable/package-manager caches.
-    notices += collector.directory_notices(name, root / "share/doc", "installed-docs/")
+    if root:
+        for path in root.iterdir():
+            if path.is_file() and not path.is_symlink() and notice_name(path.name):
+                notices.append(collector.add_text(name, path.name, path.read_bytes()))
+        # Only the installed docs tree, never executable/package-manager caches.
+        notices += collector.directory_notices(name, root / "share/doc", "installed-docs/")
     url_match = re.search(r'^\s*url "([^"]+)"', text, re.MULTILINE)
     sha_match = re.search(r'^\s*sha256 "([a-f0-9]{64})"', text, re.MULTILINE)
     archive = None
     if url_match and sha_match and "#{" not in url_match[1]:
         url, expected = url_match[1], sha_match[1]
+        if rebuild and expected != lock.get("source_sha256"):
+            collector.gap(name, "rebuild_source_differs", rebuild["builder"])
         archive = source_cache / name / Path(urlparse(url).path).name
         if fetch and not archive.exists():
             fetch_archive(archive, url, expected)
@@ -547,27 +591,32 @@ def homebrew(collector, formula, files, prefix, source_cache, fetch):
             notices += collector.tar_notices(name, archive)
     else:
         url, expected = None, None
-    # Retain the build formula without a home-directory-bearing install receipt.
-    recipe = collector.output / "recipes" / name / formula_path.name
-    recipe.parent.mkdir(parents=True, exist_ok=True)
-    recipe.write_text(text)
+    recipe = None
+    if root:
+        # Retain the build formula without a home-directory-bearing install receipt.
+        recipe = collector.output / "recipes" / name / (formula + ".rb")
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(text)
     associations = []
     for artifact in files:
-        installed = root / "lib" / artifact.name
-        if artifact.name == "zstd":
-            installed = root / "bin/zstd"
-        original = macho_uuids(installed) if installed.is_file() else set()
-        same = bool(original) and original == macho_uuids(artifact)
-        associations.append(dict(artifact=artifact.name, installed_uuid_matches=same))
+        same = bool(binaries) and built(binaries, artifact)
+        relative = str(artifact.relative_to(bundle)) if bundle else artifact.name
+        associations.append(dict(artifact=artifact.name, path=relative,
+                                 uuids=sorted(uuid for uuid, _ in bundled[artifact]),
+                                 installed_uuid_matches=same))
         if not same:
             collector.gap(name, "binary_source_association_unverified", artifact.name)
-    if not notices:
+    if root and not notices:
         collector.gap(name, "notices_missing", "installed package has no licence text; prepare the exact source archive")
-    collector.components.append(dict(id=name, version=version, notices=notices,
+    row = dict(id=name, version=version, notices=notices,
         formula_tap=receipt.get("source", {}).get("tap"), source_archive_url=url,
         source_archive_sha256=expected, source_archive_prepared=bool(archive and archive.is_file()),
         source_delivery="prepared-locally-not-published" if archive and archive.is_file() else "not-prepared",
-        artifacts=associations, builder_recipe=str(recipe.relative_to(collector.output))))
+        artifacts=associations,
+        builder_recipe=str(recipe.relative_to(collector.output)) if recipe else None)
+    if rebuild:
+        row["built_by"] = rebuild["builder"]
+    collector.components.append(row)
 
 
 def host(collector, arguments):
@@ -614,7 +663,7 @@ def host(collector, arguments):
     for formula, artifacts in sorted(brew.items()):
         try:
             homebrew(collector, formula, artifacts, arguments.homebrew_prefix,
-                     arguments.source_cache, arguments.fetch_homebrew_sources)
+                     arguments.source_cache, arguments.fetch_homebrew_sources, bundle)
         except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
             collector.gap("homebrew-" + formula, "package_notices_unavailable", str(error))
     ext4_path = bundle / "Resources/ext4-tools/provenance.json"

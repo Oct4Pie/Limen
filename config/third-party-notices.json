@@ -209,5 +209,8 @@
     "libffi.8.dylib": "libffi",
     "libunistring.5.dylib": "libunistring",
     "libjson-c.5.dylib": "json-c"
+  },
+  "homebrew_rebuilds": {
+    "glib": {"builder": "scripts/build-glib-host", "output": "build/runtime/glib-host"}
   }
 }

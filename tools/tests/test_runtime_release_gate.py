@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+import uuid
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -438,6 +439,23 @@ class BundleTests(unittest.TestCase):
         self.write_macho(macos / "Limen", gate.ARM64_CPU_TYPE, self.identity)
         self.write_provenance(digest(self.identity), {r: "b" * 64 for r in gate.SHADER_ROUTES})
         self.write_info("27.0")
+        self.notices: list[dict] = []
+        self.write_notices()
+
+    def write_notices(self):
+        path = self.app / gate.NOTICES_INVENTORY
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"components": self.notices}))
+
+    def notice(self, rel: str, version: str = "1.10.0", uuids: list[str] | None = None,
+               matches: bool = True):
+        self.notices.append({"id": "homebrew-" + Path(rel).stem, "version": version, "artifacts": [
+            {"path": rel, "uuids": uuids or [], "installed_uuid_matches": matches}]})
+        self.write_notices()
+
+    @staticmethod
+    def uuid_command(value: str) -> bytes:
+        return struct.pack("<II", gate.LC_UUID, 24) + uuid.UUID(value).bytes
 
     def write_info(self, minimum: str | None):
         info = {"CFBundleExecutable": "Limen"}
@@ -504,6 +522,8 @@ class BundleTests(unittest.TestCase):
     def test_dylib_at_or_below_the_minimum_macos_passes(self):
         self.write_macho_commands(self.app / "Contents/Frameworks/a.dylib", [self.build_version(27)])
         self.write_macho_commands(self.app / "Contents/Frameworks/b.dylib", [self.build_version(15)])
+        self.notice("Frameworks/a.dylib")
+        self.notice("Frameworks/b.dylib")
         result = gate.inspect_bundle(self.app)
         self.assertEqual(result["minimum_macos"], "27.0.0")
         self.assertEqual(result["highest_mach_o_minimum_macos"], "27.0.0")
@@ -517,7 +537,56 @@ class BundleTests(unittest.TestCase):
     def test_other_platforms_are_ignored(self):
         self.write_macho_commands(self.app / "Contents/Frameworks/ios.dylib",
                                   [self.build_version(30, platform=2)])
+        self.notice("Frameworks/ios.dylib")
         gate.inspect_bundle(self.app)
+
+    LZ4_110 = "C3D46D2E-7535-352F-887C-49ECA396FB23"
+    LZ4_111 = "0E0E5F3B-1111-3A2B-9C4D-5E6F70819203"
+
+    def test_bundled_library_matching_its_notice_entry_passes(self):
+        self.write_macho_commands(self.app / "Contents/Frameworks/liblz4.1.dylib",
+                                  [self.uuid_command(self.LZ4_110)])
+        self.notice("Frameworks/liblz4.1.dylib", "1.10.0", [self.LZ4_110])
+        self.assertEqual(gate.inspect_bundle(self.app)["noticed_third_party_libraries"], 1)
+
+    def test_bundled_library_other_than_its_notice_entry_is_refused(self):
+        self.write_macho_commands(self.app / "Contents/Frameworks/liblz4.1.dylib",
+                                  [self.uuid_command(self.LZ4_110)])
+        self.notice("Frameworks/liblz4.1.dylib", "1.11.1", [self.LZ4_111])
+        with self.assertRaisesRegex(gate.GateError, r"liblz4\.1\.dylib is not the build in notice "
+                                    r"entry homebrew-liblz4\.1 1\.11\.1"):
+            gate.inspect_bundle(self.app)
+
+    def test_notice_entry_whose_keg_did_not_build_the_library_is_refused(self):
+        self.write_macho_commands(self.app / "Contents/MacOS/zstd", [self.uuid_command(self.LZ4_110)])
+        self.notice("MacOS/zstd", "1.6.0", [self.LZ4_110], matches=False)
+        with self.assertRaisesRegex(gate.GateError, "1.6.0 did not build Contents/MacOS/zstd"):
+            gate.inspect_bundle(self.app)
+
+    def test_bundled_library_without_a_notice_entry_is_refused(self):
+        self.write_macho_commands(self.app / "Contents/Frameworks/libnew.dylib", [])
+        with self.assertRaisesRegex(gate.GateError, "no notice entry: Contents/Frameworks/libnew.dylib"):
+            gate.inspect_bundle(self.app)
+
+    def test_source_built_library_needs_the_provenance_revision(self):
+        self.write_macho_commands(self.app / "Contents/Frameworks/libMoltenVK.dylib", [])
+        config = self.app / "Contents/Resources/config/host-graphics-provenance.json"
+        host = json.loads(config.read_text())
+        host["components"]["moltenvk"] = {"source_revision": "a" * 40}
+        config.write_text(json.dumps(host))
+        self.notices.append({"id": "moltenvk", "source_revision": "b" * 40,
+                             "artifacts": ["Frameworks/libMoltenVK.dylib"]})
+        self.write_notices()
+        with self.assertRaisesRegex(gate.GateError, "moltenvk revision differs"):
+            gate.inspect_bundle(self.app)
+        self.notices[-1]["source_revision"] = "a" * 40
+        self.write_notices()
+        gate.inspect_bundle(self.app)
+
+    def test_limen_bundle_needs_a_notices_inventory(self):
+        (self.app / gate.NOTICES_INVENTORY).unlink()
+        with self.assertRaisesRegex(gate.GateError, "no third-party notices inventory"):
+            gate.inspect_bundle(self.app)
 
     def test_limen_bundle_needs_a_minimum_macos(self):
         self.write_info(None)

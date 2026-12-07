@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import uuid
 from typing import BinaryIO, Iterator
 
 try:
@@ -452,6 +453,7 @@ def _macho_arch(path: Path) -> str | None:
 
 LC_VERSION_MIN_MACOSX = 0x24
 LC_BUILD_VERSION = 0x32
+LC_UUID = 0x1B
 PLATFORM_MACOS = 1
 
 
@@ -481,9 +483,8 @@ def _macho_slices(stream: BinaryIO) -> list[int]:
     return offsets
 
 
-def macho_minimum_macos(path: Path) -> tuple[int, ...] | None:
-    """The highest macOS deployment target over a Mach-O's slices, if any."""
-    found: list[tuple[int, ...]] = []
+def _macho_commands(path: Path) -> Iterator[tuple[int, bytes]]:
+    """Load commands of every 64-bit slice of a Mach-O."""
     try:
         with path.open("rb") as stream:
             for offset in _macho_slices(stream):
@@ -500,20 +501,84 @@ def macho_minimum_macos(path: Path) -> tuple[int, ...] | None:
                     cmd, size = struct.unpack("<II", commands[position:position + 8])
                     if size < 8:
                         raise GateError(f"malformed Mach-O load command: {path}")
-                    body = commands[position:position + size]
-                    version = None
-                    if cmd == LC_BUILD_VERSION and len(body) >= 16:
-                        platform, version = struct.unpack("<II", body[8:16])
-                        if platform != PLATFORM_MACOS:
-                            version = None
-                    elif cmd == LC_VERSION_MIN_MACOSX and len(body) >= 12:
-                        version = struct.unpack("<I", body[8:12])[0]
-                    if version is not None:
-                        found.append((version >> 16, (version >> 8) & 0xFF, version & 0xFF))
+                    yield cmd, commands[position:position + size]
                     position += size
     except OSError as exc:
         raise GateError(f"cannot read bundle file {path}: {exc}") from exc
+
+
+def macho_minimum_macos(path: Path) -> tuple[int, ...] | None:
+    """The highest macOS deployment target over a Mach-O's slices, if any."""
+    found: list[tuple[int, ...]] = []
+    for cmd, body in _macho_commands(path):
+        version = None
+        if cmd == LC_BUILD_VERSION and len(body) >= 16:
+            platform, version = struct.unpack("<II", body[8:16])
+            if platform != PLATFORM_MACOS:
+                version = None
+        elif cmd == LC_VERSION_MIN_MACOSX and len(body) >= 12:
+            version = struct.unpack("<I", body[8:12])[0]
+        if version is not None:
+            found.append((version >> 16, (version >> 8) & 0xFF, version & 0xFF))
     return max(found) if found else None
+
+
+def macho_uuids(path: Path) -> list[str]:
+    """LC_UUID of each slice, in dwarfdump's form."""
+    return sorted(str(uuid.UUID(bytes=body[8:24])).upper()
+                  for cmd, body in _macho_commands(path) if cmd == LC_UUID and len(body) >= 24)
+
+
+NOTICES_INVENTORY = "Contents/Resources/third-party/notices/inventory.json"
+
+
+def _third_party_macho(rel: str) -> bool:
+    return rel.startswith("Contents/Frameworks/") or rel == "Contents/MacOS/zstd"
+
+
+def check_notices(app: Path, machos: list[str], required: bool) -> int:
+    """Every bundled third-party library is the build its notice entry names.
+
+    A package entry records the bundled file's UUIDs and whether the keg of the
+    recorded version built it; a source-built entry records the revision in
+    the host graphics provenance. Returns the number of libraries checked.
+    """
+    path = app / NOTICES_INVENTORY
+    if not path.is_file():
+        if required:
+            raise GateError("bundle has no third-party notices inventory")
+        return 0
+    inventory = _load_unique_json(path.read_bytes(), "notices inventory")
+    host_path = app / "Contents/Resources/config/host-graphics-provenance.json"
+    host = (_load_unique_json(host_path.read_bytes(), "host graphics provenance")
+            if host_path.is_file() else {}).get("components", {})
+    owners: dict[str, tuple[dict, object]] = {}
+    for component in inventory.get("components", []):
+        for artifact in component.get("artifacts") or []:
+            rel = artifact.get("path") if isinstance(artifact, dict) else artifact
+            if isinstance(rel, str):
+                owners["Contents/" + rel] = (component, artifact)
+    checked = 0
+    for rel in machos:
+        if not _third_party_macho(rel):
+            continue
+        if rel not in owners:
+            raise GateError(f"bundled library has no notice entry: {rel}")
+        component, artifact = owners[rel]
+        name = component.get("id")
+        if isinstance(artifact, dict):
+            if not component.get("version"):
+                raise GateError(f"notice entry {name} has no version: {rel}")
+            if artifact.get("installed_uuid_matches") is not True:
+                raise GateError(f"notice entry {name} {component['version']} did not build {rel}")
+            if sorted(artifact.get("uuids") or []) != macho_uuids(app / rel):
+                raise GateError(f"{rel} is not the build in notice entry {name} {component['version']}")
+        else:
+            recorded = host.get(name, {}).get("source_revision")
+            if not recorded or component.get("source_revision") != recorded:
+                raise GateError(f"notice entry {name} revision differs from the bundled build: {rel}")
+        checked += 1
+    return checked
 
 
 def app_minimum_macos(app: Path, required: bool) -> tuple[int, ...] | None:
@@ -662,6 +727,8 @@ def inspect_bundle(app: Path) -> dict:
             raise GateError(f"bundled Mach-O needs macOS {_version_text(target)}, above the "
                             f"app's LSMinimumSystemVersion {_version_text(minimum)}: {rel}")
 
+    noticed = check_notices(app, machos, required=is_limen)
+
     requirement = _load_unique_json(
         requirement_path.read_bytes(), "runtime requirement"
     )
@@ -694,6 +761,7 @@ def inspect_bundle(app: Path) -> dict:
         "mach_o_files": sorted(machos),
         "minimum_macos": _version_text(minimum) if minimum else None,
         "highest_mach_o_minimum_macos": max(highest.values(), key=lambda v: tuple(map(int, v.split("."))), default=None),
+        "noticed_third_party_libraries": noticed,
         "architecture_exceptions": architecture_exceptions,
         "symlinks": sorted(symlinks),
         "requirement": requirement,

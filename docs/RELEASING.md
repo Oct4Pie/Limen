@@ -225,8 +225,9 @@ Draft assets include DMG, runtime parts, signed runtime input/requirement
 records, signed channel feed, SHA-256 checksums, SPDX dependency inventory,
 host/guest/kernel/initrd notices and source archives. The SPDX inventory uses
 NOASSERTION where a reviewed SPDX licence expression is unavailable; original
-licence texts remain in the notice archives. A draft doesn't approve source
-delivery or gameplay.
+licence texts remain in the notice archives. The app's bundle check fails
+when a bundled library is not the build its notice entry names. A draft
+doesn't approve source delivery or gameplay.
 
 ## Local acceptance
 

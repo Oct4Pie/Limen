@@ -75,6 +75,16 @@ zstd_host_binary=${LIMEN_ZSTD_HOST_BINARY:-"$zstd_keg/bin/zstd"}
 zstd_host_license=${LIMEN_ZSTD_HOST_LICENSE:-"$zstd_keg/LICENSE"}
 zstd_host_sha256=0af7fa9c0ec14c10a401c6fc44b5d4a028642c70cfb96d9399b35db28f2bf637
 zstd_license_sha256=7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8
+# Homebrew lz4 1.10.0, arm64_sequoia bottle
+# 5bd143b7b784989e549637ea4e484af85ba481e640dde69bc35f3843ae25abc6 (install
+# name relocated, ad hoc signed). zstd links lz4; Homebrew's 1.11.1 needs
+# macOS 27.2. Same keg rules as zstd; LIMEN_LZ4_HOST_KEG names another.
+lz4_keg=${LIMEN_LZ4_HOST_KEG:-/opt/homebrew/Cellar/lz4/1.10.0}
+if [ -z "${LIMEN_LZ4_HOST_KEG:-}" ] && [ ! -d "$lz4_keg" ]; then
+    lz4_keg="$project_dir/build/host-tools/lz4-1.10.0"
+fi
+lz4_host_library="$lz4_keg/lib/liblz4.1.dylib"
+lz4_library_sha256=699363bcae0c12a7405dbcc4a0758979c84f25d795b8b0ccdbb9499bfaf75561
 
 for command in cargo codesign cp ditto file find install_name_tool lipo mkdir mktemp mv otool rm sed sort awk tar python3 shasum stat tr; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -187,7 +197,7 @@ for artifact in \
     "$kosmickrisp_dir/loader/lib/libvulkan.1.dylib" \
     "$kosmickrisp_dir/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
     "$e2fsck" "$e2image" "$debugfs" "$e2fsprogs_notice" "$ext4_tools_provenance" \
-    "$zstd_host_binary" "$zstd_host_license"; do
+    "$zstd_host_binary" "$zstd_host_license" "$lz4_host_library"; do
     test -s "$artifact" || {
         printf '%s\n' "missing pinned bundle artifact: $artifact" >&2
         exit 1
@@ -199,6 +209,10 @@ test "$(shasum -a 256 "$zstd_host_binary" | awk '{print $1}')" = "$zstd_host_sha
 }
 test "$(shasum -a 256 "$zstd_host_license" | awk '{print $1}')" = "$zstd_license_sha256" || {
     printf '%s\n' 'host zstd license does not match the reviewed artifact' >&2
+    exit 1
+}
+test "$(shasum -a 256 "$lz4_host_library" | awk '{print $1}')" = "$lz4_library_sha256" || {
+    printf '%s\n' 'host lz4 library does not match the reviewed ARM64 artifact' >&2
     exit 1
 }
 # Refuse ext4 tools built without the current overlay fixes.
@@ -441,6 +455,7 @@ copy_library() {
 for source in \
     "$glib_host_library" \
     "$zstd_keg/lib/libzstd.1.dylib" \
+    "$lz4_host_library" \
     "$virgl_dir/src/libvirglrenderer.1.dylib" \
     "$project_dir/build/runtime/epoxy-angle/lib/libepoxy.0.dylib" \
     "$moltenvk_dir/libMoltenVK.dylib" \
