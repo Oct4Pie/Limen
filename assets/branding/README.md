@@ -1,9 +1,9 @@
 # Limen branding
 
-Limen is Latin for *threshold*: the mark is a bold L whose foot is the sill
-of a warm, lit doorway, on deep indigo. The wallpaper repeats the doorway on
-the right and leaves the left side quiet for desktop icons. No third-party
-artwork or font files are embedded.
+Original vector artwork created for Limen. Limen is Latin for *threshold*: the mark is a bold L
+whose foot is the sill of a warm, lit doorway, on deep indigo. The wallpaper
+repeats the doorway on the right and leaves the left side quiet for desktop
+icons. No third-party artwork or font files are embedded.
 
 Editable sources: `Limen.svg` and `limen-wallpaper.svg`.
 Render with `python3 tools/render_branding.py` on macOS (existing ARM64 guest

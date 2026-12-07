@@ -33,7 +33,7 @@ extensions = ["VK_EXT_robustness2"]
 [backends.venus-molten-vk.vulkan.limits]
 maxPerStageDescriptorSamplers = 16
 
-# The following lanes are accepted schema identifiers, not installed paths in
+# The following backends are accepted schema identifiers, not installed paths in
 # this example runtime. Keeping them explicitly unavailable demonstrates that
 # the selector rejects rather than silently substitutes a different backend.
 [backends.venus-kosmickrisp]
