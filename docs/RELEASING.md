@@ -80,7 +80,63 @@ before provisioning GitHub as a service provider.
 
 The temporary signing keychain is added to the runner's search list and removed
 in an always-run cleanup step, which restores the original list. API credentials
-are deleted with it. GitHub discards the ephemeral runner after the job.
+are deleted with it. The release Mac's job hooks then delete the workspace and
+any keychain left in it.
+
+## Release Mac
+
+The Linux runtime and the macOS app are built on one self-hosted Apple-silicon
+Mac. Planning, runtime reuse and the draft release stay on GitHub-hosted
+runners. Register the Mac as a repository runner with the default labels and
+`limen-release`; only the `runtime` and `app` jobs request that label, and both
+run in the `release` environment. No pull-request or fork workflow names it.
+
+Dedicate the Mac, or at least a separate standard macOS account on it, to the
+runner: no personal files, keys or signed-in accounts. Prepare that account:
+
+- Xcode 27.0 selected with `xcode-select -s`, its licence accepted and first
+  launch completed; `xcrun --show-sdk-version` must print `27.0`.
+- Homebrew at `/opt/homebrew` with `colima docker docker-buildx e2fsprogs` and
+  the formulae the app job installs.
+- Rust 1.98.1 through rustup, with the `aarch64-unknown-linux-musl` target,
+  and Python 3.14 first on `PATH`.
+- The reviewed lz4 1.10.0 and zstd 1.5.7_1 kegs in one directory. The app
+  bundles them and checks their hashes.
+- A Colima ARM64 `vz` VM with at least 12 CPUs, 24 GiB memory and a 400 GiB
+  disk, using Docker as its runtime. The Debian x86 compatibility root builds
+  in an emulated amd64 container inside that VM; Rosetta is not used.
+
+Install the official `actions/runner` osx-arm64 release after checking its
+SHA-256 against the release notes, and install it as a launchd agent with
+`./svc.sh install`. Keep the account logged in. The runner's `.env` file sets:
+
+| Variable | Value |
+| --- | --- |
+| `LIMEN_RELEASE_RUNNER` | `1`; credential setup refuses other self-hosted runners |
+| `LIMEN_HOST_TOOLS_DIR` | the reviewed keg directory |
+| `DOCKER_HOST` | Colima's socket |
+| `PATH` | Python 3.14, Cargo, `/opt/homebrew/bin`, system paths |
+| `ACTIONS_RUNNER_HOOK_JOB_STARTED` | a script run before every job |
+| `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` | a script run after every job |
+
+Repository runners can't be limited to one workflow, so the start hook does
+it. It fails the job before any step unless the repository, the event (a `v*`
+tag push, or a manual run from the protected branch), the workflow file
+(`release.yml`) and the triggering account all match the runner's
+configuration. It then empties the workspace and `RUNNER_TEMP`, checks free
+space, waits for any other VM workload on the Mac to finish, and starts
+Docker's VM for the runtime job. The completion hook prunes Docker, stops its
+VM, deletes keychains left in the work directory and empties the workspace
+again. Checkout never persists the token.
+
+In Settings > Actions > General, require approval for fork pull-request
+workflows from all external contributors. The workflow checks also fail if a
+job outside the release workflows names the runner.
+
+The runtime job allows 900 minutes and needs 250 GiB free when it starts; the
+app job allows 360 minutes and needs 100 GiB. Each job builds cold: there is
+no component cache between jobs. Signed-runtime reuse is the saving between
+releases.
 
 ## Prepared source and notice input
 
@@ -123,15 +179,15 @@ rejects incomplete input before expensive builds.
 
 ## Build stages and runtime reuse
 
-Linux jobs run natively on `ubuntu-24.04-arm`. Kernel, Mesa/Venus/Zink, FEX,
-coherent Proton/Wine/DXVK/VKD3D-Proton, Neptune PE components, fixture/tool
-components, prewarm tools, filesystem tools and initrd inputs are independent
-jobs. The coherent Proton recipe remains one component.
+The runtime job builds on the release Mac with the same builders as a local
+build. Kernel, Mesa/Venus/Zink, FEX, coherent Proton/Wine/DXVK/VKD3D-Proton,
+Neptune PE components, tools and prewarm tools build in ARM64 containers
+first, without the signing key in the environment; a second pass assembles
+and signs the guest. Release mode refuses the development manifest key.
 
-A native x64 `ubuntu-24.04` job exports the existing Debian x86 compatibility
-root. ARM64 assembly consumes that archive and package inventory as data; it
-never runs an amd64 container. PE cross-compilation runs in ARM64 containers.
-The final guest recipe and signatures are shared with local builds.
+The Debian x86 compatibility root is exported from an emulated amd64
+container; assembly uses that archive and package inventory as data. PE
+cross-compilation runs in ARM64 containers.
 
 Assembly builds the pinned zstd 1.5.7 encoder with `scripts/build-zstd-host`
 and prepends `build/runtime/zstd-host/bin` to PATH. Canonical seed archives
@@ -164,12 +220,6 @@ For a staged chunk/delta requirement, use `LIMEN_RUNTIME_REQUIREMENT` and
 full package, checked against the requirement before recording provenance;
 it does not override URLs or hashes in the reviewed record.
 
-Component caches contain completed outputs and hash receipts. Keys include
-their source pins, patches, recipes and common toolchain inputs. Assembly
-checks all receipts and output hashes. No restore-prefix matches are used.
-Tag-scoped GitHub caches cannot generally be shared with a different tag:
-the signed complete-runtime reuse path is the primary cross-release saving.
-
 Before rebuilding, planning examines the newest published signed runtime
 receipt. If its conservative Linux input digest, trust and prepared-input hash
 match, it downloads the existing parts, verifies the production signature,
@@ -178,20 +228,16 @@ changes do not rebuild Linux. Changes to shared core, packaging or conservative
 input dependencies can request a rebuild. An app using reused data keeps the
 original immutable runtime download URLs.
 
-The macOS release job uses the Apple-silicon `xcode-27` preview image because
-the accepted CGL recipe requires SDK 27.0. It checks the SDK, installs the
-hash-pinned LLVM 23.1.1 and 15.0.7 Homebrew formulae, builds the host libraries
+The macOS release job runs on the release Mac because the accepted CGL recipe
+requires SDK 27.0. It checks the SDK, installs the
+hash-pinned LLVM 23.1.7 and 15.0.7 Homebrew formulae, builds the host libraries
 and app, signs, submits using `notarytool --key`, and staples both app and DMG.
 No converter bytes are modified.
 
-Each hosted build job stops after 350 minutes. Disk cleanup applies only to
-ephemeral hosted runners. Do not use these runner cleanup commands locally.
 A timeout or a full disk fails the build; never substitute components
-silently to get past it.
-
-The Proton build uses roughly 4 GB of sources, 17 GB of build products and a
-6.8 GiB SDK image, so the hosted Proton stage requires 32 GiB free after
-cleanup and fails early below that. GitHub's advertised 14 GB is not enough.
+silently to get past it. The Proton build alone uses roughly 4 GB of sources,
+17 GB of build products and a 6.8 GiB SDK image, more than a hosted runner's
+disk.
 
 ## First release
 
@@ -209,9 +255,9 @@ cleanup and fails early below that. GitHub's advertised 14 GB is not enough.
    `git push origin refs/tags/v0.2.0-alpha.1`.
    These are maintainer commands; automation does not move tags.
 6. Approve the protected jobs after checking the commit and workflow diff.
-   Record runner image, CPU/RAM, free disk before/after each component and
-   elapsed time. Don't publish the first hosted build; use it to check that
-   the runners have enough time and space.
+   Record the release Mac's free disk before and after each job and the
+   elapsed times. Don't publish the first build; use it to check that the
+   time limits and space are enough.
 7. Download the draft assets. Verify `SHA256SUMS`, production runtime/feed
    signatures, Developer ID signature, stapled tickets and attestations:
    `gh attestation verify Limen.dmg --repo OWNER/REPO`.
@@ -231,7 +277,7 @@ doesn't approve source delivery or gameplay.
 
 ## Local acceptance
 
-Hosted Apple-silicon runners cannot boot Limen's VM. Before publication, use an
+The release workflow doesn't boot Limen's VM. Before publication, use an
 isolated local test installation and disposable disk, and record:
 
 - Fresh setup from the draft runtime URLs and an interrupted/resumed download.
@@ -246,9 +292,8 @@ isolated local test installation and disposable disk, and record:
   Finder, and rejection of a DMG whose bytes differ from the signed feed.
 - Gatekeeper acceptance and ticket validation on a clean Mac.
 
-Never share personal disks or accounts with a runner. If a dedicated
-self-hosted Mac is later added, keep it free of personal data, use only
-explicit dispatch/tag events, and never attach it to fork pull requests.
+Never share personal disks or accounts with a runner; see
+[Release Mac](#release-mac).
 
 Update downloads remain user initiated. Settings > General > Updates selects
 Stable (default), Beta or Alpha; early channels also accept later stable
@@ -270,6 +315,8 @@ security refresh release does this), or apps behind the latest release cannot
 update from the app.
 
 ## GitHub limits
+
+These apply to the hosted planning, reuse and draft jobs.
 
 | Resource | Current documented allowance |
 | --- | --- |
@@ -302,4 +349,6 @@ Primary references: [runner specifications](https://docs.github.com/en/actions/r
 [pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing),
 [environment protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
 [attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations),
-[converter product](https://developer.apple.com/metal/shader-converter/).
+[converter product](https://developer.apple.com/metal/shader-converter/),
+[self-hosted runners](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners),
+[runner job hooks](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/running-scripts-before-or-after-a-job).

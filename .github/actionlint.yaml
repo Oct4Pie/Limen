@@ -1,4 +1,3 @@
-# GitHub-hosted preview label missing from actionlint 1.7.12's registry.
-# https://docs.github.com/en/actions/reference/runners/github-hosted-runners
+# Custom label of the self-hosted release Mac (see docs/RELEASING.md).
 self-hosted-runner:
-  labels: [xcode-27]
+  labels: [limen-release]

@@ -323,6 +323,12 @@ fi
 python3 "$project_dir/tools/steam_arm64_stage.py" \
     --lock "$project_dir/config/steam-client-linuxarm64.lock.toml" verify-manifest \
     --manifest "$project_dir/config/steam-client-linuxarm64.manifest.vdf"
+# A release job builds the large components first, without the signing key in
+# its environment, then runs again to assemble and sign.
+if test "${LIMEN_RUNTIME_COMPONENTS_ONLY:-0}" = 1; then
+    printf '%s\n' 'runtime components built'
+    exit 0
+fi
 # Build the host protocol's guest endpoints from this checkout even when
 # the large upstream components were restored from CI's component archives.
 "$project_dir/scripts/build-guest-control"

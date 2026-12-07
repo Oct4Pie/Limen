@@ -205,7 +205,28 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertNotIn("--clobber", workflow)
         self.assertIn("environment: release", workflow)
         self.assertIn("environment: release", runtime)
-        self.assertIn("ubuntu-24.04-arm", runtime)
+
+    def test_only_release_jobs_reach_the_release_mac(self):
+        import re
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text()
+            jobs, current = {}, None
+            for line in text.split("\njobs:\n", 1)[1].splitlines():
+                if re.fullmatch(r"  [A-Za-z0-9_-]+:", line):
+                    current = jobs.setdefault(line.strip()[:-1], {})
+                elif current is not None and line.startswith("    ") and not line.startswith("     "):
+                    key, _, value = line.strip().partition(":")
+                    current[key] = value.strip()
+            for name, job in jobs.items():
+                with self.subTest(workflow=path.name, job=name):
+                    if "self-hosted" in job.get("runs-on", ""):
+                        self.assertIn(path.name, {"release.yml", "runtime-build.yml"})
+                        self.assertEqual("release", job.get("environment"))
+                        self.assertIn("limen-release", job["runs-on"])
+            if "self-hosted" in text:
+                triggers = text.split("\njobs:\n", 1)[0]
+                self.assertNotIn("pull_request", triggers)
+                self.assertNotIn("issue", triggers)
 
 class NotaryApiTests(unittest.TestCase):
     def test_api_key_notarization_preserves_profile_support_and_staples_only_acceptance(self):

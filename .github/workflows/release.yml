@@ -113,10 +113,9 @@ jobs:
       ${{ !cancelled() && needs.plan.result == 'success' &&
       (needs.runtime.result == 'success' || needs.reuse.result == 'success') }}
     environment: release
-    # CGL and the accepted host recipes require SDK 27.0. This ARM64 image
-    # is a GitHub public preview; fail the SDK check rather than drift pins.
-    runs-on: xcode-27
-    timeout-minutes: 350
+    # The release Mac: CGL and the accepted host recipes require SDK 27.0.
+    runs-on: [self-hosted, macOS, ARM64, limen-release]
+    timeout-minutes: 360
     permissions:
       contents: read
       id-token: write
@@ -127,6 +126,12 @@ jobs:
       LIMEN_RELEASE_BUILD: '1'
       LIMEN_BUNDLE_CGL: '1'
       LIMEN_EMBED_RUNTIME_PACKAGE: '0'
+      LIMEN_BUILD_JOBS: '8'
+      # Unset: the app never uploads session summaries.
+      LIMEN_TELEMETRY_ENDPOINT: ${{ vars.LIMEN_TELEMETRY_ENDPOINT }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_UPGRADE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -134,13 +139,18 @@ jobs:
           fetch-depth: 0
       - name: Prepare native host build tools
         run: |
-          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          test "$LIMEN_RELEASE_RUNNER" = 1
           python3 tools/github_build.py check-inputs
-          test "$(uname -m)" = arm64
+          test "$(uname -sm)" = 'Darwin arm64'
           test "$(xcrun --show-sdk-version)" = 27.0
-          df -h .
+          python3 tools/github_build.py space --minimum-gib 100
           brew install bash cmake meson ninja pkgconf bison flex python@3.14 libslirp zstd glslang spirv-tools
           python3 tools/github_macos.py toolchains
+          # Reviewed lz4 and zstd kegs the app bundles; the builder checks their hashes.
+          test -d "${LIMEN_HOST_TOOLS_DIR:?the release runner must set LIMEN_HOST_TOOLS_DIR}"
+          mkdir -p build/host-tools
+          cp -R "$LIMEN_HOST_TOOLS_DIR"/. build/host-tools/
           echo "/opt/homebrew/opt/bison/bin" >> "$GITHUB_PATH"
           echo "/opt/homebrew/opt/flex/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

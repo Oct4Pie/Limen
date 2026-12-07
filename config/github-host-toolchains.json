@@ -3,8 +3,8 @@
   "formulae": [
     {
       "name": "llvm",
-      "url": "https://raw.githubusercontent.com/Homebrew/homebrew-core/7383a810b541351e197e114b3de06490b5357dbc/Formula/l/llvm.rb",
-      "sha256": "6d68ee239e045392b71962b8c0eb92c6b9bfaf594867302a9fe4c0188eb72b8b"
+      "url": "https://raw.githubusercontent.com/Homebrew/homebrew-core/d0345fafd30a521a74b5a93ccc8d09fee0559d80/Formula/l/llvm.rb",
+      "sha256": "7ed039724643469769b2e24e8c5168f72ab81b28764df7810c89747d1d076799"
     },
     {
       "name": "llvm@15",

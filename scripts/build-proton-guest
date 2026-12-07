@@ -132,6 +132,15 @@ if test "$candidate" = 1; then
 fi
 wine_mono_archive="wine-mono-$wine_mono_version-$wine_mono_arch.tar.xz"
 wine_mono_url="https://github.com/madewokherd/wine-mono/releases/download/wine-mono-$wine_mono_version/$wine_mono_archive"
+# Proton's Makefile downloads Xalia without a checksum; fetch the pinned file
+# into contrib first so make uses it.
+xalia_archive=xalia-0.4.9-net48-mono.zip
+xalia_sha256=e2c94a40f68f63660cc06405a641bc4e5a2e9b9320b9608e01a21feb6f6709c5
+if test "$candidate" = 1; then
+    xalia_archive=xalia-0.5.1-net48-arm64-mono.zip
+    xalia_sha256=5032cd5bd0170d04eec5e3a856d4e7c665debf8078de3935c0543b5c7e9ca30b
+fi
+xalia_url="https://github.com/madewokherd/xalia/releases/download/${xalia_archive%-net48*}/$xalia_archive"
 offline_patch="$project_dir/patches/proton/0001-add-offline-prefix-verb.patch"
 offline_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$offline_patch" | awk '{print $1}')
 dxvk_clear_upstream=84383189679b3922ffd0d22da68d1be346ef31df
@@ -752,6 +761,19 @@ EOF_PATHS
             exit 1
         }
         mv "$mono_temporary" "$mono_archive"
+    fi
+    xalia_zip="$source_dir/contrib/$xalia_archive"
+    if test ! -f "$xalia_zip" || \
+       test "$(shasum -a 256 "$xalia_zip" | awk '{print $1}')" != "$xalia_sha256"; then
+        xalia_temporary=$(mktemp "$source_dir/contrib/$xalia_archive.XXXXXX")
+        curl --fail --location --output "$xalia_temporary" "$xalia_url"
+        observed_xalia=$(shasum -a 256 "$xalia_temporary" | awk '{print $1}')
+        test "$observed_xalia" = "$xalia_sha256" || {
+            rm -f "$xalia_temporary"
+            printf '%s\n' "Xalia checksum mismatch: $observed_xalia" >&2
+            exit 1
+        }
+        mv "$xalia_temporary" "$xalia_zip"
     fi
     mono_dir="$build_dir/dist/files/share/wine/mono"
     mono_probe="$mono_dir/wine-mono-$wine_mono_version/lib/mono/4.5/System.Core.dll"

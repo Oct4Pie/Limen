@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ephemeral GitHub macOS signing and private SDK setup; no publication."""
+"""GitHub release signing and private SDK setup on a release Mac; no publication."""
 import argparse
 import base64
 import json
@@ -12,18 +12,22 @@ import subprocess
 import sys
 import tarfile
 try:
-    from tools.github_build import ROOT, CACHE, run
+    from tools.github_build import ROOT, CACHE, digest, run
     from tools.github_release import fetch, json_file
     from tools import msc_sdk
 except ImportError:
-    from github_build import ROOT, CACHE, run
+    from github_build import ROOT, CACHE, digest, run
     from github_release import fetch, json_file
     import msc_sdk
 
 
 def location():
-    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or sys.platform != "darwin":
-        raise ValueError("credential setup requires an ephemeral hosted Mac")
+    # A self-hosted Mac qualifies only when its runner sets LIMEN_RELEASE_RUNNER
+    # and cleans RUNNER_TEMP around every job.
+    runner = os.environ.get("RUNNER_ENVIRONMENT")
+    release_mac = runner == "self-hosted" and os.environ.get("LIMEN_RELEASE_RUNNER") == "1"
+    if sys.platform != "darwin" or not (runner == "github-hosted" or release_mac):
+        raise ValueError("credential setup requires a hosted Mac or the release runner")
     return Path(os.environ["RUNNER_TEMP"])
 
 
@@ -85,18 +89,26 @@ def sdk():
         output.write(f"LIMEN_KOSMICKRISP_OUTPUT_DIR={CACHE}/results/msc-backend-github/driver\n")
 
 
+def installed(formula):
+    return subprocess.run(["brew", "list", "--versions", formula], capture_output=True).returncode == 0
+
+
 def toolchains():
     location()
     # A local, non-Git tap lets Homebrew verify the archived formula's bottle
     # digests. Never update the accepted driver compiler pin incidentally.
-    run("brew", "tap-new", "--no-git", "limen/build")
     tap = Path(run("brew", "--repository", "limen/build", capture_output=True, text=True).stdout.strip())
+    if not tap.is_dir():
+        run("brew", "tap-new", "--no-git", "limen/build")
     spec = json.loads((ROOT / "config/github-host-toolchains.json").read_text())
     for formula in spec["formulae"]:
         path = tap / "Formula" / (formula["name"] + ".rb")
-        fetch(formula["url"], path, formula["sha256"])
-        run("brew", "install", "--force-bottle", "limen/build/" + formula["name"])
-    for name, expected in (("llvm", "23.1.1"), ("llvm@15", "15.0.7")):
+        if not path.is_file() or digest(path) != formula["sha256"]:
+            path.unlink(missing_ok=True)
+            fetch(formula["url"], path, formula["sha256"])
+            run("brew", "reinstall" if installed("limen/build/" + formula["name"]) else "install",
+                "--force-bottle", "limen/build/" + formula["name"])
+    for name, expected in (("llvm", "23.1.7"), ("llvm@15", "15.0.7")):
         prefix = Path(run("brew", "--prefix", "limen/build/" + name, capture_output=True, text=True).stdout.strip())
         observed = run(prefix / "bin/llvm-config", "--version", capture_output=True, text=True).stdout.strip()
         if observed != expected:

@@ -29,10 +29,21 @@ if test -n "${LIMEN_RUNTIME_MANIFEST_SIGNING_KEY:-}"; then
         printf '%s\n' 'release runtime-manifest public key does not match LIMEN_RUNTIME_MANIFEST_SIGNING_KEY' >&2
         exit 2
     }
+    development_public="$project_dir/build/keys/runtime-manifest-development.pub"
+    if test "${LIMEN_RELEASE_BUILD:-0}" = 1 && test -r "$development_public" &&
+        test "$configured_public" = "$(tr -d '[:space:]' < "$development_public")"; then
+        printf '%s\n' 'release builds cannot use the development runtime-manifest key' >&2
+        exit 2
+    fi
     # The secret stays in the caller's environment. The output's first field
     # is only a marker consumed by the builder, never a secret value.
     printf '%s|%s|%s\n' 'environment' "$public_key" "$key_id"
     exit 0
+fi
+
+if test "${LIMEN_RELEASE_BUILD:-0}" = 1; then
+    printf '%s\n' 'release builds require LIMEN_RUNTIME_MANIFEST_SIGNING_KEY and its public key' >&2
+    exit 2
 fi
 
 key_dir="$project_dir/build/keys"

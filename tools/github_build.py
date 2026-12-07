@@ -21,7 +21,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "build"
-PROFILE = "mesa-26.2-stable;desktop-zink=1;cursor-disable-fix=1"
+PROFILE = "mesa-26.2-stable;proton=exp11-candidate;desktop-zink=1;cursor-disable-fix=1"
 TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta)\.(0|[1-9][0-9]*))?")
 COMPONENTS = {
     "filesystem": (["scripts/build-ext4-tools-linux"], ["build/runtime/ext4-tools"]),
@@ -232,7 +232,8 @@ def require_clean_checkout():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["plan", "inputs", "check-inputs", "component-key", "build", "pack", "unpack",
-                                          "verify-components", "source"])
+                                          "verify-components", "source", "space"])
+    parser.add_argument("--minimum-gib", type=int, default=0)
     parser.add_argument("--tag")
     parser.add_argument("--component", choices=COMPONENTS)
     parser.add_argument("--path", type=Path)
@@ -259,6 +260,11 @@ def main():
         verify_components()
     elif args.command == "source":
         source_archive(args.path)
+    elif args.command == "space":
+        free = shutil.disk_usage(ROOT).free // 1024**3
+        print(f"{free} GiB free")
+        if free < args.minimum_gib:
+            raise SystemExit(f"needs {args.minimum_gib} GiB free")
 
 
 if __name__ == "__main__":
