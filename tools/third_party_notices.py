@@ -25,8 +25,10 @@ from urllib.parse import quote, urlparse
 
 try:
     from tools import patch_identity
+    from tools.public_material import build_layout
 except ImportError:
     import patch_identity
+    from public_material import build_layout
 
 MAX_NOTICE = 16 * 1024 * 1024
 NAME = re.compile(r"^[A-Za-z0-9_.+-]+$")
@@ -288,7 +290,8 @@ class Collector:
             if recipe.is_file():
                 target = self.output / "recipes" / name / builder
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(recipe, target)
+                # The same text the public source tree carries.
+                target.write_text(build_layout(recipe.read_text()))
                 row["builder_recipe"] = str(target.relative_to(self.output))
                 row["builder_recipe_scope"] = "current recipe snapshot; build-time identity requires source-package review"
         return row
@@ -775,7 +778,8 @@ def notice_collection_payload(root):
 
     Inventory locators describe the builder, not corresponding-source delivery.
     Keep their original digest while removing local preparation directories.
-    License texts and recipes are never rewritten.
+    License texts are never rewritten; builder recipes already carry the
+    public build layout.
     """
     if root.is_symlink():
         raise ValueError("notice collection contains a symlink")

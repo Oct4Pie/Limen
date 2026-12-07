@@ -8,6 +8,11 @@ from pathlib import Path
 import re
 
 
+def build_layout(text):
+    """Checkout build paths as the public tree names them: build/, not build/."""
+    return text.replace("build/", "build/").replace('"build"', '"build"').replace("'build'", "'build'")
+
+
 def catalogue(text):
     """Keep product choices; omit source-checkout discovery and comments."""
     lines = []
