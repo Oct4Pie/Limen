@@ -110,9 +110,11 @@ def identity(revision, converter, inputs, classifications):
     return dict(codegen_identity=digest, **declared, records=records)
 
 
-def builder_identity(root=ROOT):
+def builder_identity(root=ROOT, packed_draw_candidate=False):
     builder = (root / "scripts/build-kosmickrisp-host").read_text()
     paths = set(re.findall(r'\$project_dir/(patches/kosmickrisp/[^"\s]+\.patch|tools/[^"\s]+\.(?:h|c|m))', builder))
+    if not packed_draw_candidate:
+        paths.discard("patches/kosmickrisp/candidates/packed-msc-draw-record.patch")
     classes = dict(re.findall(r'^# codegen-class: (\S+) (codegen|diagnostic|shader-local)$', builder, re.M))
     revision = re.search(r'^mesa_revision=(\w+)$', builder, re.M)[1]
     pin = json.loads((root / "config/metal-shader-converter.json").read_text())
@@ -123,8 +125,9 @@ def builder_identity(root=ROOT):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--packed-draw-candidate", action="store_true")
     args = parser.parse_args()
-    value = builder_identity()
+    value = builder_identity(packed_draw_candidate=args.packed_draw_candidate)
     if args.output:
         args.output.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
     print(value["codegen_identity"])

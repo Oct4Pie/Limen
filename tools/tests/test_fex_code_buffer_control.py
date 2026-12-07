@@ -24,7 +24,7 @@ class FexBufferTests(unittest.TestCase):
         hashes = []
         for cap in ['128', '512', '', '256']:
             with self.subTest(cap=cap):
-                script = f"set -eu\nproject_dir='{ROOT}'\nprofile=fex-2610-candidate\n"
+                script = f"set -eu\nproject_dir='{ROOT}'\nprofile=fex-2610-candidate\ncandidate=1\n"
                 script += 'fex_cache_patch="$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch"\n'
                 script += 'fex_recovery_patch="$project_dir/patches/fex/0003-2610-damaged-cache-recovery.patch"\n'
                 if cap:

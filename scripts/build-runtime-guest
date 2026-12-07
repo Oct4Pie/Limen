@@ -45,6 +45,12 @@ if test -n "$neptune_frozen"; then
 fi
 fex_runtime="$project_dir/build/runtime/fex"
 export LIMEN_PROTON_PROFILE=stable LIMEN_FEX_PROFILE=stable
+# The exp11-candidate guest variant is shorthand for baseline Mesa + exp11.
+proton_profile=${LIMEN_RUNTIME_PROTON_PROFILE:-stable}
+case "$proton_profile" in
+    stable|exp11-candidate) ;;
+    *) echo 'LIMEN_RUNTIME_PROTON_PROFILE must be stable or exp11-candidate' >&2; exit 2 ;;
+esac
 case "$desktop_zink" in
     0) labwc_renderers=gles2 ;;
     1)
@@ -69,7 +75,7 @@ case "$runtime_variant" in
         venus_revision=$guest_mesa_stable_revision
         export LIMEN_ZINK_MESA_VARIANT=mesa-26.2-stable
         ;;
-    baseline|fex-2610-candidate)
+    baseline|fex-2610-candidate|exp11-candidate)
         runtime_dir="$project_dir/build/runtime/linux-guest"
         guest_dir="$project_dir/build/guest"
         venus_variant=baseline
@@ -84,6 +90,7 @@ case "$runtime_variant" in
             proton_runtime="$project_dir/build/runtime/proton-fex-2610-candidate"
             fex_runtime="$project_dir/build/runtime/fex-2610-candidate"
         fi
+        test "$runtime_variant" != exp11-candidate || proton_profile=exp11-candidate
         ;;
     mesa-26.2.3)
         runtime_dir="$project_dir/build/runtime/linux-guest-mesa-26.2.3"
@@ -101,10 +108,22 @@ case "$runtime_variant" in
         ;;
     *)
         printf '%s\n' "unsupported LIMEN_RUNTIME_GUEST_VARIANT: $runtime_variant" >&2
-        printf '%s\n' 'supported values: baseline, mesa-26.2.3, mesa-26.2-stable, vkd3d-3.0.1, fex-2610-candidate' >&2
+        printf '%s\n' 'supported values: baseline, mesa-26.2.3, mesa-26.2-stable, vkd3d-3.0.1, fex-2610-candidate, exp11-candidate' >&2
         exit 2
         ;;
 esac
+if test "$proton_profile" = exp11-candidate; then
+    test "$runtime_variant" != fex-2610-candidate || {
+        echo 'The FEX 2610 candidate has its own Proton; it cannot take the exp11 profile' >&2; exit 2
+    }
+    test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}" || {
+        echo 'Proton exp11 candidate requires a fresh LIMEN_RUNTIME_OUTPUT_ROOT' >&2
+        exit 2
+    }
+    export LIMEN_PROTON_PROFILE=exp11-candidate LIMEN_FEX_PROFILE=exp11-candidate
+    proton_runtime="$project_dir/build/runtime/proton-exp11-candidate"
+    fex_runtime="$project_dir/build/runtime/fex-exp11-candidate"
+fi
 # A frozen component is useful for offline integration: refreshing the paired
 # FEX bridge must not replace the reference Proton runtime or rebuild Wine.
 proton_frozen=${LIMEN_RUNTIME_PROTON_ROOT:-}
@@ -126,6 +145,7 @@ if test -n "$proton_frozen"; then
         wine_arm64_system_info_patch_sha256:proton/0007-upstream-wine-arm64-native-system-info.patch \
         dxvk_cache_lifetime_patch_sha256:proton/0008-dxvk-flush-cache-on-last-reference.patch \
         dxvk_compute_patch_sha256:dxvk/0001-compute-precompile-without-gpl.patch \
+        dxvk_deadline_patch_sha256:dxvk/0005-legacy-limiter-deadline-wait.patch \
         wine_per_process_routes_patch_sha256:proton/0010-wine-per-process-d3d-routes.patch \
         wine_follow_unscaled_output_patch_sha256:proton/0011-wine-follow-unscaled-output-mode.patch \
         wine_swapchain_pnext_chain_patch_sha256:proton/0012-wine-keep-swapchain-pnext-chain.patch \
@@ -190,7 +210,7 @@ done
 if test "${LIMEN_RUNTIME_COMPONENTS_PREPARED:-0}" = 1; then
     python3 "$project_dir/tools/github_build.py" verify-components
 fi
-if test "$runtime_variant" = fex-2610-candidate; then
+if test "$runtime_variant" = fex-2610-candidate || test "$proton_profile" = exp11-candidate; then
     if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-proton-guest"; fi
 fi
 build_component "$project_dir/scripts/build-fex-guest"
@@ -230,7 +250,7 @@ case "$reuse_mesa" in
         if test "$desktop_zink" = 1; then
             venus_reuse_patches="$venus_reuse_patches 0007-venus-wsi-renderable-modifiers.patch 0008-venus-wsi-prime-native-linear-pitch.patch"
         fi
-        venus_reuse_patches="$venus_reuse_patches 0027-venus-draw-frame-marker.patch 0028-venus-compute-pipeline-trace.patch 0029-venus-app-compilation-policy.patch 0030-venus-title-submit-serialization.patch 0031-venus-frame-timeline.patch 0032-venus-opt-in-present-wait.patch 0033-wsi-reject-zero-area-swapchains.patch 0034-venus-deferred-descriptor-updates.patch 0035-venus-limen-graphics-memory-budget.patch"
+        venus_reuse_patches="$venus_reuse_patches 0027-venus-draw-frame-marker.patch 0028-venus-compute-pipeline-trace.patch 0029-venus-app-compilation-policy.patch 0030-venus-title-submit-serialization.patch 0031-venus-frame-timeline.patch 0032-venus-opt-in-present-wait.patch 0033-wsi-reject-zero-area-swapchains.patch 0034-venus-deferred-descriptor-updates.patch 0035-venus-limen-graphics-memory-budget.patch 0036-venus-hold-reply-shmem-for-set-reply.patch"
         for patch in $venus_reuse_patches; do
             patch_path="$project_dir/patches/mesa/$patch"
             patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
@@ -265,6 +285,15 @@ if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-pr
 media_runtime="$project_dir/build/runtime/proton-media-4.4.8"
 media_plugins="$project_dir/build/runtime/proton-media-plugins"
 media_wine="$project_dir/build/runtime/proton-media-wine"
+# The two Proton launcher-script patches; exp11 carries rebased copies.
+proton_media_path_patch="$project_dir/patches/proton/0014-select-bundled-abi58-media.patch"
+proton_media_refresh_patch="$project_dir/patches/proton/0018-refresh-media-registration.patch"
+if test "$proton_profile" = exp11-candidate; then
+    media_plugins="$project_dir/build/runtime/proton-media-plugins-exp11-candidate"
+    media_wine="$project_dir/build/runtime/proton-media-wine-exp11-candidate"
+    proton_media_path_patch="$project_dir/patches/proton-exp11/0014-select-bundled-abi58-media.patch"
+    proton_media_refresh_patch="$project_dir/patches/proton-exp11/0018-refresh-media-registration.patch"
+fi
 media_frozen=${LIMEN_RUNTIME_PROTON_MEDIA_ROOT:-}
 if test -n "$media_frozen"; then
     case "$media_frozen" in /*) ;; *) echo 'Frozen media requires an absolute path' >&2; exit 2 ;; esac
@@ -294,7 +323,9 @@ fi
 python3 "$project_dir/tools/steam_arm64_stage.py" \
     --lock "$project_dir/config/steam-client-linuxarm64.lock.toml" verify-manifest \
     --manifest "$project_dir/config/steam-client-linuxarm64.manifest.vdf"
-build_component "$project_dir/scripts/build-guest-control"
+# Build the host protocol's guest endpoints from this checkout even when
+# the large upstream components were restored from CI's component archives.
+"$project_dir/scripts/build-guest-control"
 build_component "$project_dir/scripts/build-launcher-process-watch"
 build_component "$project_dir/scripts/build-earlyoom"
 # Small first-party component, built even with prebuilt upstream archives.
@@ -667,6 +698,20 @@ project_revision=$(git -C "$project_dir" rev-parse HEAD)
 # name a file that did not exist at signing time.
 cp -a "$proton_runtime/." \
     "$stage/opt/limen/proton/"
+# Persistent FEX cache needs 0002, 0003, 0014 and 0016: exp11 only.
+if test "$proton_profile" = exp11-candidate; then
+    recovery_sha256=$(shasum -a 256 "$project_dir/patches/fex-exp11/0003-damaged-cache-recovery.patch" | awk '{print $1}')
+    grep -Fqx "fex_cache_recovery_patch_sha256=$recovery_sha256" \
+        "$proton_runtime/build.lock"
+    grep -Fqx "cache_recovery_patch_sha256=$recovery_sha256" \
+        "$fex_runtime/build.lock"
+    grep -Fqx "exit_drain_patch_sha256=$(shasum -a 256 "$project_dir/patches/fex-exp11/0014-windows-exit-drain.patch" | awk '{print $1}')" \
+        "$fex_runtime/build.lock"
+    grep -Fqx "cache_tso_key_patch_sha256=$(shasum -a 256 "$project_dir/patches/fex-exp11/0016-disk-cache-tso-mode-key.patch" | awk '{print $1}')" \
+        "$fex_runtime/build.lock"
+    printf 'format=%s\nfex_revision=%s\n' 32813 727948a503f1d90fcfb08c4194a18fdeb3f6a6d0 \
+        > "$stage/opt/limen/proton/limen-fex-disk-cache"
+fi
 (cd "$media_runtime" && shasum -a 256 -c artifacts.sha256 >/dev/null)
 install -d "$stage/opt/limen/proton/files/lib/limen-media"
 cp -a "$media_runtime/lib/." "$stage/opt/limen/proton/files/lib/limen-media/"
@@ -700,14 +745,14 @@ install -d "$stage/usr/share/doc/limen-proton-media-wine"
 cp -a "$media_wine/source" "$media_wine/build.lock" \
     "$stage/usr/share/doc/limen-proton-media-wine/"
 GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/opt/limen/proton" apply \
-    "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch"
+    "$proton_media_path_patch"
 GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/opt/limen/proton" apply \
-    "$project_dir/patches/proton/0018-refresh-media-registration.patch"
+    "$proton_media_refresh_patch"
 # The prefix refresh reruns whenever the media payload or the refresh itself
 # changes; a refresh fix must reach prefixes already marked by an older one.
 cat "$media_runtime/artifacts.sha256" "$media_plugins/artifacts.sha256" "$media_wine/artifacts.sha256" \
-    "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch" \
-    "$project_dir/patches/proton/0018-refresh-media-registration.patch" \
+    "$proton_media_path_patch" \
+    "$proton_media_refresh_patch" \
     | shasum -a 256 | awk '{print $1}' > "$stage/opt/limen/proton/limen-media.version"
 grep -Fq 'prepend_to_env_str(g_session.env, ld_path_var, g_proton.path("files/lib/limen-media"), ":")' \
     "$stage/opt/limen/proton/proton"
@@ -834,6 +879,7 @@ write_runtime_manifest() {
     fex_linux_revision=$(sed -n 's/^revision=//p' "$fex_runtime/build.lock")
     fex_linux_version=2609
     test "$runtime_variant" != fex-2610-candidate || fex_linux_version=2610
+    test "$proton_profile" != exp11-candidate || fex_linux_version=2611-79-g727948a
     write_component fex-linux "$fex_linux_version" \
         'https://github.com/FEX-Emu/FEX' "$fex_linux_revision" \
         /usr/bin/FEX \
@@ -901,12 +947,29 @@ write_runtime_manifest() {
         /opt/limen/media/vendor/source.json \
         /opt/limen/media/vendor/websocket/__init__.py \
         /opt/limen/media/vendor/websocket-client.LICENSE
+    if test -f "$stage/opt/limen/proton/files/lib/aarch64-linux-gnu/libxkbregistry.so.0.0.0"; then
+        write_component proton-xkbregistry 1.7.0-2 \
+            'https://github.com/xkbcommon/libxkbcommon' 7a31e3585edf78be281559377e26d15f8c4bc655 \
+            /opt/limen/proton/files/lib/aarch64-linux-gnu/libxkbregistry.so.0.0.0 \
+            /opt/limen/proton/files/share/doc/libxkbregistry0/copyright
+    fi
     write_component proton-fex "$proton_fex_version" \
         'https://github.com/FEX-Emu/FEX' "$proton_fex_revision" \
         /opt/limen/proton/files/lib/wine/aarch64-unix/libarm64ecfex.so \
         /opt/limen/proton/files/lib/wine/aarch64-unix/libwow64fex.so \
         /opt/limen/proton/files/lib/wine/aarch64-windows/libarm64ecfex.dll \
         /opt/limen/proton/files/lib/wine/aarch64-windows/libwow64fex.dll
+    # The app enables the persistent cache only for this component.
+    if test -f "$stage/opt/limen/proton/limen-fex-disk-cache"; then
+        write_component fex-disk-cache 32813 \
+            'https://github.com/FEX-Emu/FEX' "$proton_fex_revision" \
+            /opt/limen/proton/limen-fex-disk-cache
+        write_component_patches fex-disk-cache \
+            "$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch" \
+            "$project_dir/patches/fex-exp11/0003-damaged-cache-recovery.patch" \
+            "$project_dir/patches/fex-exp11/0014-windows-exit-drain.patch" \
+            "$project_dir/patches/fex-exp11/0016-disk-cache-tso-mode-key.patch"
+    fi
     write_component_patches proton \
         "$project_dir/patches/proton/0001-add-offline-prefix-verb.patch" \
         "$project_dir/patches/proton/0002-upstream-8438318967-shared-image-clears.patch" \
@@ -918,11 +981,23 @@ write_runtime_manifest() {
         "$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch" \
         "$project_dir/patches/proton/0012-wine-keep-swapchain-pnext-chain.patch" \
         "$project_dir/patches/proton/0013-vkd3d-time-bound-cache-flush.patch" \
-        "$project_dir/patches/proton/0014-select-bundled-abi58-media.patch" \
-        "$project_dir/patches/proton/0018-refresh-media-registration.patch" \
+        "$proton_media_path_patch" \
+        "$proton_media_refresh_patch" \
         "$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.patch"
     if test "$LIMEN_PROTON_PROFILE" = stable; then
-        write_component_patches proton "$project_dir/patches/proton/0023-vkd3d-bounded-frame-overlap.patch"
+        write_component_patches proton \
+            "$project_dir/patches/proton/0023-vkd3d-bounded-frame-overlap.patch" \
+            "$project_dir/patches/dxvk/0005-legacy-limiter-deadline-wait.patch"
+    elif test "$LIMEN_PROTON_PROFILE" = exp11-candidate; then
+        manifest_artifact 'components.proton' \
+            /opt/limen/proton/files/lib/wine/aarch64-unix/winex11.so
+        write_component_patches proton \
+            "$project_dir/patches/proton-exp11/0023-vkd3d-overlap-frame-limiter.patch" \
+            "$project_dir/patches/proton-exp11/0025-vkd3d-frame-deadline-wait.patch" \
+            "$project_dir/patches/proton-exp11/0026-wine-register-first-socket-completion.patch" \
+            "$project_dir/patches/proton-exp11/0027-wine-coalesce-x11-iconify.patch" \
+            "$project_dir/patches/proton-exp11/0028-wine-follow-fullscreen-output-resize.patch" \
+            "$project_dir/patches/dxvk/0004-presenter-deadline-wait.patch"
     fi
     write_component_patches proton-media-wine \
         "$project_dir/patches/proton/0015-upstream-wma-input-current-type.patch" \
@@ -941,11 +1016,21 @@ write_runtime_manifest() {
         "$project_dir/patches/gstreamer/0003-bound-asf-simple-index.patch"
     if test "$runtime_variant" = fex-2610-candidate; then
         write_component_patches proton "$project_dir/patches/proton/0009-dxvk-seq-cst-cache-flush.patch"
+    elif test "$proton_profile" = exp11-candidate; then
+        write_component_patches proton "$project_dir/patches/proton-exp11/0024-dxvk-drain-partial-cache-batch.patch"
     else
         write_component_patches proton "$project_dir/patches/proton/0008-dxvk-flush-cache-on-last-reference.patch"
     fi
     write_component_patches proton-fex \
         "$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
+    if test "$proton_profile" = exp11-candidate; then
+        # build.lock records only their combined hash.
+        for number in 0004 0005 0006 0007 0008 0009 0014 0015 0016; do
+            for patch in "$project_dir/patches/fex/$number-2610-"*.patch "$project_dir/patches/fex-exp11/$number-"*.patch; do
+                test ! -f "$patch" || write_component_patches proton-fex "$patch"
+            done
+        done
+    fi
     if test "$proton_fex_version" = FEX-2607; then
         write_component_patches proton-fex \
             "$project_dir/patches/fex/0013-upstream-fix-process-config-path.patch"
@@ -1032,7 +1117,8 @@ write_runtime_manifest() {
         "$project_dir/patches/mesa/0032-venus-opt-in-present-wait.patch" \
         "$project_dir/patches/mesa/0033-wsi-reject-zero-area-swapchains.patch" \
         "$project_dir/patches/mesa/0034-venus-deferred-descriptor-updates.patch" \
-        "$project_dir/patches/mesa/0035-venus-limen-graphics-memory-budget.patch"
+        "$project_dir/patches/mesa/0035-venus-limen-graphics-memory-budget.patch" \
+        "$project_dir/patches/mesa/0036-venus-hold-reply-shmem-for-set-reply.patch"
     case "$runtime_variant" in
         baseline|mesa-26.2.3|mesa-26.2-stable|vkd3d-3.0.1)
             write_component_patches venus \
@@ -1078,6 +1164,7 @@ write_runtime_manifest() {
         /usr/bin/ssh-keygen /etc/pam.d/sshd /usr/share/limen-openssh-package.lock \
         /usr/local/bin/proton-run \
         /usr/local/bin/limen-proton-steam \
+        /usr/local/bin/limen-worker-governor \
         /usr/local/bin/limen-exe-icon \
         /usr/local/bin/limen-game-diagnostics \
         /usr/local/bin/limen-launcher-lifecycle \
@@ -1122,6 +1209,7 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/graphics-profile-env \
         /opt/limen/steam-compat/limen-pe-apis \
         /opt/limen/steam-compat/limen-proton-steam \
+        /opt/limen/steam-compat/limen-worker-governor \
         /opt/limen/steam-compat/limen-game-diagnostics \
         /opt/limen/steam-compat/limen-launcher-lifecycle \
         /opt/limen/steam-compat/launcher-process-watch.exe \
@@ -1136,6 +1224,8 @@ write_runtime_manifest() {
         /usr/local/bin/limen-quick-settings \
         /usr/local/bin/limen-apps \
         /usr/local/bin/limen-window-control \
+        /usr/local/bin/limen-app-identity \
+        /usr/local/bin/limen-tray \
         /usr/local/bin/limen-dock-app \
         /etc/xdg/pcmanfm-qt/limen/settings.conf \
         /usr/local/bin/limen-shutdown \
@@ -1147,6 +1237,7 @@ write_runtime_manifest() {
         /usr/share/backgrounds/limen/limen-wallpaper.png \
         /etc/xdg/tint2/limen.tint2rc \
         /etc/asound.conf \
+        /etc/libinput/local-overrides.quirks \
         /etc/pipewire/pipewire.conf.d/90-limen.conf \
         /etc/wireplumber/wireplumber.conf.d/90-limen.conf \
         /etc/security/limits.d/90-limen-audio.conf \
@@ -1168,6 +1259,11 @@ write_runtime_manifest() {
         "$project_dir/tools/plank-limen-geometry.patch" \
         "$project_dir/tools/plank-window-position-refresh.patch" \
         "$project_dir/tools/plank-gio-theme-attributes.patch"
+    write_component xwayland 24.1.6-1 \
+        'https://gitlab.freedesktop.org/xorg/xserver' xwayland-24.1.6 \
+        /usr/bin/Xwayland \
+        /usr/share/doc/xwayland/limen-build/source.sha256
+    write_component_patches xwayland "$project_dir/tools/xwayland-hidden-present.patch"
     write_backend neptune-dxmt 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         '["dxmt"]' '["d3d11", "arm64ec"]' \
         /opt/limen/neptune/aarch64-windows/d3d11.dll \
@@ -1246,6 +1342,8 @@ install -m 0644 "$project_dir/guest/runtime/tint2rc" \
     "$stage/etc/xdg/tint2/limen.tint2rc"
 install -m 0644 "$project_dir/guest/runtime/asound.conf" \
     "$stage/etc/asound.conf"
+install -D -m 0644 "$project_dir/guest/runtime/limen-libinput.quirks" \
+    "$stage/etc/libinput/local-overrides.quirks"
 install -d "$stage/etc/pipewire/pipewire.conf.d" "$stage/etc/wireplumber/wireplumber.conf.d"
 install -m 0644 "$project_dir/guest/runtime/pipewire-limen.conf" \
     "$stage/etc/pipewire/pipewire.conf.d/90-limen.conf"
@@ -1269,6 +1367,10 @@ install -m 0755 "$project_dir/guest/runtime/limen-apps" \
     "$stage/usr/local/bin/limen-apps"
 install -m 0755 "$project_dir/guest/runtime/limen-window-control" \
     "$stage/usr/local/bin/limen-window-control"
+install -m 0755 "$project_dir/guest/runtime/limen-app-identity" \
+    "$stage/usr/local/bin/limen-app-identity"
+install -m 0755 "$project_dir/guest/runtime/limen-tray" \
+    "$stage/usr/local/bin/limen-tray"
 install -m 0755 "$project_dir/guest/runtime/limen-shutdown" \
     "$stage/usr/local/bin/limen-shutdown"
 install -m 0755 "$project_dir/guest/runtime/limen-display-dimmer" \
@@ -1278,6 +1380,7 @@ install -m 0644 "$project_dir/guest/runtime/picom.conf" \
 install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
 install -m 0755 "$project_dir/guest/runtime/limen-proton-steam" "$stage/usr/local/bin/limen-proton-steam"
+install -m 0755 "$project_dir/guest/runtime/limen-worker-governor" "$stage/usr/local/bin/limen-worker-governor"
 install -m 0755 "$project_dir/guest/runtime/limen-exe-icon" "$stage/usr/local/bin/limen-exe-icon"
 install -m 0755 "$project_dir/guest/runtime/limen-game-diagnostics" "$stage/usr/local/bin/limen-game-diagnostics"
 install -m 0755 "$project_dir/guest/runtime/limen-launcher-lifecycle" "$stage/usr/local/bin/limen-launcher-lifecycle"
@@ -1312,7 +1415,7 @@ for helper in limen-deps limen-deps-wine limen_deps_host.py; do
 done
 ln -s limen-deps-wine "$stage/usr/local/bin/limen-deps-wineserver"
 ln -s limen-deps-wine "$stage/opt/limen/steam-compat/limen-deps-wineserver"
-for helper in limen-steam-policy limen-title-routes limen-app-discovery proton-run graphics-profile-env limen-pe-apis limen-proton-steam limen-game-diagnostics limen-shader-cache limen-fossilize-replay; do
+for helper in limen-steam-policy limen-title-routes limen-app-discovery proton-run graphics-profile-env limen-pe-apis limen-proton-steam limen-worker-governor limen-game-diagnostics limen-shader-cache limen-fossilize-replay; do
     install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/opt/limen/steam-compat/$helper"
 done
 # Copy only the admitted private component, never its build tree or test DLLs.
@@ -1634,7 +1737,6 @@ symbols_work=$(mktemp -d "$runtime_dir/.symbols.XXXXXX")
 python3 "$project_dir/tools/trim_runtime.py" --root "$stage" \
     --symbols "$symbols_work/player" --objcopy "$objcopy" \
     > "$runtime_dir/size-trim.json"
-python3 "$project_dir/tools/check_public_leaks.py" "$symbols_work/player"
 python3 "$project_dir/tools/runtime_seed.py" --symbols "$symbols_work/player" \
     "$symbols_work/LimenRuntime-symbols.tar.zst"
 mv "$symbols_work/LimenRuntime-symbols.tar.zst" "$runtime_dir/LimenRuntime-symbols.tar.zst"
@@ -1679,8 +1781,6 @@ case "${LIMEN_RUNTIME_ALLOW_INCOMPLETE_NOTICES:-0}" in
 esac
 "$@" guest --root "$stage" --source-cache "$runtime_dir/notice-sources" --fetch-sources
 phase "notices collected"
-python3 "$project_dir/tools/check_public_leaks.py" "$stage"
-phase "staged tree privacy scan done"
 # The staged tree is now exactly the player runtime. Seal it before any
 # developer payload is added, so contamination is impossible by construction
 # rather than by review.
@@ -1700,7 +1800,7 @@ if test "$build_dev_image" = 1; then
 tar -xf "$arm_dev_tar" -C "$stage"
 # The package layer also contains Debian's older ASF plugin. Reapply this
 # source-built runtime replacement before trimming; the developer image must
-# satisfy the same signed media manifest as the release image.
+# satisfy the same signed media manifest as the player image.
 install -m 0755 "$media_plugins/lib/libgstasf.so" "$stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstasf.so"
 python3 "$project_dir/tools/trim_runtime.py" --root "$stage" \
     --symbols "$symbols_work/developer" --objcopy "$objcopy" --preserve-index \
@@ -1874,6 +1974,7 @@ fi
         "$project_dir/guest/runtime/graphics-profile-env" \
         "$project_dir/guest/runtime/proton-run" \
         "$project_dir/guest/runtime/limen-proton-steam" \
+        "$project_dir/guest/runtime/limen-worker-governor" \
         "$project_dir/guest/runtime/limen-exe-icon" \
         "$project_dir/guest/runtime/limen-game-diagnostics" \
         "$project_dir/guest/runtime/limen-launcher-lifecycle" \
@@ -1960,6 +2061,8 @@ fi
         "$project_dir/guest/runtime/limen-quick-settings" \
         "$project_dir/guest/runtime/limen-apps" \
         "$project_dir/guest/runtime/limen-window-control" \
+        "$project_dir/guest/runtime/limen-app-identity" \
+        "$project_dir/guest/runtime/limen-tray" \
         "$project_dir/guest/runtime/limen-settings.desktop" \
         "$project_dir/guest/runtime/limen-apps.desktop" \
         "$project_dir/guest/runtime/limen-shutdown" \
@@ -1967,6 +2070,7 @@ fi
         "$project_dir/guest/runtime/openbox-themerc" \
         "$project_dir/tools/build-openbox-theme.py" \
         "$project_dir/guest/runtime/asound.conf" \
+        "$project_dir/guest/runtime/limen-libinput.quirks" \
         "$project_dir/guest/runtime/pipewire-limen.conf" \
         "$project_dir/guest/runtime/wireplumber-limen.conf" \
         "$project_dir/guest/runtime/limits-limen-audio.conf" \

@@ -11,6 +11,26 @@ INIT = (ROOT / 'guest/runtime/limen-runtime-init').read_text()
 
 
 class DesktopRecoveryTests(unittest.TestCase):
+    def test_desktop_child_state_distinguishes_sleeping_zombie_and_missing(self):
+        source = INIT.split('desktop_child_is_running() {', 1)[1].split('\n}', 1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for pid, state in ((123, 'S'), (124, 'Z'), (125, 'X')):
+                proc = root / str(pid)
+                proc.mkdir()
+                (proc / 'stat').write_text(f'{pid} (child) Z name) {state} 1 2\n')
+            source = source.replace('/proc/', f'{root}/')
+            result = subprocess.run(
+                ['/bin/sh', '-eu'],
+                input='desktop_child_is_running() {' + source + '\n}\n' +
+                'for pid in 123 124 125 126; do\n'
+                '    if desktop_child_is_running "$pid"; then echo "$pid"; fi\ndone\n',
+                text=True, capture_output=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, '123\n')
+            self.assertEqual(result.stderr, '')
+
     def test_running_session_does_not_trip_pid1_boot_errexit_on_child_failure(self):
         source = INIT.split('    echo LIMEN_LINUX_SHELL_READY\n', 1)[1].split(
             '    echo "Interactive Linux userspace', 1)[0]
@@ -41,39 +61,60 @@ class DesktopRecoveryTests(unittest.TestCase):
             self.assertFalse((root / 'limen-desktop.restore-steam').exists())
             self.assertEqual((root / 'steam-autostart.log').read_text(), 'arguments:0\n')
 
-    def test_labwc_restarts_twenty_times_then_honours_shutdown(self):
+    def run_labwc_loop(self, labwc_body, clock=None):
+        """Run the production restart loop with a stub compositor and clock."""
         source = SESSION.split('cd "$HOME"\n', 1)[1]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             stub = root / 'labwc'
-            stub.write_text('''#!/bin/sh
-n=$(cat "$XDG_RUNTIME_DIR/count" 2>/dev/null || echo 0)
-n=$((n + 1))
-echo "$n" > "$XDG_RUNTIME_DIR/count"
-if test "$n" -eq 21; then touch "$XDG_RUNTIME_DIR/shutdown"; fi
-exit 7
-''')
+            stub.write_text('#!/bin/sh\nn=$(cat "$XDG_RUNTIME_DIR/count" 2>/dev/null || echo 0)\n'
+                            'n=$((n + 1))\necho "$n" > "$XDG_RUNTIME_DIR/count"\n' + labwc_body)
             stub.chmod(0o755)
             source = source.replace('/run/limen/control.shutdown', str(root / 'control'))
+            # The give-up wait polls every 5 s; backoff delays are even.
             stubs = f'''
 set -eu
 log="{root / 'labwc.log'}"
 shutdown_request="{root / 'shutdown'}"
 labwc_debug=0
 steam_was_running="{root / 'steam-running'}"
-sleep() {{ echo "$1" >> "{root / 'delays'}"; /bin/sleep 0.001; }}
+sleep() {{
+    echo "$1" >> "{root / 'delays'}"
+    if test "$1" = 5; then touch "{root / 'shutdown'}"; fi
+    /bin/sleep 0.001
+}}
 timeout() {{ return 0; }}
 grep() {{ return 1; }}
+{clock or ''}
 '''
             result = subprocess.run(['/bin/sh'], input=stubs + source,
                                     env=dict(os.environ, XDG_RUNTIME_DIR=temporary,
                                              PATH=temporary + os.pathsep + os.environ['PATH']),
                                     capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stderr.count('LIMEN_DESKTOP_WM_RESTART:'), 20)
-            self.assertIn('LIMEN_DESKTOP_SHUTDOWN_REQUESTED', result.stdout)
-            self.assertNotIn('LIMEN_DESKTOP_FAILED:', result.stderr)
-            self.assertIn('delay=30', result.stderr)
+            starts = int((root / 'count').read_text())
+            return result, starts
+
+    def test_labwc_restart_is_bounded_and_keeps_linux_running_until_shutdown(self):
+        result, starts = self.run_labwc_loop('exit 134\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(starts, 11)
+        self.assertEqual(result.stderr.count('LIMEN_DESKTOP_WM_RESTART:'), 10)
+        self.assertIn('delay=20', result.stderr)
+        self.assertIn('LIMEN_DESKTOP_FAILED:labwc-restart-limit:attempts=10:status=134',
+                      result.stderr)
+        self.assertIn('LIMEN_DESKTOP_SHUTDOWN_REQUESTED', result.stdout)
+
+    def test_labwc_that_ran_a_minute_restarts_without_reaching_the_limit(self):
+        # Every compositor lives 60 s on this clock, so each failure is new.
+        clock = ('date() { n=$(cat "$XDG_RUNTIME_DIR/clock" 2>/dev/null || echo 0); '
+                 'n=$((n + 60)); echo "$n" > "$XDG_RUNTIME_DIR/clock"; echo "$n"; }')
+        result, starts = self.run_labwc_loop(
+            'if test "$n" -eq 21; then touch "$XDG_RUNTIME_DIR/shutdown"; fi\nexit 7\n', clock)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(starts, 21)
+        self.assertEqual(result.stderr.count('LIMEN_DESKTOP_WM_RESTART:labwc:attempt=1:'), 20)
+        self.assertNotIn('LIMEN_DESKTOP_FAILED:', result.stderr)
+        self.assertIn('LIMEN_DESKTOP_SHUTDOWN_REQUESTED', result.stdout)
 
     def test_pid1_restarts_exited_session_and_only_shutdown_stops_account(self):
         source = INIT.split('        desktop_restarting=0\n', 1)[1].split(
@@ -90,7 +131,7 @@ control_shutdown_request="{root / 'control'}"
 controlled_shutdown=0
 desktop_restarting=0
 restarts=0
-kill() {{ return 1; }}
+desktop_child_is_running() {{ return 1; }}
 wait() {{ return 7; }}
 sleep() {{ :; }}
 stop_desktop_account() {{ echo account-stopped; }}
@@ -114,6 +155,7 @@ restart_desktop_session() {{
             stubs = f'''
 set -eu
 labwc_pid=123
+session_uid=1000
 bus_failed="{marker}"
 steam_was_running="{Path(temporary) / 'steam-running'}"
 pgrep() {{ return 1; }}
@@ -127,6 +169,41 @@ kill() {{ echo "stopped-compositor:$1"; }}
             self.assertTrue(marker.exists())
             self.assertIn('stopped-compositor:123', result.stdout)
 
+    def test_steam_recovery_marker_changes_only_when_steam_changes_state(self):
+        source = SESSION.split('            if pgrep ', 1)[1].split('            bus_tick=', 1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            marker = Path(temporary) / 'steam-running'
+            script = f'''
+set -eu
+session_uid=1000
+steam_was_running="{marker}"
+pgrep() {{
+    test "$*" = '-u 1000 -x steam' || exit 9
+    test "$running" = yes
+}}
+rm() {{ printf '%s\\n' removed; command rm "$@"; }}
+check() {{
+    if pgrep {source}
+}}
+running=no
+check
+test ! -e "$steam_was_running"
+running=yes
+check
+test -e "$steam_was_running"
+printf '%s\\n' retained > "$steam_was_running"
+check
+test "$(cat "$steam_was_running")" = retained
+running=no
+check
+check
+test ! -e "$steam_was_running"
+'''
+            result = subprocess.run(['/bin/sh'], input=script, capture_output=True,
+                                    text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, 'removed\n')
+
     def test_seat_service_death_is_paced_and_restarted(self):
         source = INIT.split('        ensure_desktop_seat() {', 1)[1].split('\n        }', 1)[0]
         with tempfile.TemporaryDirectory() as temporary:
@@ -134,7 +211,7 @@ kill() {{ echo "stopped-compositor:$1"; }}
             stubs = '''
 set -eu
 seatd_pid=123
-kill() { return 1; }
+desktop_child_is_running() { return 1; }
 wait() { return 7; }
 sleep() { echo "delay:$1"; }
 seatd() { echo seat-started; }

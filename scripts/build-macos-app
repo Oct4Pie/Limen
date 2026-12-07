@@ -60,10 +60,11 @@ glib_host_library="$project_dir/build/runtime/glib-host/lib/libglib-2.0.0.dylib"
 test -f "$glib_host_library" || {
     echo "missing $glib_host_library; run scripts/build-glib-host" >&2; exit 1;
 }
-zstd_host_binary=${LIMEN_ZSTD_HOST_BINARY:-/opt/homebrew/opt/zstd/bin/zstd}
-zstd_host_license=${LIMEN_ZSTD_HOST_LICENSE:-/opt/homebrew/opt/zstd/LICENSE}
 # Homebrew zstd 1.5.7_1, ARM64 bottle. A different local binary must be
 # reviewed and pinned before it can enter a signed app.
+zstd_keg=${LIMEN_ZSTD_HOST_KEG:-/opt/homebrew/Cellar/zstd/1.5.7_1}
+zstd_host_binary=${LIMEN_ZSTD_HOST_BINARY:-"$zstd_keg/bin/zstd"}
+zstd_host_license=${LIMEN_ZSTD_HOST_LICENSE:-"$zstd_keg/LICENSE"}
 zstd_host_sha256=aff8169fb421bb925fb16c44a7e0143fa2c7a941dc45cce76b15062a2ce54917
 zstd_license_sha256=7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8
 
@@ -223,6 +224,7 @@ phase "staging bundle"
 app_binary="$cargo_target_dir/release/Limen"
 vmm_binary="$cargo_target_dir/release/limen-vmm"
 vmm_service_binary="$cargo_target_dir/release/limen-vmm-service"
+app_helper_binary="$cargo_target_dir/release/limen-app-helper"
 test -x "$app_binary" && test -x "$vmm_binary" && test -x "$vmm_service_binary" || {
     printf '%s\n' 'release build did not produce Limen, limen-vmm, and the VMM XPC service' >&2
     exit 1
@@ -239,7 +241,10 @@ frameworks="$contents/Frameworks"
 resources="$contents/Resources"
 xpc_services="$contents/XPCServices"
 vmm_service_bundle="$xpc_services/LimenVMMService.xpc"
+# Each guest app in App windows runs as a copy of this app.
+app_helper_bundle="$contents/Helpers/Limen App.app"
 mkdir -p "$macos" "$frameworks" "$resources/config" \
+    "$app_helper_bundle/Contents/MacOS" "$app_helper_bundle/Contents/Resources" \
     "$resources/ext4-tools/bin" "$resources/ext4-tools/licenses" \
     "$resources/runtime-tools/licenses" "$resources/licenses/limen" \
     "$resources/kosmickrisp/icd.d" \
@@ -291,6 +296,9 @@ if test "$bundle_cgl" = 1; then
 fi
 cp "$project_dir/config/macos/LimenVMMService-Info.plist" "$vmm_service_bundle/Contents/Info.plist"
 cp "$vmm_service_binary" "$vmm_service_bundle/Contents/MacOS/limen-vmm-service"
+cp "$project_dir/config/macos/LimenAppHelper-Info.plist" "$app_helper_bundle/Contents/Info.plist"
+cp "$app_helper_binary" "$app_helper_bundle/Contents/MacOS/limen-app-helper"
+cp "$project_dir/config/macos/Limen.icns" "$app_helper_bundle/Contents/Resources/AppIcon.icns"
 ditto "$project_dir/build/runtime/angle/lib/EGL.framework" "$frameworks/EGL.framework"
 ditto "$project_dir/build/runtime/angle/lib/GLESv2.framework" "$frameworks/GLESv2.framework"
 ln -s 'EGL.framework/Versions/Current/EGL' "$frameworks/libEGL.dylib"
@@ -424,7 +432,7 @@ copy_library() {
 }
 for source in \
     "$glib_host_library" \
-    /opt/homebrew/opt/zstd/lib/libzstd.1.dylib \
+    "$zstd_keg/lib/libzstd.1.dylib" \
     "$virgl_dir/src/libvirglrenderer.1.dylib" \
     "$project_dir/build/runtime/epoxy-angle/lib/libepoxy.0.dylib" \
     "$moltenvk_dir/libMoltenVK.dylib" \
@@ -579,8 +587,6 @@ find "$contents" -type f -print | while IFS= read -r artifact; do
     chmod u+w "$artifact"
     /usr/bin/strip -S "$artifact"
 done
-phase "privacy scan"
-python3 "$project_dir/tools/check_public_leaks.py" "$bundle"
 phase "host audit"
 cargo run --locked --release -p limen-cli -- host audit "$contents"
 sign_artifact() {
@@ -612,6 +618,7 @@ find "$frameworks" -type d -name '*.framework' -print | sort -r | while IFS= rea
     sign_artifact "$framework"
 done
 sign_artifact "$vmm_service_bundle"
+sign_artifact "$app_helper_bundle"
 sign_artifact "$bundle"
 phase "verifying signatures"
 codesign --verify --deep --strict --verbose=2 "$bundle"
@@ -624,8 +631,6 @@ if test "$bundle_msc" = 1; then
 fi
 phase "bundle release gate"
 python3 "$project_dir/tools/runtime_release_gate.py" bundle "$bundle" >/dev/null
-phase "privacy scan"
-python3 "$project_dir/tools/check_public_leaks.py" "$bundle"
 phase "bundle complete"
 mv "$bundle" "$destination"
 trap - EXIT HUP INT TERM

@@ -81,7 +81,7 @@ def serve(root, payload):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     # The client waits for existence, so publish only the complete JSON.
     ready = root / 'ready.json.tmp'
-    ready.write_text(json.dumps({'url': f'https://' f'127.0.0.1:{origin.server_port}'}))
+    ready.write_text(json.dumps({'url': f'https://{origin.server_address[0]}:{origin.server_port}'}))
     ready.replace(root / 'ready.json')
     threading.Event().wait()
 

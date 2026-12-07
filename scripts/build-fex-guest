@@ -25,15 +25,51 @@ case "$profile" in
         build_dir="$project_dir/build/build/fex-2610-candidate"
         output_dir="$project_dir/build/runtime/fex-2610-candidate"
         ;;
+    exp11-candidate)
+        # Same rule for Proton experimental_11.0: the interpreter is built
+        # from the FEX gitlink the candidate Proton bridges use.
+        proton_source="$project_dir/build/upstream/proton-exp11-candidate"
+        proton_revision=7d2df865ff88ea89171d1fe4cd02ec98d4099ef5
+        revision=727948a503f1d90fcfb08c4194a18fdeb3f6a6d0
+        test "$(git -C "$proton_source" rev-parse HEAD)" = "$proton_revision"
+        test "$(git -C "$proton_source" rev-parse HEAD:FEX)" = "$revision"
+        source_dir="$project_dir/build/upstream/fex-exp11-proton"
+        if test ! -d "$source_dir/.git"; then
+            git clone --shared --no-checkout "$proton_source/FEX" "$source_dir"
+        fi
+        build_dir="$project_dir/build/build/fex-exp11-candidate"
+        output_dir="$project_dir/build/runtime/fex-exp11-candidate"
+        ;;
     *) printf '%s\n' "unknown FEX profile: $profile" >&2; exit 1 ;;
 esac
 tso_patch="$project_dir/patches/fex/0001-recognize-already-enabled-hardware-tso.patch"
 cache_patch="$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch"
 recovery_patch="$project_dir/patches/fex/0003-2610-damaged-cache-recovery.patch"
-if test "$profile" = fex-2610-candidate && git -C "$source_dir" apply --reverse --check "$recovery_patch" 2>/dev/null; then
+# exp11 only: the bounded Windows exit drain also adds the shared FEXCore
+# DrainFor API, so the interpreter carries the same FEXCore as the bridges.
+drain_patch=
+tso_key_patch=
+candidate=0
+case "$profile" in
+    fex-2610-candidate) candidate=1 ;;
+    exp11-candidate)
+        candidate=1
+        recovery_patch="$project_dir/patches/fex-exp11/0003-damaged-cache-recovery.patch"
+        drain_patch="$project_dir/patches/fex-exp11/0014-windows-exit-drain.patch"
+        # Same disk cache key as the bridges: the effective TSO mode.
+        tso_key_patch="$project_dir/patches/fex-exp11/0016-disk-cache-tso-mode-key.patch"
+        ;;
+esac
+if test -n "$tso_key_patch" && git -C "$source_dir" apply --reverse --check "$tso_key_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$tso_key_patch"
+fi
+if test -n "$drain_patch" && git -C "$source_dir" apply --reverse --check "$drain_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$drain_patch"
+fi
+if test "$candidate" = 1 && git -C "$source_dir" apply --reverse --check "$recovery_patch" 2>/dev/null; then
     git -C "$source_dir" apply --reverse "$recovery_patch"
 fi
-if test "$profile" = fex-2610-candidate && git -C "$source_dir" apply --reverse --check "$cache_patch" 2>/dev/null; then
+if test "$candidate" = 1 && git -C "$source_dir" apply --reverse --check "$cache_patch" 2>/dev/null; then
     git -C "$source_dir" apply --reverse "$cache_patch"
 fi
 
@@ -61,13 +97,23 @@ test -z "$(git -C "$source_dir" status --short)" || {
 git -C "$source_dir" apply --check "$tso_patch"
 git -C "$source_dir" apply "$tso_patch"
 trap 'git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
-if test "$profile" = fex-2610-candidate; then
+if test "$candidate" = 1; then
     git -C "$source_dir" apply --check "$cache_patch"
     git -C "$source_dir" apply "$cache_patch"
     trap 'git -C "$source_dir" apply --reverse "$cache_patch"; git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
     git -C "$source_dir" apply --check "$recovery_patch"
     git -C "$source_dir" apply "$recovery_patch"
     trap 'git -C "$source_dir" apply --reverse "$recovery_patch"; git -C "$source_dir" apply --reverse "$cache_patch"; git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
+fi
+if test -n "$drain_patch"; then
+    git -C "$source_dir" apply --check "$drain_patch"
+    git -C "$source_dir" apply "$drain_patch"
+    trap 'git -C "$source_dir" apply --reverse "$drain_patch"; git -C "$source_dir" apply --reverse "$recovery_patch"; git -C "$source_dir" apply --reverse "$cache_patch"; git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
+fi
+if test -n "$tso_key_patch"; then
+    git -C "$source_dir" apply --check "$tso_key_patch"
+    git -C "$source_dir" apply "$tso_key_patch"
+    trap 'git -C "$source_dir" apply --reverse "$tso_key_patch"; git -C "$source_dir" apply --reverse "$drain_patch"; git -C "$source_dir" apply --reverse "$recovery_patch"; git -C "$source_dir" apply --reverse "$cache_patch"; git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
 fi
 
 docker build --platform linux/arm64 \
@@ -113,9 +159,15 @@ file "$output_dir/root/usr/bin/FEXBash" "$output_dir/root/usr/bin/FEX"
 shasum -a 256 "$output_dir/root/usr/bin/FEXBash" "$output_dir/root/usr/bin/FEX"
 printf '%s\n' "FEX revision: $revision"
 printf 'revision=%s\n' "$revision" > "$output_dir/build.lock"
-if test "$profile" = fex-2610-candidate; then
+if test "$candidate" = 1; then
     printf 'proton_revision=%s\n' "$proton_revision" >> "$output_dir/build.lock"
     printf 'cache_fix_patch_sha256=%s\n' "$(shasum -a 256 "$cache_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
     printf 'cache_recovery_patch_sha256=%s\n' "$(shasum -a 256 "$recovery_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
+fi
+if test -n "$drain_patch"; then
+    printf 'exit_drain_patch_sha256=%s\n' "$(shasum -a 256 "$drain_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
+fi
+if test -n "$tso_key_patch"; then
+    printf 'cache_tso_key_patch_sha256=%s\n' "$(shasum -a 256 "$tso_key_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
 fi
 printf 'already_tso_patch_sha256=%s\n' "$(shasum -a 256 "$tso_patch" | awk '{print $1}')" >> "$output_dir/build.lock"

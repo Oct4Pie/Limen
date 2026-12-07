@@ -54,13 +54,25 @@ def seed_sha256(package: Path, zstd: str) -> str:
     return digest
 
 
-def names_seed(index: Path, digest: str, zstd: str) -> bool:
-    """True if `index` is a readable index for the seed with this hash."""
+def ownership_policy(tool: Path) -> str:
+    """The runtime paths, by hash, that an index made by `tool` covers."""
+    printed = subprocess.run([str(tool), "--print-ownership-policy"], check=True, capture_output=True,
+                             text=True).stdout.strip()
+    if len(printed) != 64 or any(c not in "0123456789abcdef" for c in printed):
+        raise IndexError_("the index tool printed no ownership policy")
+    return printed
+
+
+def names_seed(index: Path, digest: str, zstd: str, tool: Path) -> bool:
+    """True if `index` is a readable index for the seed with this hash, made
+    for the runtime paths this build's app updates. The cache is keyed by seed
+    only, and the app refuses an index made for other paths."""
     try:
         text = subprocess.run([zstd, "-qdc", "--", str(index)], check=True, capture_output=True).stdout
         value = json.loads(text)
         return (value.get("format_version") == 1 and value.get("seed_archive_sha256") == digest
-                and isinstance(value.get("entries"), list) and bool(value["entries"]))
+                and isinstance(value.get("entries"), list) and bool(value["entries"])
+                and value.get("ownership_policy") == ownership_policy(tool))
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
@@ -108,7 +120,7 @@ def make(package: Path, digest: str, output: Path, *, tool: Path, zstd: str, deb
         made = work / "index.json.zst"
         subprocess.run([str(tools / tool.name), "--image", str(image), "--seed-archive", str(seed),
                         "--debugfs", str(debugfs), "--e2fsck", str(e2fsck), "--output", str(made)], check=True)
-        if not names_seed(made, digest, zstd):
+        if not names_seed(made, digest, zstd, tool):
             raise IndexError_("the new seed index doesn't describe this seed")
         os.replace(made, output)
 
@@ -128,7 +140,7 @@ def main() -> int:
         digest = seed_sha256(args.package, args.zstd)
         args.cache.mkdir(parents=True, exist_ok=True)
         kept = args.cache / (digest + ".json.zst")
-        if names_seed(kept, digest, args.zstd):
+        if names_seed(kept, digest, args.zstd, args.tool):
             print(f"seed index: reused for seed {digest[:12]}")
         else:
             make(args.package, digest, kept, tool=args.tool, zstd=args.zstd, debugfs=args.debugfs,

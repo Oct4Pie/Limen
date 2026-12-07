@@ -15,7 +15,8 @@ class KernelMemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / '.config'
             good = ''.join(f'CONFIG_{name}=y\n' for name in features)
-            controllers = ['INPUT_EVDEV', 'INPUT_JOYDEV', 'INPUT_MISC', 'INPUT_UINPUT']
+            controllers = ['INPUT_EVDEV', 'INPUT_JOYDEV', 'INPUT_MISC', 'INPUT_UINPUT',
+                           'CPU_IDLE_GOV_HALTPOLL', 'HALTPOLL_CPUIDLE', 'ARCH_HAS_CPU_RELAX']
             good += ''.join(f'CONFIG_{name}=y\n' for name in controllers)
             good += '# CONFIG_ZSWAP is not set\n# CONFIG_PSI_DEFAULT_DISABLED is not set\n'
             for feature in [None, *features, *controllers, 'ZSWAP', 'PSI_DEFAULT_DISABLED']:
@@ -26,7 +27,7 @@ class KernelMemoryTests(unittest.TestCase):
                     elif feature:
                         value = value.replace(f'CONFIG_{feature}=y', f'CONFIG_{feature}=m')
                     config.write_text(value)
-                    result = subprocess.run(['sh'], input=f"set -eu\nbuild_dir='{directory}'\n"
+                    result = subprocess.run(['sh'], input=f"set -eu\nbuild_dir='{directory}'\ntrace=0\n"
                                             f"memory_features='{' '.join(features)}'\n{guard}",
                                             text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, feature is None, result.stderr)

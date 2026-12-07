@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0
  * Game-only implicit Vulkan layer. No Vulkan/WSI settings are rewritten.
- * DXVK and vkd3d keep their own limiters; Zink and native Vulkan use this one.
+ * Zink and native Vulkan use this limiter. DXVK can opt in. vkd3d bypasses it.
  * Dispatchable children share their parent's loader dispatch-table pointer.
  * Vulkan requires external synchronization for device/swapchain destruction;
  * our map lock protects lookups, and each device lock protects its pacers.
@@ -9,6 +9,7 @@
 #include <vulkan/vk_layer.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,7 +73,10 @@ static struct device *device_for(const void *handle)
 static uint64_t period_for(const VkApplicationInfo *app)
 {
     const char *engine = app ? app->pEngineName : NULL;
-    if (engine && (!strcasecmp(engine, "DXVK") || !strncasecmp(engine, "vkd3d", 5))) {
+    bool dxvk = engine && !strcasecmp(engine, "DXVK");
+    const char *dxvk_override = getenv("LIMEN_FRAME_LIMITER_DXVK");
+    if ((dxvk && !(dxvk_override && !strcmp(dxvk_override, "1"))) ||
+        (engine && !strncasecmp(engine, "vkd3d", 5))) {
         fprintf(stderr, "LIMEN_FRAME_LIMITER:engine=translator:mode=bypass\n");
         return 0;
     }
@@ -84,7 +88,7 @@ static uint64_t period_for(const VkApplicationInfo *app)
     char *end;
     unsigned long hz = strtoul(value, &end, 10);
     if (errno || *end || !hz || hz > 1000) return 0;
-    fprintf(stderr, "LIMEN_FRAME_LIMITER:engine=vulkan:hz=%lu\n", hz);
+    fprintf(stderr, "LIMEN_FRAME_LIMITER:engine=%s:hz=%lu\n", dxvk ? "dxvk" : "vulkan", hz);
     return 1000000000ULL / hz;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL create_instance(

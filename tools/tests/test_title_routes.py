@@ -51,6 +51,20 @@ class TitleRoutes(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     MODULE['selection'](path, '7')
 
+    def test_title_present_trace_exports_the_vkd3d_trace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'routes.json'
+            snapshot = snapshot_v3(dict.fromkeys(MODULE['KEYS'], ''))
+            snapshot['presentation_defaults'] = {'d3d12_overlap': True, 'present_wait': False}
+            snapshot['presentation_apps'] = {
+                '230410': {'d3d12_overlap': True, 'present_wait': True, 'present_trace': True}}
+            path.write_text(json.dumps(snapshot))
+            traced = MODULE['selection'](path, '230410')
+            self.assertEqual(traced['LIMEN_VENUS_PRESENT_WAIT'], 'true')
+            self.assertEqual(traced['LIMEN_VKD3D_PRESENT_TRACE'], '1')
+            self.assertEqual(traced['VKD3D_DEBUG'], 'info')
+            self.assertNotIn('LIMEN_VKD3D_PRESENT_TRACE', MODULE['selection'](path, '7'))
+
     def test_frame_rate_limit_exports_the_display_rate_or_unlimited(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'routes.json'

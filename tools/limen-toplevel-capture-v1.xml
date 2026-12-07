@@ -2,12 +2,12 @@
 <protocol name="limen_toplevel_capture_v1">
   <copyright>SPDX-License-Identifier: MIT
 Copyright 2026 Limen contributors</copyright>
-  <interface name="limen_toplevel_capture_manager_v1" version="1">
+  <interface name="limen_toplevel_capture_manager_v1" version="5">
     <description summary="local capture-lane identity bridge">
-      Read-only, owner-only prototype. Associates an exact wlr management
-      handle with its ext-foreign-toplevel identifier. Empty means unavailable.
-      No title matching, capture, activation or process control is performed.
-      This global is built only in the unqualified capture compositor.
+      Owner-only prototype. Associates an exact wlr management handle with its
+      ext-foreign-toplevel identifier. Empty means unavailable. No title
+      matching or process control is performed. This global is built only in
+      the unqualified capture compositor.
     </description>
     <request name="query">
       <arg name="toplevel" type="object" summary="wlr foreign handle on this connection"/>
@@ -17,5 +17,94 @@ Copyright 2026 Limen contributors</copyright>
       <arg name="toplevel" type="object"/>
       <arg name="identifier" type="string"/>
     </event>
+    <event name="geometry" since="2">
+      <description summary="capture image placement">
+        Sent after identity. Layout position of pixel (0,0) of this toplevel's
+        ext-image-copy-capture image and the capture extents. Zero size means
+        unknown or unmapped.
+      </description>
+      <arg name="toplevel" type="object"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+    <request name="move" since="2">
+      <description summary="place the capture origin">
+        Move the view so the capture image origin lands at x, y.
+      </description>
+      <arg name="toplevel" type="object"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </request>
+    <request name="resize" since="3">
+      <description summary="size the capture image">
+        Resize a floating view so its capture image is width x height,
+        within the client's size hints. Ignored for maximized, tiled or
+        fullscreen views.
+      </description>
+      <arg name="toplevel" type="object"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+    <event name="popup" since="4">
+      <description summary="an X11 popup was mapped or moved">
+        An override-redirect X11 surface (menu, tooltip, list) in layout
+        coordinates. parent is the ext-foreign-toplevel identifier of the
+        mapped view of the same client it belongs to, or empty. Sent again
+        when it moves or resizes, and for open popups on bind.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="parent" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+    <event name="popup_closed" since="4">
+      <arg name="id" type="uint"/>
+    </event>
+    <request name="capture_popup" since="4">
+      <description summary="capture source for one popup">
+        The source stops when the popup unmaps. An unknown id gives an
+        inert source.
+      </description>
+      <arg name="source" type="new_id" interface="ext_image_capture_source_v1"/>
+      <arg name="id" type="uint"/>
+    </request>
+    <request name="repaint" since="4">
+      <description summary="redraw every output in full">
+        Home skips desktop frames while it is hidden; it asks for one
+        complete frame when it shows the desktop again.
+      </description>
+    </request>
+    <event name="moving" since="5">
+      <description summary="an interactive move began or ended">
+        identifier is the ext-foreign-toplevel identifier of the view the
+        player is dragging. moving is 1 when the move begins and 0 when it
+        ends or is cancelled. x and y are where the pointer took hold,
+        relative to the capture origin, in layout units.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="moving" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </event>
+    <request name="end_move" since="5">
+      <description summary="stop the current move where it is">
+        Ends an interactive move without snapping. Home sends it when the
+        drag continues as a Mac window.
+      </description>
+    </request>
+    <request name="conceal" since="5">
+      <description summary="hide a view on the desktop, keep its input">
+        With hidden 1, the view's surfaces draw transparent and its
+        decorations are hidden; it still takes pointer input and its
+        capture image is unchanged. Repeat after the view maps new
+        surfaces. hidden 0 shows it again.
+      </description>
+      <arg name="toplevel" type="object"/>
+      <arg name="hidden" type="uint"/>
+    </request>
   </interface>
 </protocol>

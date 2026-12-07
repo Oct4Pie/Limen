@@ -36,6 +36,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--pre-apple10-hardware", action="store_true",
                         help="the Mac itself is an M1-M4, where the family override does nothing")
+    parser.add_argument("--driver-env", action="append", default=[], help="explicit runtime switch NAME=VALUE")
     args = parser.parse_args()
     out = args.out.resolve()
     if not out.is_relative_to((ROOT / "build/results").resolve()):
@@ -58,6 +59,12 @@ def main():
                 MESA_KK_EXPERIMENTAL="custom_border", LIMEN_KK_SHADER_COMPILER="msc",
                 LIMEN_KK_MSC_LEAN="1", LIMEN_KK_MSC_OBSERVED="1", LIMEN_KK_MSC_PRUNE="1",
                 LIMEN_KK_COMPILE_QOS="1", LIMEN_KK_FUTURE_WAIT_IDLE="1")
+    for setting in args.driver_env:
+        name, sep, value = setting.partition("=")
+        if not sep or not name.startswith("LIMEN_KK_"):
+            parser.error("--driver-env requires LIMEN_KK_NAME=VALUE")
+        base[name] = value
+    (out / "driver-environment.json").write_text(json.dumps({k: v for k, v in base.items() if k.startswith("LIMEN_KK_")}, indent=2) + "\n")
     rows, failed = [], False
     for name, extra, converter, upgrade in CASES:
         process = subprocess.run([str(binary), str(shader)], cwd=out, env={**base, **extra},
@@ -75,6 +82,7 @@ def main():
         upgrades = re.findall(r"^LIMEN_KK_MSC lean-upgrade .*mask=(0x[0-9a-f]+) .*complete=1$",
                               process.stderr, re.M)
         checks = {
+            "runtime_verification": not re.search(r"LIMEN_KK_[^\n]*(?:mismatch|VERIFY_FAIL)", process.stderr, re.I),
             "exit": process.returncode == 0,
             "output": len(summaries) == 1 and summaries[0]["mismatches"] == 0 and summaries[0]["checked"] == 240,
             "driver": loaded == {(driver / "lib/libvulkan_kosmickrisp.dylib").resolve()},

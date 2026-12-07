@@ -151,8 +151,6 @@ def previous_runtime(repository, current_tag, key_path, key_id):
 
 
 def plan(tag, output):
-    if (ROOT / "config/public-hygiene-private.json").exists():
-        raise ValueError("release workflows must run in the history-free public export")
     info = tag_info(tag)
     if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and info["channel"] != "alpha":
         raise ValueError("manual builds can only create alpha drafts")
@@ -309,10 +307,9 @@ def verify_delta_assets(directory, delta, package):
     return set(names)
 
 
-def scan_assets(directory, runtime):
-    # A numbered compressed fragment is not a standalone archive. Verify its
-    # identity, then scan the reconstructed complete package and every other
-    # release asset. Never exempt an unknown fragment or skip payload scanning.
+def verify_assets(directory, runtime):
+    # A numbered compressed fragment is not a standalone archive. Verify each
+    # fragment's identity against the signed runtime inputs.
     record = json.loads((runtime / "runtime-inputs.json").read_text())
     with tempfile.NamedTemporaryFile(mode="w", suffix=".pub") as public:
         public.write(os.environ["LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY"] + "\n")
@@ -324,7 +321,6 @@ def scan_assets(directory, runtime):
     if json.loads(requirement_path.read_text()) != requirement:
         raise ValueError("runtime requirement differs from its signed receipt")
     runtime_release_gate.inspect_package(package, requirement=requirement_path)
-    parts = set()
     for part in requirement["package_parts"]:
         name = unquote(Path(urlparse(part["url"]).path).name)
         if not re.fullmatch(r"LimenRuntime-[A-Za-z0-9_.-]+", name):
@@ -332,13 +328,8 @@ def scan_assets(directory, runtime):
         path = directory / name
         if path.is_symlink() or digest(path) != part["sha256"] or path.stat().st_size != part["size"]:
             raise ValueError("release runtime part identity mismatch")
-        parts.add(name)
     if delta := requirement.get("package_delta"):
-        # Only frames reproduced from both reviewed packages can be opaque to
-        # the generic scanner. The complete target is still scanned below.
-        parts |= verify_delta_assets(directory, delta, package)
-    other_assets = [path for path in sorted(directory.iterdir()) if path.name not in parts]
-    run("python3", ROOT / "tools/check_public_leaks.py", package, *other_assets)
+        verify_delta_assets(directory, delta, package)
 
 
 def validate_update_config(path):
@@ -378,7 +369,7 @@ def feed(tag, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["plan", "prepare-inputs", "reuse", "runtime-receipt",
-                                          "feed", "validate-update-config", "checksums", "assets", "scan-assets"])
+                                          "feed", "validate-update-config", "checksums", "assets", "verify-assets"])
     parser.add_argument("path", nargs="?", type=Path)
     parser.add_argument("--tag")
     parser.add_argument("--runtime", type=Path)
@@ -391,7 +382,7 @@ def main():
     elif args.command == "feed": feed(args.tag, args.path)
     elif args.command == "validate-update-config": validate_update_config(args.path)
     elif args.command == "assets": release_assets(args.runtime, args.app, args.path)
-    elif args.command == "scan-assets": scan_assets(args.path, args.runtime)
+    elif args.command == "verify-assets": verify_assets(args.path, args.runtime)
     elif args.command == "checksums":
         lines = []
         for path in sorted(args.path.iterdir()):

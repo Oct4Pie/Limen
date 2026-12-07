@@ -31,7 +31,10 @@ class MediaSelectorTests(unittest.TestCase):
                     proton.parent.mkdir(parents=True)
                     proton.write_text(ORIGINAL)
                     result = subprocess.run(['sh', '-ec', command], capture_output=True, text=True,
-                        env=dict(os.environ, stage=str(stage), project_dir=str(ROOT)), timeout=5)
+                        env=dict(os.environ, stage=str(stage), project_dir=str(ROOT),
+                                 proton_media_path_patch=str(
+                                     ROOT / 'patches/proton/0014-select-bundled-abi58-media.patch')),
+                        timeout=5)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn('g_proton.path("files/lib/limen-media")', proton.read_text())
 

@@ -75,7 +75,7 @@ HOST_ONLY = (
     "crates/limen-app/", "crates/limen-vmm/", "crates/limen-xpc/", "crates/limen-cli/",
     "crates/limen-renderer/", "crates/limen-render-sandbox/", "crates/limen-host-tools/",
     "docs/", "tools/tests/", "scripts/build-macos-app", "scripts/build-runtime-package",
-    "tools/check_public_leaks.py", "tools/build_cache.py", "tools/macos_distribution.py",
+    "tools/build_cache.py", "tools/macos_distribution.py",
     "README.md", "AGENTS.md",
 )
 

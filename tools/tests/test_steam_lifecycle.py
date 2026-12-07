@@ -124,6 +124,22 @@ class SteamLifecycleTests(unittest.TestCase):
         self.assertIn('LIMEN_STEAM_RECORDING_REJECTED:', result.stderr)
         self.assertFalse(self.record.exists())
 
+    def test_background_autostart_gives_client_default_interrupt_handling(self):
+        # Desktop autostart runs the launcher as a shell background job, and the
+        # launcher backgrounds its observer again. Both arrive with SIGINT and
+        # SIGQUIT ignored; Steam's foreground steam.sh never does that. The
+        # client and everything it starts must see the default dispositions.
+        report = ("python3 -c 'import signal\n"
+                  "print(*(signal.getsignal(s) is signal.SIG_IGN for s in (signal.SIGINT, signal.SIGQUIT)))'"
+                  ' >> "$FIXTURE_STARTS"')
+        self.script(self.client, report + '\nexit 0')
+        self.env['DISPLAY'] = ':fixture'
+        launcher = '/bin/sh ' + shlex.quote(str(self.helpers / 'limen-steam'))
+        result = subprocess.run(['/bin/sh', '-c', launcher + ' & wait $!'], env=self.env,
+                                cwd=self.root, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.record.read_text().splitlines(), ['False False'])
+
     def test_signal_to_logged_launcher_reaches_client_and_reaps_the_chain(self):
         self.script(self.client, 'echo $$ > "$FIXTURE_STARTS"\nexec /bin/sleep 30')
         self.env['DISPLAY'] = ':fixture'

@@ -310,6 +310,95 @@ class ShaderCacheTests(unittest.TestCase):
                 self.assertTrue(busy.exists())
                 self.assertEqual((outside / 'save.dat').read_bytes(), b'SAVE')
 
+    def fex_case(self, home, capability=True):
+        marker = Path(home) / 'limen-fex-disk-cache'
+        if capability:
+            marker.write_text('format=32813\n')
+        env = self.env(home) | {'LIMEN_FEX_CACHE_BUDGET_MB': '4096'}
+        return env, marker
+
+    def test_persistent_fex_cache_gets_a_per_title_dos_path_namespace(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.redirect_stderr(io.StringIO()) as log:
+            env, marker = self.fex_case(home)
+            first = CACHE['fex_environment'](env, '230410', '/game.exe', 'limen.fex_cache=persistent', marker)
+            directory = Path(first['LIMEN_FEX_CACHE_ROOT'])
+            self.assertEqual(directory, Path(home) / 'build/limen/fex/v1/steam-230410')
+            self.assertEqual(first['FEX_DISKCACHE'], '1')
+            self.assertEqual(first['FEX_DISKCACHEPATH'], 'Z:' + str(directory).replace('/', '\\') + '\\')
+            self.assertEqual(first['FEX_DISKCACHEMAXFILESIZE'], str(1024**3))
+            self.assertIn('state=cold', log.getvalue())
+            bucket = directory / '4caac5e5d099b952'
+            bucket.mkdir()
+            (bucket / 'RWCacheDB_ced046adcda0cf7e.foz').write_bytes(b'x' * 100)
+            other = CACHE['fex_environment'](env, '', str(Path(home) / 'App.exe'), 'limen.fex_cache=persistent', marker)
+            self.assertNotEqual(other['LIMEN_FEX_CACHE_ROOT'], first['LIMEN_FEX_CACHE_ROOT'])
+            CACHE['fex_environment'](env, '230410', '/game.exe', 'limen.fex_cache=persistent', marker)
+            self.assertIn('state=warm', log.getvalue())
+
+    def test_fex_cache_stays_off_without_persistent_mode_or_capability(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.redirect_stderr(io.StringIO()) as log:
+            env, marker = self.fex_case(home)
+            for cmdline in ('', 'limen.fex_cache=disabled', 'limen.fex_cache=ephemeral-bounded'):
+                self.assertEqual(CACHE['fex_environment'](env, '230410', '/game.exe', cmdline, marker), {})
+            missing = Path(home) / 'absent'
+            self.assertEqual(CACHE['fex_environment'](env, '230410', '/game.exe', 'limen.fex_cache=persistent', missing), {})
+            self.assertIn('persistent-unsupported', log.getvalue())
+            self.assertFalse((Path(home) / 'build/limen/fex').exists())
+
+    def test_full_fex_namespace_restarts_only_when_no_launch_holds_it(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.redirect_stderr(io.StringIO()) as log:
+            env, marker = self.fex_case(home)
+            values = CACHE['fex_environment'](env, '230410', '/game.exe', 'limen.fex_cache=persistent', marker)
+            env = env | values | {'FEX_DISKCACHEMAXFILESIZE': str(1024 * 1024)}
+            directory = Path(values['LIMEN_FEX_CACHE_ROOT'])
+            database = directory / '4caac5e5d099b952/RWCacheDB_ced046adcda0cf7e.foz'
+            database.parent.mkdir()
+            database.write_bytes(b'x' * (1024 * 1024 - 100))
+            with (directory / '.lease').open('a') as busy:
+                fcntl.flock(busy, fcntl.LOCK_SH)
+                lease = CACHE['lease_fex_namespace'](env)
+                lease.close()
+            self.assertTrue(database.exists())
+            lease = CACHE['lease_fex_namespace'](env)
+            lease.close()
+            self.assertFalse(database.exists())
+            self.assertTrue(directory.is_dir())
+            self.assertIn('LIMEN_FEX_CACHE_RESET:reason=full', log.getvalue())
+
+    def test_fex_budget_evicts_oldest_inactive_title_and_keeps_saves(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.redirect_stderr(io.StringIO()):
+            env, _ = self.fex_case(home)
+            base = CACHE['fex_root'](env)
+            old, busy, current = (base / name for name in ('steam-1', 'steam-2', 'portable-abc'))
+            for index, directory in enumerate((old, busy, current)):
+                directory.mkdir(parents=True)
+                (directory / 'data').write_bytes(b'x' * 100)
+                os.utime(directory, ns=(index * 10**9, index * 10**9))
+            outside = Path(home) / 'save'
+            outside.mkdir(); (outside / 'save.dat').write_bytes(b'SAVE')
+            (base / 'steam-3').symlink_to(outside, target_is_directory=True)
+            with (busy / '.lease').open('a') as lease:
+                fcntl.flock(lease, fcntl.LOCK_SH)
+                CACHE['prune_fex'](base, 1, keep=current)
+            self.assertFalse(old.exists())
+            self.assertTrue(busy.exists())
+            self.assertTrue(current.exists())
+            self.assertEqual((outside / 'save.dat').read_bytes(), b'SAVE')
+
+    def test_execute_holds_the_fex_lease_for_the_launched_process(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.redirect_stderr(io.StringIO()):
+            env, marker = self.fex_case(home)
+            env = env | CACHE['fex_environment'](env, '230410', '/game.exe', 'limen.fex_cache=persistent', marker)
+            env['PATH'] = os.environ.get('PATH', '/usr/bin:/bin')
+            probe = [sys.executable, '-c',
+                     'import fcntl,sys\n'
+                     'f=open(sys.argv[1],"a")\n'
+                     'try:\n fcntl.flock(f, fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept BlockingIOError:\n print("held")\n',
+                     str(Path(env['LIMEN_FEX_CACHE_ROOT']) / '.lease')]
+            result = subprocess.run([sys.executable, '-I', str(HELPER), 'execute', *probe], env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.stdout.strip(), 'held', result.stderr)
+
     def test_exec_retains_ipc_fd_and_replay_replaces_thread_limit(self):
         with tempfile.TemporaryDirectory() as home:
             env = self.env(home)
@@ -612,7 +701,7 @@ class ShaderCacheTests(unittest.TestCase):
                 CACHE['precompile']('42', env)
                 self.assertFalse(CACHE['root'](env).exists())
 
-    def test_precompile_uses_title_library_and_stops_on_replay_failure(self):
+    def test_precompile_uses_title_library_and_launches_after_replay_failure(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)
             client = root / 'Steam'
@@ -651,8 +740,10 @@ class ShaderCacheTests(unittest.TestCase):
                 CACHE['precompile']('42', env)
                 self.assertEqual(json.loads(result.read_text())['args'][3:], [str(own)])
                 env['FAIL'] = '7'
-                with self.assertRaises(subprocess.CalledProcessError):
-                    CACHE['precompile']('42', env)
+                with contextlib.redirect_stderr(io.StringIO()) as log:
+                    self.assertIsNone(CACHE['precompile']('42', env))
+                self.assertIn('LIMEN_SHADER_PRECOMPILE:replay-failed:exit=7:replay-set=1/1:'
+                              'launching-with-partial-cache', log.getvalue())
                 env['LIMEN_SHADER_PRECOMPILE'] = 'off'
                 result.unlink()
                 CACHE['precompile']('42', env)
@@ -737,11 +828,22 @@ class ShaderCacheTests(unittest.TestCase):
                               stderr.getvalue())
                 # The replayer's own log still reaches the game log.
                 self.assertIn('Failed to create Vulkan device', stderr.getvalue())
-                # Any other replay failure keeps stopping the launch and the set.
-                env['FAIL_capture_current'] = 'crash'
-                with self.assertRaises(subprocess.CalledProcessError):
-                    CACHE['precompile']('42', env)
+                # A replay that stops early keeps its set; the game launches
+                # with the partial cache and later sets are not replayed.
+                result.unlink()
+                sets[0].mkdir()
+                (sets[0] / 'recording.foz').write_bytes(b'x' * 72)
+                (sets[0] / 'profile.json').write_text('{}')
+                env.pop('FAIL_capture_old_device')
+                env['FAIL_capture_old_device'] = 'crash'
+                stderr.truncate(0)
+                self.assertIsNone(CACHE['precompile']('42', env))
+                self.assertTrue(sets[0].exists())
                 self.assertTrue(sets[1].exists())
+                self.assertEqual(result.read_text().split(), ['capture-old-device'])
+                self.assertIn('LIMEN_SHADER_PRECOMPILE:replay-failed:exit=1:replay-set=1/2:'
+                              'launching-with-partial-cache', stderr.getvalue())
+                self.assertNotIn('replay-returned-success', stderr.getvalue())
                 # A set outside the store is never removed.
                 outside = Path(home) / 'capture-elsewhere'
                 outside.mkdir()

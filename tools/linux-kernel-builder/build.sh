@@ -149,12 +149,27 @@ $config --enable CPU_IDLE_GOV_HALTPOLL
 $config --enable HALTPOLL_CPUIDLE
 $config --disable DEBUG_INFO_BTF
 if test "$trace" = 1; then
-    for feature in FTRACE FUNCTION_TRACER FUNCTION_GRAPH_TRACER DYNAMIC_FTRACE; do
+    # This pin builds scheduler debug support unconditionally. The base
+    # configuration already enables DEBUG_FS for sched/features.
+    case "${LIMEN_KERNEL_FUNCTION_TRACE:-1}" in
+        0) trace_features='FTRACE_SYSCALLS' ;;
+        1) trace_features='FUNCTION_TRACER FUNCTION_GRAPH_TRACER DYNAMIC_FTRACE' ;;
+        *) echo 'LIMEN_KERNEL_FUNCTION_TRACE must be 0 or 1' >&2; exit 2 ;;
+    esac
+    for feature in FTRACE $trace_features; do
         $config --enable "$feature"
     done
 fi
 
 make -C "$source_dir" O="$build_dir" olddefconfig
+if test "$trace" = 1; then
+    for feature in TRACING DEBUG_FS $trace_features; do
+        grep -qx "CONFIG_${feature}=y" "$build_dir/.config" || {
+            printf '%s\n' "required trace feature missing: CONFIG_$feature=y" >&2
+            exit 1
+        }
+    done
+fi
 for feature in $memory_features; do
     grep -qx "CONFIG_${feature}=y" "$build_dir/.config" || {
         printf '%s\n' "required built-in memory feature missing: CONFIG_$feature=y" >&2

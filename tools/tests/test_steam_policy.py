@@ -27,6 +27,36 @@ loader.exec_module(policy)
 
 
 class SteamPolicyTests(unittest.TestCase):
+    def test_warframe_cpu_topology_reaches_only_opted_in_game_launches(self):
+        for operation, verb, program, extra, expected in (
+            ('run', 'run', 'Launcher.exe', {}, '4:0,1,2,3'),
+            ('run', 'waitforexitandrun', 'Warframe.x64.exe', {}, '4:0,1,2,3'),
+            ('run', 'run', 'Launcher.exe', {'LIMEN_WARFRAME_CPU_TOPOLOGY': '0'}, None),
+            ('run', 'run', 'Launcher.exe', {'LIMEN_WARFRAME_CPU_TOPOLOGY': None}, None),
+            ('run', 'run', 'Launcher.exe',
+             {'SteamAppId': '238960', 'STEAM_COMPAT_APP_ID': '238960'}, None),
+            ('run', 'run', 'Launcher.exe', {'STEAM_COMPAT_APP_ID': '238960'}, None),
+            ('run', 'run', 'Launcher.exe', {'SteamAppId': ''}, None),
+            ('run', 'run', 'Launcher.exe', {'PROTON_CPU_TOPOLOGY': ''}, ''),
+            ('run', 'run', 'Launcher.exe', {'PROTON_CPU_TOPOLOGY': '6'}, '6'),
+            ('run', 'run', 'Launcher.exe', {'WINE_CPU_TOPOLOGY': '8'}, None),
+            ('run', 'run', 'helper.sh', {}, None),
+            ('run', 'getcompatpath', 'Launcher.exe', {}, None),
+            ('replay', '230410', 'replayer', {}, None),
+        ):
+            with self.subTest(operation=operation, verb=verb, program=program, extra=extra):
+                env = {'SteamAppId': '230410', 'LIMEN_WARFRAME_CPU_TOPOLOGY': '1', **extra}
+                env = {key: value for key, value in env.items() if value is not None}
+                with patch.dict(policy.os.environ, env, clear=True), \
+                        patch.object(policy.sys, 'argv', ['limen-steam-policy', operation, verb, program]), \
+                        patch.object(policy.os, 'execve') as execve, \
+                        patch.object(Path, 'read_text', return_value=''), \
+                        patch.object(policy, 'windows_arguments', side_effect=lambda args, _: args):
+                    policy.main()
+                launched = execve.call_args.args[2]
+                self.assertEqual(launched.get('PROTON_CPU_TOPOLOGY'), expected)
+                self.assertEqual(launched.get('WINE_CPU_TOPOLOGY'), extra.get('WINE_CPU_TOPOLOGY'))
+
     def test_replay_from_the_system_copy_keeps_proton_runs_own_profile(self):
         # Run with Limen replays recorded shaders through /usr/local/bin, which
         # has no graphics-profile-env; the Steam tool directory has one.

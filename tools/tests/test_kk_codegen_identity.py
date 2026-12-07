@@ -3,6 +3,14 @@ from kk_codegen_identity import identity, builder_identity
 
 
 class CodegenIdentity(unittest.TestCase):
+    def test_packed_draw_candidate_has_a_separate_build_identity(self):
+        path = "patches/kosmickrisp/candidates/packed-msc-draw-record.patch"
+        normal = builder_identity()
+        candidate = builder_identity(packed_draw_candidate=True)
+        self.assertNotIn(path, dict(normal["inputs"]))
+        self.assertIn(path, dict(candidate["inputs"]))
+        self.assertNotEqual(normal["codegen_identity"], candidate["codegen_identity"])
+
     def test_builder_passes_identity_to_c_and_objc(self):
         from pathlib import Path
         builder = (Path(__file__).resolve().parents[2] / 'scripts/build-kosmickrisp-host').read_text()
@@ -27,11 +35,11 @@ class CodegenIdentity(unittest.TestCase):
         inputs = {r['path']: (root/r['path']).read_bytes() for r in current['records']
                   if r['path'] != 'patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch'}
         classes = {r['path']: r['classification'] for r in current['records']}
+        # The shipped driver and the live shader packages.
+        expected = '0806adbe8883d22bfc6a995dae3d537b9188f465c993f087e7ae48e3a2a95adf'
         self.assertEqual(identity(current['mesa_revision'], current['converter_sha256'],
-                                  inputs, classes)['codegen_identity'],
-                         '9d9d36e753d2d27d32d02f5f819ef03e29a887af3f93f29ab8be04451693dbf2')
-        self.assertEqual(current['codegen_identity'],
-                            '9d9d36e753d2d27d32d02f5f819ef03e29a887af3f93f29ab8be04451693dbf2')
+                                  inputs, classes)['codegen_identity'], expected)
+        self.assertEqual(current['codegen_identity'], expected)
         self.assertEqual(classes['patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch'], 'shader-local')
 
     def test_diagnostics_stay_stable_but_codegen_context_and_metadata_are_bound(self):

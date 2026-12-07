@@ -1,8 +1,8 @@
 # Game frame limiter
 
 `layer.c` is a game-only implicit Vulkan layer for native Vulkan and OpenGL
-on Zink, including WineD3D. DXVK and vkd3d instances bypass pacing and keep
-their translator limiters. This does not cover GL on VirGL/llvmpipe, DXMT,
+on Zink, including WineD3D. DXVK and vkd3d keep their translator limiters by
+default. This does not cover GL on VirGL/llvmpipe, DXMT,
 or an x86 Linux Vulkan loader in the optional Linux Games provider. That
 provider needs matching x86 guest layers; an ARM64 `.so` cannot load into it.
 
@@ -30,6 +30,18 @@ the desktop and Steam never source it.
 `MANGOHUD_FPS_LIMIT`/`MANGOHUD_CONFIG` `fps_limit`, or `STRANGLE_FPS`, including
 zero, suppresses Limen's defaults across APIs. Player `DXVK_CONFIG` keys and
 `VKD3D_FRAME_RATE` continue to win for their own translators.
+
+For a DXVK pacing comparison with the rebuilt layer, set
+`LIMEN_FRAME_LIMITER_DXVK=1` and turn off the two DXVK cap keys in that game's
+launch environment. Keep Limen's game frame-rate setting at the desired cap.
+
+```sh
+export LIMEN_FRAME_LIMITER_DXVK=1
+export DXVK_CONFIG='dxgi.maxFrameRate=0; d3d9.maxFrameRate=0'
+```
+
+The loaded layer reports `LIMEN_FRAME_LIMITER:engine=dxvk:hz=<rate>` when
+the opt-in is active. The switch targets DXVK only.
 
 Pacing uses absolute monotonic deadlines, sleeping **after** Present so a
 finished frame isn't held before display. Each swapchain keeps its own

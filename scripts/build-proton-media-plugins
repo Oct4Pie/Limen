@@ -8,6 +8,18 @@ output_dir="$project_dir/build/runtime/proton-media-plugins"
 build_dir="$project_dir/build/build/proton-media-plugins"
 revision=bf6ce1d64a0697e7910826147b48f8f658366a5a
 sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
+case "${LIMEN_PROTON_PROFILE:-stable}" in
+    stable) ;;
+    exp11-candidate)
+        # Same GStreamer revision; build against the candidate's own headers.
+        source_dir="$project_dir/build/upstream/proton-exp11-candidate/gstreamer"
+        proton_build="$project_dir/build/build/proton-exp11-candidate"
+        output_dir="$project_dir/build/runtime/proton-media-plugins-exp11-candidate"
+        build_dir="$project_dir/build/build/proton-media-plugins-exp11-candidate"
+        sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:3a8199ffdd54c51f47e1b0d059e6fe583745214043f1f8c2e2e18377e72a3776
+        ;;
+    *) printf '%s\n' "unsupported Proton profile for media plugins: $LIMEN_PROTON_PROFILE" >&2; exit 2 ;;
+esac
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
 test -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)"
 # These headers are outputs of the pinned Proton builder, not Debian 1.26.

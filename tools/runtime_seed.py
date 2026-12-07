@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -18,10 +20,26 @@ ENCODER_VERSION = "1.5.7"
 THREADS = "-T0"
 
 
-def check_encoder():
-    version = subprocess.check_output(["zstd", "--version"], text=True)
-    if "v" + ENCODER_VERSION + "," not in version and not version.rstrip().endswith("v" + ENCODER_VERSION):
-        raise ValueError("canonical seed encoding requires zstd " + ENCODER_VERSION)
+def _is_encoder(program: str) -> bool:
+    try:
+        version = subprocess.check_output([program, "--version"], text=True)
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    return "v" + ENCODER_VERSION + "," in version or version.rstrip().endswith("v" + ENCODER_VERSION)
+
+
+def check_encoder() -> str:
+    """The pinned zstd: LIMEN_ZSTD_HOST_BINARY, PATH, then a kept Homebrew keg.
+
+    Homebrew upgrades replace PATH's zstd and keep the old keg, so a version
+    on PATH alone is no reason to fail.
+    """
+    candidates = [os.environ.get("LIMEN_ZSTD_HOST_BINARY"), shutil.which("zstd"),
+                  *sorted(glob.glob(f"/opt/homebrew/Cellar/zstd/{ENCODER_VERSION}*/bin/zstd"))]
+    for program in filter(None, candidates):
+        if _is_encoder(program):
+            return program
+    raise ValueError("canonical seed encoding requires zstd " + ENCODER_VERSION)
 
 
 def cache_matches(archive: Path) -> bool:
@@ -40,7 +58,7 @@ def cache_matches(archive: Path) -> bool:
 
 
 def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
-    check_encoder()
+    zstd = check_encoder()
     if output.exists() or output.is_symlink():
         raise ValueError("refusing to overwrite seed archive")
     if seed.is_symlink() or not seed.is_file() or seed.stat().st_size <= 0:
@@ -49,7 +67,7 @@ def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
     os.close(fd)
     try:
         with open(temporary, "wb") as destination:
-            child = subprocess.Popen(["zstd", "-q", "-9", "--long=27", THREADS, "-c"],
+            child = subprocess.Popen([zstd, "-q", "-9", "--long=27", THREADS, "-c"],
                                      stdin=subprocess.PIPE, stdout=destination)
             try:
                 with tarfile.open(fileobj=child.stdin, mode="w|", format=tarfile.GNU_FORMAT,
@@ -82,11 +100,11 @@ def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
 
 def pack_symbols(root: Path, output: Path) -> None:
     """Archive debug files without the builder's uid, username or timestamps."""
-    check_encoder()
+    zstd = check_encoder()
     if output.exists() or root.is_symlink() or not root.is_dir():
         raise ValueError("need a symbols tree and a fresh output")
     with output.open("xb") as destination:
-        child = subprocess.Popen(["zstd", "-q", "-9", THREADS, "-c"],
+        child = subprocess.Popen([zstd, "-q", "-9", THREADS, "-c"],
                                  stdin=subprocess.PIPE, stdout=destination)
         try:
             with tarfile.open(fileobj=child.stdin, mode="w|", format=tarfile.GNU_FORMAT) as archive:

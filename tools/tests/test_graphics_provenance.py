@@ -164,24 +164,40 @@ class GraphicsProvenanceTests(unittest.TestCase):
             all_paths += [gate.ROOT / p for p in gate.re.findall(r'patches/[\w./-]+\.patch', arguments)]
         pins = gate.re.findall(r'^\s*revision=([a-f0-9]{40})$',
                               (gate.ROOT / 'scripts/build-proton-guest').read_text(), gate.re.MULTILINE)
-        for revision, omitted in zip(pins, ('0009', '0008')):
+        stable = {'0008-dxvk-flush-cache-on-last-reference.patch',
+                  '0005-legacy-limiter-deadline-wait.patch',
+                  '0023-vkd3d-bounded-frame-overlap.patch'}
+        exp11 = {'0024-dxvk-drain-partial-cache-batch.patch',
+                 '0004-presenter-deadline-wait.patch',
+                 '0023-vkd3d-overlap-frame-limiter.patch',
+                 '0025-vkd3d-frame-deadline-wait.patch',
+                 '0026-wine-register-first-socket-completion.patch',
+                 '0027-wine-coalesce-x11-iconify.patch',
+                 '0028-wine-follow-fullscreen-output-resize.patch'}
+        fex2610 = {'0009-dxvk-seq-cst-cache-flush.patch'}
+        bundles = (stable, fex2610, exp11)
+        profile_only = stable | exp11 | fex2610
+        self.assertEqual(len(pins), len(bundles))
+        for revision, profile in zip(pins, bundles):
             with self.subTest(revision=revision):
                 record = copy.deepcopy(base)
-                wanted = [p for p in all_paths if not p.name.startswith(omitted)]
+                omitted = profile_only - profile
+                wanted = [p for p in all_paths if p.name not in omitted]
                 record['components']['proton'] = {'source_revision': revision,
                     'patches': [{'id': p.name, 'sha256': gate.sha(p)} for p in wanted]}
                 gate.check_guest_record(record)
-                for prefix in ('0010', '0011', '0012', '0008' if omitted == '0009' else '0009'):
+                for name in ({p.name for p in wanted if p.name[:4] in ('0010', '0011', '0012')} | profile):
                     old = copy.deepcopy(record)
                     old['components']['proton']['patches'] = [
-                        p for p in old['components']['proton']['patches'] if not p['id'].startswith(prefix)]
-                    with self.assertRaisesRegex(ValueError, prefix):
+                        p for p in old['components']['proton']['patches'] if p['id'] != name]
+                    with self.assertRaisesRegex(ValueError, re.escape(name)):
                         gate.check_guest_record(old)
-                wrong = copy.deepcopy(record)
-                other = next(p for p in all_paths if p.name.startswith(omitted))
-                wrong['components']['proton']['patches'].append({'id': other.name, 'sha256': gate.sha(other)})
-                with self.assertRaisesRegex(ValueError, 'different source pin'):
-                    gate.check_guest_record(wrong)
+                for name in omitted:
+                    wrong = copy.deepcopy(record)
+                    other = next(p for p in all_paths if p.name == name)
+                    wrong['components']['proton']['patches'].append({'id': other.name, 'sha256': gate.sha(other)})
+                    with self.assertRaisesRegex(ValueError, 'different source pin'):
+                        gate.check_guest_record(wrong)
 
 
 if __name__ == '__main__':

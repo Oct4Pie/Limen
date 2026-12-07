@@ -51,11 +51,13 @@ class ProcessShutdownTests(unittest.TestCase):
         self.kill = self.stack.enter_context(patch.object(OBSERVER.os, 'kill'))
         self.sleep = self.stack.enter_context(patch.object(OBSERVER.time, 'sleep'))
 
-    def process(self, pid, name, executable=None, state='S', start='123'):
+    def process(self, pid, name, executable=None, state='S', start='123', parent=0, wait=None):
         directory = self.proc / str(pid)
         directory.mkdir(exist_ok=True)
         (directory / 'comm').write_text(name)
-        (directory / 'stat').write_text(f'{pid} ({name}) ' + ' '.join([state] + ['0'] * 18 + [start]))
+        (directory / 'stat').write_text(f'{pid} ({name}) ' + ' '.join([state, str(parent)] + ['0'] * 17 + [start]))
+        if wait is not None:
+            (directory / 'wchan').write_text(wait)
         (directory / 'exe').unlink(missing_ok=True)
         (directory / 'exe').symlink_to(executable or self.native.parent / name)
         return directory
@@ -84,6 +86,43 @@ class ProcessShutdownTests(unittest.TestCase):
 
         self.assertTrue((self.steam / '.limen-quit-request').exists())
         self.assertIn('QUIT_COMPLETE', self.output.getvalue())
+
+    def test_quit_first_records_what_the_running_client_waits_on(self):
+        # The player's Exit can leave the client pending on a game's launch
+        # chain. Quit records that tree before it acts, never arguments.
+        self.process(11, 'steam', wait='futex_wait_queue')
+        self.process(12, 'steamwebhelper', parent=11)
+        self.process(13, 'reaper', parent=11)
+        self.process(14, 'wineserver', self.root / 'proton/wineserver', parent=13, wait='do_epoll_wait')
+        self.process(15, 'game.exe', self.root / 'game/game.exe', parent=14)
+        self.process(16, 'unrelated', self.root / 'other/unrelated', parent=1)
+        (self.proc / '15' / 'cmdline').write_text('secret-argument')
+        def finish(**_kwargs):
+            for pid in (11, 12, 13, 14, 15):
+                self.remove(pid)
+            return 0
+        request = Mock()
+        request.wait.side_effect = finish
+        with patch.object(OBSERVER.subprocess, 'Popen', return_value=request):
+            self.assertEqual(self.quit(), 0)
+        output = self.output.getvalue()
+        records = [line for line in output.splitlines() if line.startswith('LIMEN_STEAM_PROCESS:')]
+        self.assertEqual(records, [
+            'LIMEN_STEAM_PROCESS:pid=11:ppid=0:state=S:comm=steam:wait=futex_wait_queue',
+            'LIMEN_STEAM_PROCESS:pid=12:ppid=11:state=S:comm=steamwebhelper:wait=-',
+            'LIMEN_STEAM_PROCESS:pid=13:ppid=11:state=S:comm=reaper:wait=-',
+            'LIMEN_STEAM_PROCESS:pid=14:ppid=13:state=S:comm=wineserver:wait=do_epoll_wait',
+            'LIMEN_STEAM_PROCESS:pid=15:ppid=14:state=S:comm=game.exe:wait=-'])
+        self.assertLess(output.index('LIMEN_STEAM_PROCESS:'), output.index('LIMEN_STEAM_QUIT_REQUESTED'))
+        self.assertNotIn('secret-argument', output)
+
+    def test_process_record_is_bounded(self):
+        self.process(11, 'steam')
+        for pid in range(20, 30):
+            self.process(pid, 'child', self.root / 'game/child', parent=11)
+        lines = OBSERVER.process_snapshot(os.getuid(), self.steam, self.proc, limit=4)
+        self.assertEqual(len(lines), 5)
+        self.assertEqual(lines[-1], 'LIMEN_STEAM_PROCESS_LIMIT:11')
 
     def test_fallback_removes_orphan_helpers_but_never_games_or_foreign_reapers(self):
         self.process(12, 'steamwebhelper')

@@ -6,6 +6,7 @@ project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 source_dir=${LIMEN_KOSMICKRISP_SOURCE_DIR:-"$project_dir/build/upstream/mesa-kosmickrisp-main"}
 output_dir=${LIMEN_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickrisp"}
 upstream_pin_control=0
+packed_draw_candidate=0
 case "${1:-}" in
     '') ;;
     --upstream-pin-control)
@@ -15,11 +16,19 @@ case "${1:-}" in
             echo 'The pristine upstream control has no MSC patches.' >&2; exit 2;
         }
         upstream_pin_control=1 ;;
-    *) echo 'usage: build-kosmickrisp-host [--upstream-pin-control]' >&2; exit 2 ;;
+    --packed-draw-candidate)
+        test "$#" = 1 && test -n "${LIMEN_KOSMICKRISP_MSC_SDK:-}" || {
+            echo 'The packed draw candidate needs the pinned Metal Shader Converter SDK.' >&2; exit 2;
+        }
+        packed_draw_candidate=1 ;;
+    *) echo 'usage: build-kosmickrisp-host [--upstream-pin-control | --packed-draw-candidate]' >&2; exit 2 ;;
 esac
 loader_dir="$output_dir/loader"
 export LIMEN_VULKAN_LOADER_OUTPUT_DIR="$loader_dir"
 mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
+# codegen-class: patches/kosmickrisp/0222-guard-ycbcr-descriptor-lookup.patch shader-local
+ycbcr_lookup_patch="$project_dir/patches/kosmickrisp/0222-guard-ycbcr-descriptor-lookup.patch"
+ycbcr_lookup_patch_sha256=14e41fab5edf6bc499a86c571de9784afad1b93a8d3dcfce7b7ad4b51fc5c88e
 # Every new input defaults to codegen until explicitly reviewed.
 # codegen-class: patches/kosmickrisp/0001-mtlbuffer-import-export.patch codegen
 # codegen-class: patches/kosmickrisp/0003-triangle-line-rasterization.patch codegen
@@ -246,6 +255,93 @@ lean_reduction_patch_sha256=cdbd643d662c8358f18cd9500db59bbc1d49238a512a31863dbc
 # codegen
 static_vertex_patch="$project_dir/patches/kosmickrisp/0200-msc-static-vertex-layout.patch"
 static_vertex_patch_sha256=494768fa3ef8b8e72b7b845714d995b1795f9982512e2c60e3da5d18b88a4de1
+# Buffer bounds checks only where the pipeline asked for robust access, and
+# branch-free load checks where it did. Buffers report 32 bytes of tail
+# padding. LIMEN_KK_MSC_BOUNDS_CHECK=always with
+# LIMEN_KK_MSC_SSBO_BOUNDS=component restores the old checks. codegen-class:
+# patches/kosmickrisp/0202-msc-buffer-checks-follow-robustness.patch codegen
+buffer_checks_patch="$project_dir/patches/kosmickrisp/0202-msc-buffer-checks-follow-robustness.patch"
+buffer_checks_patch_sha256=cdced73d82697c4a2af0d584ef09fb7cd6c65390497fcf04b2d84956d61a30ab
+# Run-time only; no shader or cache key changes. 2 MiB command upload blocks
+# after a command buffer's first 128 KiB one (LIMEN_KK_CMD_BIG_BO=0 restores),
+# and residency-set commits only after a change (LIMEN_KK_RESIDENCY_LAZY=0
+# restores).
+upload_blocks_patch="$project_dir/patches/kosmickrisp/0203-command-upload-big-blocks.patch"
+upload_blocks_patch_sha256=d589ad2c3b38c6e01b5e0d62392cbc22f08d4dbc4b2b7448a3b38c9a828be528
+# codegen-class: patches/kosmickrisp/0204-residency-commit-on-change.patch diagnostic
+residency_change_patch="$project_dir/patches/kosmickrisp/0204-residency-commit-on-change.patch"
+residency_change_patch_sha256=d1f4c700926bfc3844401557eff4c67653a5c23c18b3df66053eb28600faa2f1
+# codegen-class: patches/kosmickrisp/0205-msc-defer-unused-draw-root.patch diagnostic
+draw_root_patch="$project_dir/patches/kosmickrisp/0205-msc-defer-unused-draw-root.patch"
+draw_root_patch_sha256=b7231ba2a5bd4e274abac7852e73942cc421efe1017561ea63635c43debc1af1
+# Park the CPU until the producer publishes a pending semaphore signal (0139).
+# codegen-class: patches/kosmickrisp/0206-park-pending-semaphore-waits.patch diagnostic
+pending_park_patch="$project_dir/patches/kosmickrisp/0206-park-pending-semaphore-waits.patch"
+pending_park_patch_sha256=4c9bc401fe32d36ec609ed002681e79fd33c0027c6201c80f7ac9377e798a603
+# Opt-in runtime draw caches; all six switches default off. Keep the
+# packed-record candidate separate because it changes the MSC draw ABI.
+# codegen-class: patches/kosmickrisp/0207-msc-runtime-bind-state-cache.patch diagnostic
+msc_bind_cache_patch="$project_dir/patches/kosmickrisp/0207-msc-runtime-bind-state-cache.patch"
+msc_bind_cache_patch_sha256=6106d2ce10c96aad8b2cdfe9890700208058bf67641c3674609b803128e28a97
+# codegen-class: patches/kosmickrisp/0208-msc-partial-draw-binding.patch diagnostic
+msc_partial_bind_patch="$project_dir/patches/kosmickrisp/0208-msc-partial-draw-binding.patch"
+msc_partial_bind_patch_sha256=ee2ef695c1b71ffae4b0f42c4bddee89c74b4b861abbec2b94423fe6f6941689
+# Conservative overlap experiment, default off; runtime resource tracking only.
+# codegen-class: patches/kosmickrisp/0209-guarded-compute-render-overlap.patch diagnostic
+compute_overlap_patch="$project_dir/patches/kosmickrisp/0209-guarded-compute-render-overlap.patch"
+compute_overlap_patch_sha256=f55ae38111989c4086bdbc2e3c1323b829e5bd423f46287924cd5306a7f4a0dc
+# Default-off reuse of unchanged raster state between ordinary MSC pipelines.
+# codegen-class: patches/kosmickrisp/0210-msc-raster-state-reuse.patch diagnostic
+msc_raster_reuse_patch="$project_dir/patches/kosmickrisp/0210-msc-raster-state-reuse.patch"
+msc_raster_reuse_patch_sha256=8025a289b1d19cf0009d0d5b8a698fe649f72e9bfd359c6c75c8dffd981d192c
+# Grouped vertex fetch changes lowering and descriptor coverage; default off.
+# codegen-class: patches/kosmickrisp/0211-msc-grouped-static-vertex-fetch.patch codegen
+msc_grouped_vertex_patch="$project_dir/patches/kosmickrisp/0211-msc-grouped-static-vertex-fetch.patch"
+msc_grouped_vertex_patch_sha256=b096a20eaed7952000a6e3dbd7fb5fa4c1c397bc1d19a5070b2be8a63081c883
+# Defer unused generic vertex clamps until a graphics-root consumer needs them.
+# codegen-class: patches/kosmickrisp/0212-msc-defer-generic-vertex-root.patch diagnostic
+msc_defer_vertex_root_patch="$project_dir/patches/kosmickrisp/0212-msc-defer-generic-vertex-root.patch"
+msc_defer_vertex_root_patch_sha256=844387e843e225eafa7bced58e1f68344c7213d27b24ac75923701ea95575269
+# Keep the cheaper push-only path when no descriptor, vertex or DrawID changed.
+# codegen-class: patches/kosmickrisp/0213-msc-push-only-reuse.patch diagnostic
+msc_push_only_reuse_patch="$project_dir/patches/kosmickrisp/0213-msc-push-only-reuse.patch"
+msc_push_only_reuse_patch_sha256=ea010d6350b2b75e1bba02c923e9d87d2d9db0c3375a01f562f6387e6f338ac5
+# Leave later vertex stages out of an encoder's end barrier when they cannot read what it wrote.
+# codegen-class: patches/kosmickrisp/0214-vertex-stage-release.patch diagnostic
+vertex_stage_release_patch="$project_dir/patches/kosmickrisp/0214-vertex-stage-release.patch"
+vertex_stage_release_patch_sha256=54e8b694496da6ba9d987cf52ab251b72fd42bfbfbe6a062c397492354472a33
+# codegen-class: patches/kosmickrisp/0215-defer-query-writes.patch diagnostic
+defer_query_writes_patch="$project_dir/patches/kosmickrisp/0215-defer-query-writes.patch"
+defer_query_writes_patch_sha256=8ab39b41705591e3ffd5ee252cd08f42b3fbcc08b9a31aa2fcc2bd7612d98aff
+# codegen-class: patches/kosmickrisp/0216-msc-sample-shading-output-types.patch shader-local
+msc_sample_output_patch="$project_dir/patches/kosmickrisp/0216-msc-sample-shading-output-types.patch"
+msc_sample_output_patch_sha256=c833a5ea4fd5266d78859ba5ed55f971fd36bb193f43fad4833befa242f28abe
+# codegen-class: patches/kosmickrisp/0217-compiler-event-reason-categories.patch diagnostic
+reason_categories_patch="$project_dir/patches/kosmickrisp/0217-compiler-event-reason-categories.patch"
+reason_categories_patch_sha256=5fd79733a5a9bcddd8f901739f9de5d3fe57b982207d3eeb649f17b89709c47e
+# codegen-class: patches/kosmickrisp/0218-msc-integer-target-outer-key.patch shader-local
+msc_integer_key_patch="$project_dir/patches/kosmickrisp/0218-msc-integer-target-outer-key.patch"
+msc_integer_key_patch_sha256=257c0d811bad3e5f5e07882daa105213c495be326afeaa36ff194dd1ed387323
+# LIMEN_KK_MSC_EMULATION_PROBE=1 converts geometry/tessellation stages with MSC emulation and logs the result; pipelines still use MSL.
+# codegen-class: patches/kosmickrisp/0219-msc-emulation-probe.patch diagnostic
+msc_emulation_probe_patch="$project_dir/patches/kosmickrisp/0219-msc-emulation-probe.patch"
+msc_emulation_probe_patch_sha256=76a3ef790a3376435c323b482fb56bdcb1a70bb523601fd773e3add6481ec744
+# LIMEN_KK_MSC_TESS=1 compiles tessellation and geometry pipelines through the converter's mesh emulation and draws them as
+# mesh dispatches; also caps MSC compile workers' memory. Includes Mesa DXIL hull-split and I/O array lowering fixes.
+# codegen-class: patches/kosmickrisp/0220-msc-tessellation-emulation.patch shader-local
+msc_tess_patch="$project_dir/patches/kosmickrisp/0220-msc-tessellation-emulation.patch"
+msc_tess_patch_sha256=5394d2fd46dad47896800509c09166dc55a24d6f148377e5cd3421b6d0bf2331
+# Point-list pipelines whose vertex shader writes a point size stay on MSL; the converter has no point size.
+# codegen-class: patches/kosmickrisp/0221-msc-point-size-admission.patch shader-local
+msc_point_size_patch="$project_dir/patches/kosmickrisp/0221-msc-point-size-admission.patch"
+msc_point_size_patch_sha256=b7d6247573a2c86a98bf8a0ee86d935366c914e69b7432f3f46b1ee504a7cc54
+# Sparse mapping updates order the queue once per bind instead of a barrier at every encoder start; default off.
+# codegen-class: patches/kosmickrisp/0223-sparse-queue-order.patch diagnostic
+sparse_queue_order_patch="$project_dir/patches/kosmickrisp/0223-sparse-queue-order.patch"
+sparse_queue_order_patch_sha256=46acd12411bfccdd6ed4db6bd0c3882c7446713be40ff3a430709d40f8d2859b
+# codegen-class: patches/kosmickrisp/candidates/packed-msc-draw-record.patch codegen
+packed_draw_patch="$project_dir/patches/kosmickrisp/candidates/packed-msc-draw-record.patch"
+packed_draw_patch_sha256=1d29d6132499140857896df81c314b000597ced42ef02432cb1830391da504a8
 # Runtime batching only; the tessellation shaders and their keys are unchanged.
 # codegen-class: patches/kosmickrisp/0174-batch-tessellated-draws.patch diagnostic
 tess_batch_patch="$project_dir/patches/kosmickrisp/0174-batch-tessellated-draws.patch"
@@ -611,6 +707,9 @@ patch39="$project_dir/patches/kosmickrisp/0039-compilation-concurrency-and-verte
 patch39_sha256=1d3ad4314165c8dc7bdb2632496083e344f071c60dd66b0121dfd3f810e73c44
 patch40="$project_dir/patches/kosmickrisp/0040-vertex-subgroup-compatibility.patch"
 patch40_sha256=a5b1d26d469463f1fe7cff6b12d3afb7c555d2e6e94aeb3fb1a728dab6617277
+# codegen-class: patches/kosmickrisp/0201-upstream-native-integer-subgroup-reductions.patch codegen
+native_integer_subgroups_patch="$project_dir/patches/kosmickrisp/0201-upstream-native-integer-subgroup-reductions.patch"
+native_integer_subgroups_patch_sha256=481dc01410f568aefc1ac2c048fc2f189eb04a2c30893d108e0566ef5a16009b
 pre_render_unroll=${LIMEN_KOSMICKRISP_PRE_RENDER_UNROLL:-0}
 case "$pre_render_unroll" in 0|1) ;; *) echo 'LIMEN_KOSMICKRISP_PRE_RENDER_UNROLL must be 0 or 1' >&2; exit 2 ;; esac
 if test "$pre_render_unroll" = 1 && test "$output_dir" = "$project_dir/build/runtime/kosmickrisp"; then
@@ -832,6 +931,10 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
 if test "$upstream_pin_control" = 0; then
+test "$(shasum -a 256 "$ycbcr_lookup_patch" | awk '{print $1}')" = "$ycbcr_lookup_patch_sha256"
+git -C "$build_source_dir" apply --check "$ycbcr_lookup_patch"
+git -C "$build_source_dir" apply "$ycbcr_lookup_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_shader.c | LC_ALL=C sort -u)
 git -C "$build_source_dir" apply --check "$codegen_patch"
 git -C "$build_source_dir" apply "$codegen_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_instance.c | LC_ALL=C sort -u)
@@ -864,6 +967,10 @@ git -C "$build_source_dir" apply "$patch39"
 test "$(shasum -a 256 "$patch40" | awk '{print $1}')" = "$patch40_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch40"
 git -C "$build_source_dir" apply "$patch40"
+test "$(shasum -a 256 "$native_integer_subgroups_patch" | awk '{print $1}')" = "$native_integer_subgroups_patch_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$native_integer_subgroups_patch"
+git -C "$build_source_dir" apply "$native_integer_subgroups_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/compiler/msl_nir_lower_subgroups.c | LC_ALL=C sort -u)
 test "$(shasum -a 256 "$patch41" | awk '{print $1}')" = "$patch41_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch41"
 git -C "$build_source_dir" apply "$patch41"
@@ -1325,6 +1432,26 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$static_vertex_patch" | awk '{print $1}')" = "$static_vertex_patch_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$static_vertex_patch"
     git -C "$build_source_dir" apply "$static_vertex_patch"
+    test "$(shasum -a 256 "$buffer_checks_patch" | awk '{print $1}')" = "$buffer_checks_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$buffer_checks_patch"
+    git -C "$build_source_dir" apply "$buffer_checks_patch"
+    test "$(shasum -a 256 "$upload_blocks_patch" | awk '{print $1}')" = "$upload_blocks_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$upload_blocks_patch"
+    git -C "$build_source_dir" apply "$upload_blocks_patch"
+    test "$(shasum -a 256 "$residency_change_patch" | awk '{print $1}')" = "$residency_change_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$residency_change_patch"
+    git -C "$build_source_dir" apply "$residency_change_patch"
+    test "$(shasum -a 256 "$draw_root_patch" | awk '{print $1}')" = "$draw_root_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$draw_root_patch"
+    git -C "$build_source_dir" apply "$draw_root_patch"
+    test "$(shasum -a 256 "$pending_park_patch" | awk '{print $1}')" = "$pending_park_patch_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$pending_park_patch"
+    git -C "$build_source_dir" apply "$pending_park_patch"
+    if test "$packed_draw_candidate" = 1; then
+        test "$(shasum -a 256 "$packed_draw_patch" | awk '{print $1}')" = "$packed_draw_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$packed_draw_patch"
+        git -C "$build_source_dir" apply "$packed_draw_patch"
+    fi
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_event.c | LC_ALL=C sort -u)
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/libkk/kk_tessellation.cl | LC_ALL=C sort -u)
     if test "$gpu_trigger_test" = 1; then
@@ -1348,6 +1475,66 @@ if test -n "$msc_sdk"; then
         test "$(shasum -a 256 "$tess_batch64_patch" | awk '{print $1}')" = "$tess_batch64_patch_sha256" || exit 1
         git -C "$build_source_dir" apply --check "$tess_batch64_patch"
         git -C "$build_source_dir" apply "$tess_batch64_patch"
+    fi
+    if test "$packed_draw_candidate" = 0; then
+        test "$(shasum -a 256 "$msc_bind_cache_patch" | awk '{print $1}')" = "$msc_bind_cache_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_bind_cache_patch"
+        git -C "$build_source_dir" apply "$msc_bind_cache_patch"
+        test "$(shasum -a 256 "$msc_partial_bind_patch" | awk '{print $1}')" = "$msc_partial_bind_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_partial_bind_patch"
+        git -C "$build_source_dir" apply "$msc_partial_bind_patch"
+        test "$(shasum -a 256 "$compute_overlap_patch" | awk '{print $1}')" = "$compute_overlap_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$compute_overlap_patch"
+        git -C "$build_source_dir" apply "$compute_overlap_patch"
+        test "$(shasum -a 256 "$msc_raster_reuse_patch" | awk '{print $1}')" = "$msc_raster_reuse_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_raster_reuse_patch"
+        git -C "$build_source_dir" apply "$msc_raster_reuse_patch"
+        test "$(shasum -a 256 "$msc_grouped_vertex_patch" | awk '{print $1}')" = "$msc_grouped_vertex_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_grouped_vertex_patch"
+        git -C "$build_source_dir" apply "$msc_grouped_vertex_patch"
+        test "$(shasum -a 256 "$msc_defer_vertex_root_patch" | awk '{print $1}')" = "$msc_defer_vertex_root_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_defer_vertex_root_patch"
+        git -C "$build_source_dir" apply "$msc_defer_vertex_root_patch"
+        test "$(shasum -a 256 "$msc_push_only_reuse_patch" | awk '{print $1}')" = "$msc_push_only_reuse_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_push_only_reuse_patch"
+        git -C "$build_source_dir" apply "$msc_push_only_reuse_patch"
+        test "$(shasum -a 256 "$vertex_stage_release_patch" | awk '{print $1}')" = "$vertex_stage_release_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$vertex_stage_release_patch"
+        git -C "$build_source_dir" apply "$vertex_stage_release_patch"
+        test "$(shasum -a 256 "$defer_query_writes_patch" | awk '{print $1}')" = "$defer_query_writes_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$defer_query_writes_patch"
+        git -C "$build_source_dir" apply "$defer_query_writes_patch"
+        test "$(shasum -a 256 "$msc_sample_output_patch" | awk '{print $1}')" = "$msc_sample_output_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_sample_output_patch"
+        git -C "$build_source_dir" apply "$msc_sample_output_patch"
+        test "$(shasum -a 256 "$reason_categories_patch" | awk '{print $1}')" = "$reason_categories_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$reason_categories_patch"
+        git -C "$build_source_dir" apply "$reason_categories_patch"
+        test "$(shasum -a 256 "$msc_integer_key_patch" | awk '{print $1}')" = "$msc_integer_key_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_integer_key_patch"
+        git -C "$build_source_dir" apply "$msc_integer_key_patch"
+        test "$(shasum -a 256 "$msc_emulation_probe_patch" | awk '{print $1}')" = "$msc_emulation_probe_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_emulation_probe_patch"
+        git -C "$build_source_dir" apply "$msc_emulation_probe_patch"
+        test "$(shasum -a 256 "$msc_tess_patch" | awk '{print $1}')" = "$msc_tess_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_tess_patch"
+        git -C "$build_source_dir" apply "$msc_tess_patch"
+        test "$(shasum -a 256 "$msc_point_size_patch" | awk '{print $1}')" = "$msc_point_size_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$msc_point_size_patch"
+        git -C "$build_source_dir" apply "$msc_point_size_patch"
+        test "$(shasum -a 256 "$sparse_queue_order_patch" | awk '{print $1}')" = "$sparse_queue_order_patch_sha256" || exit 1
+        git -C "$build_source_dir" apply --check "$sparse_queue_order_patch"
+        git -C "$build_source_dir" apply "$sparse_queue_order_patch"
+        expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+            src/compiler/nir/nir_lower_io_array_vars_to_elements.c \
+            src/microsoft/compiler/dxil_nir_tess.c | LC_ALL=C sort -u)
+        expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+            src/kosmickrisp/vulkan/kk_buffer.c src/kosmickrisp/vulkan/kk_buffer.h \
+            src/kosmickrisp/vulkan/kk_cmd_buffer.c src/kosmickrisp/vulkan/kk_cmd_buffer.h \
+            src/kosmickrisp/vulkan/kk_cmd_dispatch.c src/kosmickrisp/vulkan/kk_compute_overlap_runtime.h \
+            src/kosmickrisp/vulkan/kk_device.c src/kosmickrisp/vulkan/kk_device.h \
+            src/kosmickrisp/vulkan/kk_image_view.c src/kosmickrisp/vulkan/kk_image_view.h \
+            src/kosmickrisp/vulkan/kk_query_pool.c | LC_ALL=C sort -u)
     fi
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/kosmickrisp/vulkan/kk_encoder_stats.h src/kosmickrisp/vulkan/kk_cmd_dispatch.c)
 fi
@@ -1388,7 +1575,9 @@ fi
 
 mkdir -p "$output_dir"
 limen_native_flags "$build_source_dir" "$build_dir"
-codegen_identity=$(python3 "$project_dir/tools/kk_codegen_identity.py" --output "$output_dir/codegen-identity.json")
+set -- --output "$output_dir/codegen-identity.json"
+if test "$packed_draw_candidate" = 1; then set -- "$@" --packed-draw-candidate; fi
+codegen_identity=$(python3 "$project_dir/tools/kk_codegen_identity.py" "$@")
 if test "$upstream_pin_control" = 1; then
     codegen_identity=upstream-pin-control
     printf '{"profile":"upstream-pin-control","mesa_revision":"%s","local_patches":[]}\n' "$mesa_revision" > "$output_dir/codegen-identity.json"
@@ -1483,6 +1672,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'meson_buildtype=%s\n' "$build_type"
+    printf 'ycbcr_lookup_patch_sha256=%s\n' "$ycbcr_lookup_patch_sha256"
     printf 'frame_timeline_patch_sha256=%s\n' "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')"
     printf 'frame_timeline_header_sha256=%s\n' "$(shasum -a 256 "$timeline_header" | awk '{print $1}')"
     printf 'buffer_backed_float_upload_patch_sha256=%s\n' "$float_upload_patch_sha256"
@@ -1513,6 +1703,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
     printf 'kosmickrisp_compilation_patch_sha256=%s\n' "$patch39_sha256"
     printf 'kosmickrisp_vertex_subgroup_patch=0040-vertex-subgroup-compatibility.patch\n'
     printf 'kosmickrisp_vertex_subgroup_patch_sha256=%s\n' "$patch40_sha256"
+    printf 'kosmickrisp_native_integer_subgroups_patch_sha256=%s\n' "$native_integer_subgroups_patch_sha256"
     printf 'kosmickrisp_gpl_patch=0041-gpl-retained-state-opt-in.patch\n'
     printf 'kosmickrisp_gpl_patch_sha256=%s\n' "$patch41_sha256"
     printf 'kosmickrisp_gpl_policy=opt-in-LIMEN_KK_GPL-1-binary-bodies-counted-fallback-no-fast-link\n'
@@ -1713,6 +1904,32 @@ test -z "$msc_sdk" || printf 'loader_pool_patch_sha256=%s\n' "$loader_pool_patch
 test -z "$msc_sdk" || printf 'relaxed_math_patch_sha256=%s\n' "$relaxed_math_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'lean_reduction_patch_sha256=%s\n' "$lean_reduction_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || printf 'static_vertex_patch_sha256=%s\n' "$static_vertex_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'buffer_checks_patch_sha256=%s\n' "$buffer_checks_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'upload_blocks_patch_sha256=%s\n' "$upload_blocks_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'residency_change_patch_sha256=%s\n' "$residency_change_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'draw_root_patch_sha256=%s\n' "$draw_root_patch_sha256" >> "$output_dir/build.lock"
+test -z "$msc_sdk" || printf 'pending_park_patch_sha256=%s\n' "$pending_park_patch_sha256" >> "$output_dir/build.lock"
+if test -n "$msc_sdk" && test "$packed_draw_candidate" = 0; then
+    printf 'msc_bind_cache_patch_sha256=%s\n' "$msc_bind_cache_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_partial_bind_patch_sha256=%s\n' "$msc_partial_bind_patch_sha256" >> "$output_dir/build.lock"
+    printf 'compute_overlap_patch_sha256=%s\n' "$compute_overlap_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_raster_reuse_patch_sha256=%s\n' "$msc_raster_reuse_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_grouped_vertex_patch_sha256=%s\n' "$msc_grouped_vertex_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_defer_vertex_root_patch_sha256=%s\n' "$msc_defer_vertex_root_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_push_only_reuse_patch_sha256=%s\n' "$msc_push_only_reuse_patch_sha256" >> "$output_dir/build.lock"
+    printf 'vertex_stage_release_patch_sha256=%s\n' "$vertex_stage_release_patch_sha256" >> "$output_dir/build.lock"
+    printf 'defer_query_writes_patch_sha256=%s\n' "$defer_query_writes_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_sample_output_patch_sha256=%s\n' "$msc_sample_output_patch_sha256" >> "$output_dir/build.lock"
+    printf 'reason_categories_patch_sha256=%s\n' "$reason_categories_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_integer_key_patch_sha256=%s\n' "$msc_integer_key_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_emulation_probe_patch_sha256=%s\n' "$msc_emulation_probe_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_tess_patch_sha256=%s\n' "$msc_tess_patch_sha256" >> "$output_dir/build.lock"
+    printf 'msc_point_size_patch_sha256=%s\n' "$msc_point_size_patch_sha256" >> "$output_dir/build.lock"
+    printf 'sparse_queue_order_patch_sha256=%s\n' "$sparse_queue_order_patch_sha256" >> "$output_dir/build.lock"
+fi
+if test "$packed_draw_candidate" = 1; then
+    printf 'packed_draw_candidate_patch_sha256=%s\n' "$packed_draw_patch_sha256" >> "$output_dir/build.lock"
+fi
 test -z "$msc_sdk" || test "$gpu_trigger_test" = 1 || printf 'tess_batch64_patch_sha256=%s\n' "$tess_batch64_patch_sha256" >> "$output_dir/build.lock"
 test -z "$msc_sdk" || test "$index_unroll_test" != 1 || printf 'index_unroll_test_patch_sha256=%s\n' "$index_unroll_test_patch_sha256" >> "$output_dir/build.lock"
 printf 'codegen_inputs_sha256=%s\n' "$(shasum -a 256 "$output_dir/codegen-identity.json" | awk '{print $1}')" >> "$output_dir/build.lock"

@@ -83,8 +83,7 @@ def runtime_inputs():
     for name in sorted(filter(None, names)):
         if (name.startswith(("config/macos/", "config/prerelease-settings", "patches/kosmickrisp/",
                              "patches/moltenvk/", "patches/virglrenderer/", "patches/dxmt/", "patches/angle/"))
-                or name in {"config/public-export.json", "config/public-hygiene-private.json",
-                            "config/github-host-toolchains.json", "config/dmg-requirements.txt",
+                or name in {"config/github-host-toolchains.json", "config/dmg-requirements.txt",
                             "config/limen-vmm.entitlements", "tools/github_macos.py", "tools/macos_distribution.py"}
                 or (name.startswith("scripts/") and any(word in Path(name).name for word in
                     ("host", "kosmickrisp", "macos", "dmg", "user-test-app", "overview-preview")))):
@@ -221,16 +220,13 @@ def source_archive(output):
 
 
 def require_public_checkout():
-    if (ROOT / "config/public-hygiene-private.json").exists():
-        raise ValueError("release archives must be made from the public export")
     top = Path(run("git", "rev-parse", "--show-toplevel", cwd=ROOT,
                    capture_output=True, text=True).stdout.strip()).resolve()
     if top != ROOT.resolve():
         raise ValueError("release checkout cannot inherit a parent Git repository")
-    tracked = set(run("git", "ls-files", "-z", cwd=ROOT, capture_output=True).stdout.decode().split("\0")) - {""}
-    expected = {row["destination"] for row in json.loads((ROOT / "config/public-export.json").read_text())["files"]}
-    if tracked != expected:
-        raise ValueError("release checkout differs from the reviewed public export file list")
+    if run("git", "status", "--porcelain", "--untracked-files=all", cwd=ROOT,
+           capture_output=True, text=True).stdout.strip():
+        raise ValueError("release archives must be made from a clean checkout")
 
 
 def main():

@@ -101,8 +101,15 @@ bgra_patch="$project_dir/patches/virglrenderer/0023-neptune-bgra-present-exports
 bgra_patch_sha256=34d80e988c17890931103f0c99c9f047409ba7d23600811cb7198ce48f0a7e82
 device_loss_header="$project_dir/tools/limen_device_loss.h"
 device_loss_header_sha256=f6c184b03f2f680007abc074d84de1b41a67bb53becc87db578a66b3cf630e0d
-# Upstream hardening backports, then local invalid-import recovery (0055).
-# They apply after every Limen patch; docs/RENDERER_BOUNDARY.md lists them.
+ring_priority_patch="$project_dir/patches/virglrenderer/0056-upstream-vkr-macos-ring-priority.patch"
+ring_priority_patch_sha256=8dd5a563cc94262e206b07d7d9b89f95e65d66fad8bae3a79e1cfa1ff75f903c
+# codegen-class: patches/virglrenderer/0059-reply-stream-failure-diagnostics.patch diagnostic
+reply_stream_patch="$project_dir/patches/virglrenderer/0059-reply-stream-failure-diagnostics.patch"
+reply_stream_patch_sha256=be86825f718a1d05979d3c1b4dc5bce9565b248c81bdb35324df96eef1c3a5e6
+# codegen-class: patches/virglrenderer/0060-worker-effective-settings.patch diagnostic
+settings_patch="$project_dir/patches/virglrenderer/0060-worker-effective-settings.patch"
+settings_patch_sha256=22f5eac62cdf78ee4cfad04e31ebaaa08737eb7d40b3966c82dfc7e00b65e7e4
+# Upstream hardening backports and local invalid-import recovery (0055).
 hardening_patches='
 0041-upstream-vkr-cs-fatal-on-decoder-blob-storage-failure.patch|ee99842950fe7729710dd791a344f20b783b159e8e03855ad80151282b85e2b7
 0042-upstream-vkr-validate-encoder-blob-storage.patch|d6c0d6ca7b52e2953d3f82dd420ec9ed464a7357181646cd983a7f118e678ae7
@@ -239,6 +246,19 @@ test "$(shasum -a 256 "$compilation_policy_patch" | awk '{print $1}')" = "$compi
 test "$(shasum -a 256 "$descriptor_decode_patch" | awk '{print $1}')" = "$descriptor_decode_patch_sha256" || exit 1
 test "$(shasum -a 256 "$descriptor_decode_header" | awk '{print $1}')" = "$descriptor_decode_header_sha256" || exit 1
 test "$(shasum -a 256 "$live_env_patch" | awk '{print $1}')" = "$live_env_patch_sha256" || exit 1
+test "$(shasum -a 256 "$ring_priority_patch" | awk '{print $1}')" = "$ring_priority_patch_sha256" || exit 1
+test "$(shasum -a 256 "$reply_stream_patch" | awk '{print $1}')" = "$reply_stream_patch_sha256" || exit 1
+test "$(shasum -a 256 "$settings_patch" | awk '{print $1}')" = "$settings_patch_sha256" || exit 1
+# 0060 is applied last, then 0059; peel them first.
+if git -C "$source_dir" apply --reverse --check "$settings_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$settings_patch"
+fi
+if git -C "$source_dir" apply --reverse --check "$reply_stream_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$reply_stream_patch"
+fi
+if git -C "$source_dir" apply --reverse --check "$ring_priority_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$ring_priority_patch"
+fi
 # 0054 was applied after 0053, so peel it first.
 if git -C "$source_dir" apply --reverse --check "$live_env_patch" 2>/dev/null; then
     git -C "$source_dir" apply --reverse "$live_env_patch"
@@ -246,7 +266,7 @@ fi
 if git -C "$source_dir" apply --reverse --check "$descriptor_decode_patch" 2>/dev/null; then
     git -C "$source_dir" apply --reverse "$descriptor_decode_patch"
 fi
-# The hardening backports were applied last, so peel them first.
+# Peel the hardening backports before the timeline and compilation patches.
 for record in $hardening_reversed; do
     patch_path="$project_dir/patches/virglrenderer/${record%%|*}"
     if git -C "$source_dir" apply --reverse --check "$patch_path" 2>/dev/null; then
@@ -516,6 +536,12 @@ git -C "$source_dir" apply "$descriptor_decode_patch"
 cp "$descriptor_decode_header" "$source_dir/src/venus/limen_vkr_decode.h"
 git -C "$source_dir" apply --check "$live_env_patch"
 git -C "$source_dir" apply "$live_env_patch"
+git -C "$source_dir" apply --check "$ring_priority_patch"
+git -C "$source_dir" apply "$ring_priority_patch"
+git -C "$source_dir" apply --check "$reply_stream_patch"
+git -C "$source_dir" apply "$reply_stream_patch"
+git -C "$source_dir" apply --check "$settings_patch"
+git -C "$source_dir" apply "$settings_patch"
 git -C "$source_dir" diff --check
 export LDFLAGS="-L$epoxy_dir/lib -L$angle_dir/lib -Wl,-rpath,$epoxy_dir/lib -Wl,-rpath,$angle_dir/lib"
 
@@ -547,7 +573,7 @@ dependency_inputs=$(
         printf '%s\n' "$lane_patch_sha256" "$bgra_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$socket_framing_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
-        printf '%s\n' "$hardening_patches"
+        printf '%s\n' "$hardening_patches" "$ring_priority_patch_sha256" "$reply_stream_patch_sha256" "$settings_patch_sha256"
     } | shasum -a 256 | awk '{print $1}'
 )
 if test -f "$build_dir/limen-dependency.inputs" &&
@@ -605,6 +631,9 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
     for record in $hardening_patches; do
         shasum -a 256 "$project_dir/patches/virglrenderer/${record%%|*}"
     done
+    shasum -a 256 "$ring_priority_patch"
+    shasum -a 256 "$reply_stream_patch"
+    shasum -a 256 "$settings_patch"
     shasum -a 256 "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server"
 } > "$build_dir/limen-artifacts.lock"
 

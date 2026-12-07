@@ -31,6 +31,7 @@ def main():
                    help="LIMEN_KK_MSC_STATIC_VERTEX=0: vertex bodies read their layout at run time")
     p.add_argument("--legacy-admission", action="store_true",
                    help="Reproduce the committed build11 guard, before native vertex pulling")
+    p.add_argument("--driver-env", action="append", default=[], help="explicit runtime switch NAME=VALUE")
     a = p.parse_args()
     driver, converter, fixture, output = [
         getattr(a, name).resolve() for name in ("driver", "converter", "fixture", "output")]
@@ -45,6 +46,11 @@ def main():
                 LIMEN_KK_CACHE_LOG="1", LIMEN_KK_GPL="1",
                 LIMEN_KK_MSC_VERTEX_LOG="1",
                 MESA_SHADER_CACHE_DISABLE="false")
+    for setting in a.driver_env:
+        name, sep, value = setting.partition("=")
+        if not sep or not name.startswith("LIMEN_KK_"):
+            p.error("--driver-env requires LIMEN_KK_NAME=VALUE")
+        base[name] = value
     if a.runtime_layout:
         base["LIMEN_KK_MSC_STATIC_VERTEX"] = "0"
     files = [driver / "lib/libvulkan_kosmickrisp.dylib", driver / "build.lock",
@@ -97,11 +103,18 @@ def main():
         args += ["--zero-stride"] if zero_stride else []
         args += ["--signed16"] if signed16 else []
         args += ["--expect-cache-rejection"] if reject_override else []
-        proc = subprocess.run(args, env=env, text=True, capture_output=True, timeout=45)
+        child = subprocess.Popen(args, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            stdout, stderr = child.communicate(timeout=45)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            raise
+        proc = subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
         (output / (tag + ".stdout")).write_text(proc.stdout)
         (output / (tag + ".stderr")).write_text(proc.stderr)
         pixels = json.loads(proc.stdout) if proc.stdout.strip() else {}
-        loaded = verify_loaded_libraries(proc.stderr, driver, converter, mode)
+        loaded = verify_loaded_libraries(proc.stderr, driver, converter, mode, parent_pid=child.pid)
         paths = Counter(re.findall(r"LIMEN_KK_SHADER_COMPILER path=(\S+)", proc.stderr))
         evidence = verify_compiler_selection(proc.stderr)
         selected_msc = bool(paths.get("msc") or evidence["msc_gpl_links"])
@@ -162,7 +175,9 @@ def main():
                 app = proc.stderr.split("MSC_VERTEX_PIPELINE first=begin", 1)[-1]
                 success = (success and app.count("LIMEN_KK_MSC_CACHE kind=air result=hit ") >= 2 and
                            "LIMEN_METAL_CACHE:kind=render:archive-hit=1:" in app)
-        row = {"tag": tag, "mode": mode, "normal_request": normal,
+        runtime_verification = not re.search(r"LIMEN_KK_[^\n]*(?:mismatch|VERIFY_FAIL)", proc.stderr, re.I)
+        success = success and runtime_verification
+        row = {"runtime_verification": runtime_verification, "tag": tag, "pid": child.pid, "mode": mode, "normal_request": normal,
                "command": args, "exit": proc.returncode, "pixels": pixels,
                "loader": loaded, "compiler_paths": dict(paths), "compiler_evidence": evidence,
                "vertex_metadata_uploads": proc.stderr.count("LIMEN_KK_MSC_VERTEX metadata=upload "),

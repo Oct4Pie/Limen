@@ -450,6 +450,52 @@ def _macho_arch(path: Path) -> str | None:
     return None
 
 
+SHADER_ROUTES = ("dxvk-kosmickrisp", "vkd3d-proton-kosmickrisp", "venus-kosmickrisp")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def shader_identity(app: Path) -> dict:
+    """Prepared shaders need two build records; without either they never start.
+
+    Limen embeds the bundled KosmicKrisp's codegen-identity.json at build time
+    (LIMEN_KOSMICKRISP_OUTPUT_DIR); unset, it embeds {} and the shader worker
+    returns at once. Uploads are tagged with the guest provenance's per-route
+    shader_runtime. R30-R33 shipped without both.
+    """
+    config = app / "Contents/Resources/config"
+    data = (app / "Contents/MacOS/Limen").read_bytes()
+    marker = b'"codegen_identity"'
+    if data.count(marker) != 1:
+        raise GateError("Limen has no KosmicKrisp codegen identity; build it with "
+                        "LIMEN_KOSMICKRISP_OUTPUT_DIR set to the bundled driver")
+    start = data.rfind(b"{", 0, data.index(marker))
+    try:
+        embedded, end = json.JSONDecoder().raw_decode(data[start:start + (1 << 22)].decode("latin-1"))
+    except ValueError as exc:
+        raise GateError(f"Limen's codegen identity is not JSON: {exc}") from exc
+    identity = embedded.get("codegen_identity")
+    if not isinstance(identity, str) or not HEX64.fullmatch(identity):
+        raise GateError("Limen's codegen identity is malformed")
+    raw = data[start:start + end]
+    hashes = {digest for digest in (hashlib.sha256(raw).hexdigest(),
+                                    hashlib.sha256(raw + b"\n").hexdigest())}
+    host = _load_unique_json((config / "host-graphics-provenance.json").read_bytes(),
+                             "host graphics provenance")
+    bundled = (host.get("components", {}).get("kosmickrisp", {})
+               .get("artifacts", {}).get("codegen-identity.json"))
+    if bundled not in hashes:
+        raise GateError("Limen's codegen identity is not the bundled KosmicKrisp's "
+                        f"(embedded {identity[:12]}, bundled record {str(bundled)[:12]})")
+    guest = _load_unique_json((config / "guest-graphics-provenance.json").read_bytes(),
+                              "guest graphics provenance")
+    routes = (guest.get("shader_runtime") or {}).get("routes") or {}
+    missing = [route for route in SHADER_ROUTES
+               if not (isinstance(routes.get(route), str) and HEX64.fullmatch(routes[route]))]
+    if missing:
+        raise GateError(f"guest graphics provenance lacks shader_runtime for {', '.join(missing)}")
+    return {"codegen_identity": identity, "shader_runtime": {r: routes[r] for r in SHADER_ROUTES}}
+
+
 def inspect_bundle(app: Path) -> dict:
     if not app.is_dir() or app.is_symlink() or app.suffix != ".app":
         raise GateError(f"invalid app bundle: {app}")
@@ -539,9 +585,13 @@ def inspect_bundle(app: Path) -> dict:
             raise GateError('embedded runtime package checksum mismatch')
         inspect_package(embedded, version=version)
 
+    # Limen's own bundle; component fixtures (msc_bundle_fixture) have no Home.
+    shaders = shader_identity(app) if (contents / "MacOS/Limen").is_file() else None
+
     return {
         "path": str(app),
         "runtime_version": version,
+        "shader_identity": shaders,
         "regular_files": regular_files,
         "logical_size": logical_size,
         "allocated_size": allocated_size,
@@ -631,6 +681,9 @@ def build_parser() -> argparse.ArgumentParser:
     bundle = sub.add_parser("bundle", help="inventory and enforce a host-only ARM64 app bundle")
     bundle.add_argument("app", type=Path)
 
+    shaders = sub.add_parser("shader-identity", help="require prepared-shader identities in an app")
+    shaders.add_argument("app", type=Path)
+
     cached = sub.add_parser("seed-cache-match", help="compare a raw seed with a cached seed archive")
     cached.add_argument("--seed", required=True, type=Path)
     cached.add_argument("--archive", required=True, type=Path)
@@ -661,6 +714,8 @@ def main(argv: list[str] | None = None) -> int:
             ))
         elif args.command == "bundle":
             _json_print(inspect_bundle(args.app))
+        elif args.command == "shader-identity":
+            _json_print(shader_identity(args.app))
         elif args.command == "seed-cache-match":
             return 0 if seed_cache_matches(args.seed, args.archive) else 1
         elif args.command == "pack-stage":

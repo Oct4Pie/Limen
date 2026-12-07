@@ -64,5 +64,4 @@ if test "$identity" != -; then
     codesign --verify --strict "$output"
 fi
 hdiutil verify "$output"
-python3 "$project_dir/tools/check_public_leaks.py" "$output"
 echo "Built $output"

@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import contextlib
 
@@ -26,10 +27,25 @@ KEY = Path.home() / "Library/Application Support/LimenDeveloper/shader-signing.k
 PUBLIC = ROOT / "config/shader-signing.pub"
 KEY_ID = "limen-shaders-1"
 MAGIC = b"LMNSHDR1"
-MAX_PACKAGE = 256 * 1024**2
+MAX_PACKAGE = 256 * 1024**2  # whole packages older apps accept
+MAX_CURATED = 16 * 1024**3  # curator packages, published as pieces
+MAX_RECORDING = 1024**3
 MAX_MANIFEST = 1024**2
 SERVICE = "https://limen-telemetry.jilrot.workers.dev"
 BUCKET = "limen-telemetry-raw"
+# Developer tests against a local service (wrangler dev): a loopback
+# LIMEN_SHADER_SERVICE, LIMEN_SHADER_R2_PERSIST (the dev server's
+# --persist-to directory, so R2 writes stay local) and
+# LIMEN_SHADER_ADMIN_TOKEN_FILE. A non-loopback service value is refused.
+_local = os.environ.get("LIMEN_SHADER_SERVICE")
+if _local is not None:
+    if not re.fullmatch(r"http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}", _local):
+        raise SystemExit("LIMEN_SHADER_SERVICE must be a loopback http://host:port")
+    SERVICE = _local
+R2_LOCAL = os.environ.get("LIMEN_SHADER_R2_PERSIST")
+if (_local is None) != (R2_LOCAL is None):
+    raise SystemExit("set LIMEN_SHADER_SERVICE and LIMEN_SHADER_R2_PERSIST together")
+PROTO = "=http" if _local else "=https"
 OPENSSL = "/opt/homebrew/bin/openssl"
 
 
@@ -109,17 +125,31 @@ def verify_document(data, public=PUBLIC):
     return strict_json(payload)
 
 
+SHARE_RULES = ROOT / "config/share-privacy-rules.json"
+
+
 def scan(paths):
-    # The production public-hygiene scanner examines binary and UTF-16 strings,
-    # configured private tokens and secret patterns too. Fail, never waive.
-    result = subprocess.run([sys.executable, str(ROOT/"tools/check_public_leaks.py"), *map(str,paths)], capture_output=True, text=True)
-    if result.returncode:
-        raise ValueError("public-hygiene scan rejected shader data")
+    # The app's upload check (shader_hygiene.rs): the same rules over the
+    # UTF-8 and both UTF-16 views, plus the account name. Fail, never waive.
+    rules = [re.compile(pattern) for pattern in json.loads(SHARE_RULES.read_text()).values()]
+    personal = os.environ.get("USER", "")
+    personal = personal if len(personal) >= 3 and personal != "limen" else ""
+    files = [item for path in map(Path, paths)
+             for item in ([path] if not path.is_dir() else sorted(path.rglob("*")))
+             if item.is_file() and not item.is_symlink()]
+    for path in files:
+        data = path.read_bytes()
+        views = [data.decode("utf-8", "replace")]
+        views += [data[offset:len(data) - (len(data) - offset) % 2].decode(codec, "replace")
+                  for offset in (0, 1) for codec in ("utf-16-le", "utf-16-be")]
+        if any(rule.search(view) for rule in rules for view in views) or (
+                personal and any(personal in view for view in views)):
+            raise ValueError("privacy check rejected shader data")
 
 
 def verify(package, expected=None, public=PUBLIC, hygiene=True):
     package = Path(package)
-    if package.is_symlink() or not package.is_file() or not 12 < package.stat().st_size <= MAX_PACKAGE:
+    if package.is_symlink() or not package.is_file() or not 12 < package.stat().st_size <= MAX_CURATED:
         raise ValueError("invalid package file")
     with package.open("rb") as source:
         header = source.read(12)
@@ -143,7 +173,7 @@ def verify(package, expected=None, public=PUBLIC, hygiene=True):
         for member in manifest["files"]:
             fields(member, "path size sha256")
             name, size = member["path"], member["size"]
-            if not valid_path(name) or name in seen or type(size) is not int or not 0 < size <= MAX_PACKAGE or not isinstance(member['sha256'],str) or not re.fullmatch(r"[a-f0-9]{64}",member["sha256"]):
+            if not valid_path(name) or name in seen or type(size) is not int or not 0 < size <= MAX_RECORDING or not isinstance(member['sha256'],str) or not re.fullmatch(r"[a-f0-9]{64}",member["sha256"]):
                 raise ValueError("unsafe package member")
             seen.add(name); offsets.append(source.tell())
             h = hashlib.sha256(); remaining = size
@@ -193,7 +223,7 @@ def merge_recordings(sources):
         def device(path):
             value=strict_json((path/'profile.json').read_bytes())
             return {k:v for k,v in value.items() if k not in ('session','process')}
-        expected=device(primary);keys={};size=16;entries=0
+        expected=device(primary);keys={};size=16;entries=0;applications=0
         for folder in sources:
             if device(folder)!=expected:raise ValueError('cannot merge different enabled device profiles')
             pipeline_count(folder/'recording.foz')
@@ -210,8 +240,12 @@ def merge_recordings(sources):
                         if key in keys:
                             if keys[key]!=identity:raise ValueError('conflicting shader resource key')
                             continue
+                        # One application entry: the primary's. The guest
+                        # replayer requires exactly one per device recording.
+                        if int(key[:24],16)==0 and applications:continue
+                        applications+=int(key[:24],16)==0
                         size+=len(entry)
-                        if size>128*1024**2:raise ValueError('merged recording too large')
+                        if size>MAX_RECORDING:raise ValueError('merged recording too large')
                         keys[key]=identity;out.write(entry);entries+=1
         receipt=strict_json((primary/'complete.json').read_bytes())
         if receipt.get('closed') is not True:raise ValueError('capture is not closed')
@@ -219,10 +253,42 @@ def merge_recordings(sources):
         (target/'complete.json').write_bytes(canonical(receipt))
         yield target
 
-def build(key, recordings, air, output, pipelines=None):
+def extract(package, target, public=PUBLIC):
+    """Write a verified package's members under target at their member paths."""
+    manifest,offsets=verify(package,public=public)
+    with Path(package).open('rb') as source:
+        for member,offset in zip(manifest['files'],offsets):
+            out=target/member['path'];out.parent.mkdir(parents=True,exist_ok=True)
+            source.seek(offset)
+            with out.open('xb') as sink:
+                remaining=member['size']
+                while remaining:
+                    chunk=source.read(min(65536,remaining));sink.write(chunk);remaining-=len(chunk)
+    return manifest
+
+
+def build(key, recordings, air, output, pipelines=None, previous=None, signing_key=KEY, public=PUBLIC):
+    if previous is not None:
+        # A rebuild keeps everything the published package already covers:
+        # its recording joins the merge and its prepared AIR stays unless
+        # the new replay produced the same entry.
+        if pipelines is not None:raise ValueError('pipeline count is derived when merging a previous package')
+        with tempfile.TemporaryDirectory(prefix='limen-shader-previous-') as temporary:
+            temporary=Path(temporary)
+            old=extract(previous,temporary/'old',public)
+            if old['key']!=key:raise ValueError('previous package has another key')
+            combined=temporary/'air'
+            shutil.copytree(temporary/'old/air',combined) if (temporary/'old/air').is_dir() else combined.mkdir()
+            for source in sorted(Path(air).glob('mesa_shader_cache/*/*')):
+                name='air/'+source.relative_to(air).as_posix()
+                if source.is_file() and not source.is_symlink() and valid_path(name):
+                    target=combined/source.relative_to(air);target.parent.mkdir(parents=True,exist_ok=True)
+                    shutil.copyfile(source,target)
+            sources=[temporary/'old/recordings'/key['device_profile_sha256']]+(recordings if isinstance(recordings,list) else [recordings])
+            return build(key,sources,combined,output,None,None,signing_key,public)
     if isinstance(recordings,list):
         if len(recordings)>32:raise ValueError('too many capture inputs')
-        with merge_recordings(recordings) as merged:return build(key,merged,air,output,pipelines)
+        with merge_recordings(recordings) as merged:return build(key,merged,air,output,pipelines,None,signing_key,public)
     valid_key(key)
     actual=pipeline_count(recordings/'recording.foz')
     if not actual or (pipelines is not None and pipelines!=actual):raise ValueError('pipeline count differs from recording')
@@ -244,8 +310,8 @@ def build(key, recordings, air, output, pipelines=None):
     scan([p for _,p in files])
     members=[dict(path=n,size=p.stat().st_size,sha256=digest(p)) for n,p in files]
     manifest=dict(schema_version=1,document_type="shader-package",key=key,pipeline_count=actual,files=members)
-    signed=sign(canonical(manifest))
-    if len(signed)>MAX_MANIFEST*2 or 12+len(signed)+sum(m["size"] for m in members)>MAX_PACKAGE:
+    signed=sign(canonical(manifest),signing_key)
+    if len(signed)>MAX_MANIFEST*2 or 12+len(signed)+sum(m["size"] for m in members)>MAX_CURATED:
         raise ValueError("package exceeds bounds")
     output.parent.mkdir(parents=True,exist_ok=True)
     if output.exists():raise ValueError("output exists")
@@ -253,7 +319,7 @@ def build(key, recordings, air, output, pipelines=None):
         out.write(MAGIC+struct.pack("<I",len(signed))+signed)
         for _,path in files:
             with path.open("rb") as src:shutil.copyfileobj(src,out,65536)
-    verify(output,key)
+    verify(output,key,public)
     return manifest
 
 
@@ -262,7 +328,7 @@ def get(path, token=None):
     # the service edge on some developer hosts. Never follow redirects.
     with tempfile.TemporaryDirectory(prefix="limen-shader-index-") as temp:
         target=Path(temp)/"document"
-        command=["/usr/bin/curl","--disable","--silent","--proto","=https","--max-redirs","0","--connect-timeout","5","--max-time","30","--max-filesize",str(MAX_MANIFEST*2),"--output",str(target),"--write-out","%{http_code}"]
+        command=["/usr/bin/curl","--disable","--silent","--proto",PROTO,"--max-redirs","0","--connect-timeout","5","--max-time","30","--max-filesize",str(MAX_MANIFEST*2),"--output",str(target),"--write-out","%{http_code}"]
         if token:command+=['--header','@-']
         result=subprocess.run(command+[SERVICE+path],input=(('Authorization: Bearer '+token+'\n') if token else '').encode(),capture_output=True,check=True)
         status=int(result.stdout)
@@ -273,28 +339,41 @@ def get(path, token=None):
 
 
 def wrangler(*args):
+    if R2_LOCAL:
+        args=[a for a in args if a!="--remote"]+["--local","--persist-to",R2_LOCAL]
     subprocess.run([str(ROOT/"services/telemetry/node_modules/.bin/wrangler"),*args],cwd=ROOT/"services/telemetry",check=True)
 
 
-def publish(package):
+def publish(package, gpu_family=None, force=False):
+    """Publish for older apps (whole package, when it fits) and as pieces."""
+    import shader_pieces
     manifest,_=verify(package)
-    entry=dict(key=manifest["key"],size=package.stat().st_size,sha256=digest(package),pipeline_count=manifest["pipeline_count"])
-    try:index=verify_document(get("/v1/shaders/index"))
-    except urllib.error.HTTPError as error:
-        if error.code != 404:raise
-        index=dict(schema_version=1,document_type="shader-index",packages=[])
-    fields(index,"schema_version document_type packages")
-    index["packages"]=[p for p in index["packages"] if 'runtime_sha256' in p['key'] and p["key"]!=entry["key"]]+[entry]
-    if len(index["packages"])>2000:raise ValueError("index full")
-    # Publish immutable content first, then the signed index. Never serve uploads.
-    wrangler("r2","object","put",f"{BUCKET}/shader-packages/packages/{entry['sha256']}","--file",str(package.resolve()),"--remote")
-    with tempfile.TemporaryDirectory(prefix="limen-shader-index-") as temp:
-        path=Path(temp)/"index.json";path.write_bytes(sign(canonical(index)))
-        wrangler("r2","object","put",f"{BUCKET}/shader-packages/index.json","--file",str(path),"--content-type","application/json","--remote")
-    print(json.dumps(entry))
+    family=gpu_family or shader_pieces.gpu_family()
+    def put(name,path,content_type):
+        wrangler("r2","object","put",f"{BUCKET}/{name}","--file",str(Path(path).resolve()),"--content-type",content_type,"--remote")
+    result=dict(pieces=shader_pieces.publish(package,family=family,force=force,packages=sys.modules[__name__],put=put))
+    if package.stat().st_size<=MAX_PACKAGE:
+        entry=dict(key=manifest["key"],size=package.stat().st_size,sha256=digest(package),pipeline_count=manifest["pipeline_count"])
+        try:index=verify_document(get("/v1/shaders/index"))
+        except urllib.error.HTTPError as error:
+            if error.code != 404:raise
+            index=dict(schema_version=1,document_type="shader-index",packages=[])
+        fields(index,"schema_version document_type packages")
+        old=next((p for p in index["packages"] if p["key"]==entry["key"]),None)
+        if old and old["pipeline_count"]>entry["pipeline_count"] and not force:
+            raise ValueError("the published package covers more pipelines; rebuild with --previous")
+        index["packages"]=[p for p in index["packages"] if 'runtime_sha256' in p['key'] and p["key"]!=entry["key"]]+[entry]
+        if len(index["packages"])>2000:raise ValueError("index full")
+        # Publish immutable content first, then the signed index. Never serve uploads.
+        put(f"shader-packages/packages/{entry['sha256']}",package,"application/octet-stream")
+        with tempfile.TemporaryDirectory(prefix="limen-shader-index-") as temp:
+            path=Path(temp)/"index.json";path.write_bytes(sign(canonical(index)))
+            put("shader-packages/index.json",path,"application/json")
+        result['whole']=entry
+    print(json.dumps(result))
 
 
-def import_upload(source,output):
+def import_upload(source,output,sender=None,tags=None):
     """An unsigned quarantine stream can only become private curator inputs."""
     if source.is_symlink() or not 12<source.stat().st_size<=64*1024**2:raise ValueError('invalid upload bounds')
     with source.open('rb') as stream:
@@ -327,12 +406,12 @@ def import_upload(source,output):
             scan([stage])
             output.mkdir(mode=0o700)
             for name in ('profile.json','complete.json','recording.foz'):shutil.copyfile(stage/name,output/name);(output/name).chmod(0o600)
-            (output/'quarantine.json').write_bytes(canonical(dict(metadata,untrusted=True,needs_guest_rebuild=True)))
+            (output/'quarantine.json').write_bytes(canonical(dict(metadata,untrusted=True,needs_guest_rebuild=True,source=sender,**(tags or {}))))
     return metadata
 
 
 def import_uploads(output):
-    secret=Path.home()/'Library/Application Support/LimenDeveloper/telemetry-admin-token'
+    secret=Path(os.environ['LIMEN_SHADER_ADMIN_TOKEN_FILE']) if R2_LOCAL else Path.home()/'Library/Application Support/LimenDeveloper/telemetry-admin-token'
     if secret.stat().st_mode&0o077 or secret.is_symlink():raise ValueError('admin token must be a private regular file')
     token=secret.read_text().strip()
     if not 32<=len(token)<=512 or any(ord(c)<32 for c in token):raise ValueError('invalid admin token')
@@ -347,7 +426,12 @@ def import_uploads(output):
             with tempfile.TemporaryDirectory(prefix='limen-quarantine-') as temporary:
                 source=Path(temporary)/'recording.upload'
                 wrangler('r2','object','get',BUCKET+'/'+key,'--file',str(source),'--remote')
-                try:metadata=import_upload(source,target)
+                sender=item.get('source') if isinstance(item.get('source'),str) and re.fullmatch(r'[0-9a-f]{16}',item.get('source')) else None
+                # The app tags uploads with its route's shader runtime identity;
+                # tools/shader_curator.py keeps only those matching its app.
+                runtime=item.get('shader_runtime') if isinstance(item.get('shader_runtime'),str) and re.fullmatch(r'[0-9a-f]{64}',item.get('shader_runtime')) else None
+                tags=dict(uploaded=key.split('/')[1],shader_runtime=runtime)
+                try:metadata=import_upload(source,target,sender,tags)
                 except ValueError as error:print(json.dumps(dict(upload=key,rejected=str(error))));continue
                 print(json.dumps(dict(upload=key,steam_app_id=metadata['steam_app_id'],build_id=metadata['build_id'],state='quarantined; rebuild in guest before publication')));count+=1
         cursor=listing.get('cursor')
@@ -358,25 +442,42 @@ def import_uploads(output):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     commands=parser.add_subparsers(dest="command",required=True)
-    b=commands.add_parser("build");b.add_argument("appid",type=int);b.add_argument("--key",type=Path,required=True);b.add_argument("--recordings",type=Path,nargs='+',required=True);b.add_argument("--air",type=Path,required=True);b.add_argument("--output",type=Path,required=True);b.add_argument("--pipelines",type=int)
-    for command in ("verify","publish"):
-        p=commands.add_parser(command);p.add_argument("package",type=Path)
+    b=commands.add_parser("build");b.add_argument("appid",type=int);b.add_argument("--key",type=Path,required=True);b.add_argument("--recordings",type=Path,nargs='+',required=True);b.add_argument("--air",type=Path,required=True);b.add_argument("--output",type=Path,required=True);b.add_argument("--pipelines",type=int);b.add_argument("--previous",type=Path,help="published package for the same key whose coverage the rebuild keeps")
+    p=commands.add_parser("verify");p.add_argument("package",type=Path)
+    p=commands.add_parser("publish");p.add_argument("package",type=Path);p.add_argument("--gpu-family");p.add_argument("--force",action="store_true",help="replace a package that covers more pipelines")
     p=commands.add_parser('install');p.add_argument('package',type=Path);p.add_argument('--application-support-root',type=Path,required=True);p.add_argument('--app',type=Path,required=True)
     p=commands.add_parser('import-uploads');p.add_argument('--output',type=Path,required=True)
     p=commands.add_parser('prepare');p.add_argument('games',type=int,nargs='+');p.add_argument('--source-state',type=Path,required=True);p.add_argument('--app',type=Path,required=True);p.add_argument('--runtime-package',type=Path,required=True);p.add_argument('--components',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--seconds',type=int,default=180);p.add_argument('--resume',action='store_true')
+    p=commands.add_parser('replay',help='compile a recording on a disposable clone (no game start)');p.add_argument('appid',type=int);p.add_argument('--recording',type=Path,required=True);p.add_argument('--source-state',type=Path,required=True);p.add_argument('--app',type=Path,required=True);p.add_argument('--runtime-package',type=Path,required=True);p.add_argument('--components',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
+    p=commands.add_parser('curate',help='grow a master recording from agreed uploads and trusted captures');p.add_argument('--master',type=Path,required=True);p.add_argument('--uploads',type=Path,nargs='*',default=[]);p.add_argument('--trusted',type=Path,nargs='*',default=[]);p.add_argument('--seed',type=Path,help='package whose recording starts the master (the same or an older build)');p.add_argument('--min-sources',type=int,default=2);p.add_argument('--appid',type=int,required=True);p.add_argument('--build');p.add_argument('--route')
     commands.add_parser("requests");commands.add_parser("status")
     args=parser.parse_args()
     if args.command=="build":
         key=strict_json(args.key.read_bytes())
         if key["steam_app_id"]!=args.appid:raise ValueError("title differs from key")
-        build(key,args.recordings,args.air,args.output,args.pipelines)
+        build(key,args.recordings,args.air,args.output,args.pipelines,args.previous)
         print(json.dumps(dict(package=str(args.output),bytes=args.output.stat().st_size,sha256=digest(args.output))))
     elif args.command=="verify":print(json.dumps(verify(args.package)[0]))
-    elif args.command=="publish":publish(args.package)
+    elif args.command=="publish":publish(args.package,args.gpu_family,args.force)
     elif args.command=='install':
         verify(args.package)
         subprocess.run([str((args.app/'Contents/MacOS/Limen').resolve()),'--install-shader-package',str(args.package.resolve()),str(args.application_support_root.resolve())],check=True)
     elif args.command=='import-uploads':import_uploads(args.output.resolve())
+    elif args.command=='replay':
+        from shader_prepare import replay
+        print(json.dumps(replay(args.appid,args.recording,args.source_state,args.app,args.runtime_package,args.components,args.output)))
+    elif args.command=='curate':
+        import shader_curate
+        if args.min_sources<1:raise ValueError('min-sources must be at least 1')
+        if args.seed:
+            seeded=shader_curate.seed(args.master,args.seed)
+            if seeded['steam_app_id']!=args.appid:raise ValueError('seed package is for another game')
+        uploads=[]
+        for folder in args.uploads:
+            meta=strict_json((folder/'quarantine.json').read_bytes())
+            if meta.get('steam_app_id')!=args.appid or (args.build and meta.get('build_id')!=args.build) or (args.route and meta.get('route')!=args.route):continue
+            uploads.append((folder,meta.get('source')))
+        print(json.dumps(shader_curate.curate(args.master,uploads,args.trusted,args.min_sources)))
     elif args.command=='prepare':
         from shader_prepare import prepare
         prepare(args.games,args.source_state,args.app,args.runtime_package,args.components,args.output,args.seconds,args.resume)

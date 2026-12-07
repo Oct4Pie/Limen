@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the upstream VKD3D-Proton 3.0.1 D3D12 candidate in isolation.
+# Build a VKD3D-Proton D3D12 component in isolation.
 # This never replaces Proton's pinned VKD3D-Proton DLLs.
 set -eu
 
@@ -21,8 +21,12 @@ sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac
 jobs=${LIMEN_BUILD_JOBS:-2}
 overlap_patch=
 overlap_patch_sha256=none
-if test "${1:-}" = --present-diagnostic; then
-    test "$#" = 2 || { echo 'usage: build-vkd3d-proton-candidate --present-diagnostic ABSOLUTE_RESULTS_DIR' >&2; exit 2; }
+deadline_patch=
+deadline_patch_sha256=none
+arm64x_flags=
+mode=${1:-}
+if test "$mode" = --present-diagnostic || test "$mode" = --exp11; then
+    test "$#" = 2 || { echo 'usage: build-vkd3d-proton-candidate [--present-diagnostic|--exp11 ABSOLUTE_RESULTS_DIR]' >&2; exit 2; }
     diagnostic_root=$(python3 - "$project_dir/build/results" "$2" <<'PY'
 from pathlib import Path
 import sys
@@ -39,9 +43,23 @@ PY
     output_dir="$diagnostic_root/driver"
     overlap_patch="$project_dir/patches/proton/0023-vkd3d-bounded-frame-overlap.patch"
     overlap_patch_sha256=4c20ad5e1e28233fdacd3e233fd80697c7de8ae631a53b39bc3bc397a8d53e2f
+    if test "$mode" = --exp11; then
+        source_dir="$project_dir/build/upstream/proton-exp11-candidate/vkd3d-proton"
+        revision=30b0eb9bc12dc9f40e1a33a2be8c87cf0846447b
+        version=proton-exp11
+        qualification_contract=limen-exp11-30b0eb9
+        sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:3a8199ffdd54c51f47e1b0d059e6fe583745214043f1f8c2e2e18377e72a3776
+        arm64x_flags=-marm64x
+        overlap_patch="$project_dir/patches/proton-exp11/0023-vkd3d-overlap-frame-limiter.patch"
+        overlap_patch_sha256=2bf9db3ab551591a77e0e70ec7af485699284c39f338826a83a3411c6bf355e8
+        deadline_patch="$project_dir/patches/proton-exp11/0025-vkd3d-frame-deadline-wait.patch"
+        deadline_patch_sha256=aa960cc3e8f3835fa73d3ac6cbbdc268ecd8755f7144f0fcc24617ed8265e226
+        test "$(shasum -a 256 "$deadline_patch" | awk '{print $1}')" = "$deadline_patch_sha256"
+        test -e "$source_dir/.git" || { echo 'prepare the pinned Exp11 source and submodules first' >&2; exit 1; }
+    fi
     test "$(shasum -a 256 "$overlap_patch" | awk '{print $1}')" = "$overlap_patch_sha256" || exit 1
 elif test "$#" != 0; then
-    echo 'usage: build-vkd3d-proton-candidate [--present-diagnostic ABSOLUTE_RESULTS_DIR]' >&2
+    echo 'usage: build-vkd3d-proton-candidate [--present-diagnostic|--exp11 ABSOLUTE_RESULTS_DIR]' >&2
     exit 2
 fi
 
@@ -82,8 +100,10 @@ test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || {
     printf '%s\n' "unexpected VKD3D-Proton revision in $source_dir; refusing to reset it" >&2
     exit 1
 }
-git -C "$source_dir" submodule sync --recursive
-git -C "$source_dir" submodule update --init --recursive --depth 1
+if test "$mode" != --exp11; then
+    git -C "$source_dir" submodule sync --recursive
+    git -C "$source_dir" submodule update --init --recursive --depth 1
+fi
 if test -n "$(git -C "$source_dir" status --porcelain --untracked-files=no --ignore-submodules=none)"; then
     printf '%s\n' "modified dependency source: $source_dir" >&2
     git -C "$source_dir" status --short --untracked-files=no --ignore-submodules=none >&2
@@ -110,6 +130,8 @@ build_inputs=$(
             "builder_sha256=$builder_sha256" \
             "checkpoint_patch_sha256=$checkpoint_patch_sha256" \
             "overlap_patch_sha256=$overlap_patch_sha256" \
+            "deadline_patch_sha256=$deadline_patch_sha256" \
+            "arm64x_flags=$arm64x_flags" \
             'meson=--buildtype plain --strip -Denable_tests=false'
         git -C "$source_dir" submodule status --recursive
     } | shasum -a 256 | awk '{print $1}'
@@ -119,8 +141,9 @@ if test ! -f "$input_stamp" || test "$(cat "$input_stamp")" != "$build_inputs"; 
     rm -rf "$build_dir"
 fi
 
-stage_source=$(mktemp -d "$project_dir/build/build/vkd3d-proton-3.0.1-source.XXXXXX")
-stage_output=$(mktemp -d "$project_dir/build/runtime/vkd3d-proton-3.0.1-stage.XXXXXX")
+mkdir -p "$(dirname "$build_dir")" "$(dirname "$output_dir")"
+stage_source=$(mktemp -d "$(dirname "$build_dir")/vkd3d-source.XXXXXX")
+stage_output=$(mktemp -d "$(dirname "$output_dir")/vkd3d-stage.XXXXXX")
 cleanup() {
     rm -rf "$stage_source" "$stage_output"
 }
@@ -137,6 +160,11 @@ if test -n "$overlap_patch"; then
     git -C "$stage_source" apply "$overlap_patch"
     git -C "$stage_source" apply --reverse --check "$overlap_patch"
 fi
+if test -n "$deadline_patch"; then
+    git -C "$stage_source" apply --check "$deadline_patch"
+    git -C "$stage_source" apply "$deadline_patch"
+    git -C "$stage_source" apply --reverse --check "$deadline_patch"
+fi
 mkdir -p "$build_dir"
 
 build_log="$build_dir/build.log"
@@ -145,13 +173,22 @@ docker run --rm --platform linux/arm64 --cpus "$jobs" --memory 4g \
     --env SOURCE_DATE_EPOCH="$source_date_epoch" \
     --env TZ=UTC \
     --env LC_ALL=C \
+    --env ARM64X_FLAGS="$arm64x_flags" \
     --volume "$stage_source:/source:ro" \
     --volume "$build_dir:/build" \
     --volume "$stage_output:/out" \
     --volume "$cross_file:/cross.ini:ro" \
     "$sdk" sh -ec '
         if test ! -f /build/build.ninja; then
-            meson setup /build /source --cross-file /cross.ini \
+            set -- --cross-file /cross.ini
+            if test -n "$ARM64X_FLAGS"; then
+                quote=$(printf "\\047")
+                sed -e "/^c_args/s/\]$/, $quote$ARM64X_FLAGS$quote]/" \
+                    -e "/^cpp_args/s/\]$/, $quote$ARM64X_FLAGS$quote]/" /cross.ini >/tmp/limen-arm64x.ini
+                set -- --cross-file /tmp/limen-arm64x.ini \
+                    -Dc_link_args="$ARM64X_FLAGS" -Dcpp_link_args="$ARM64X_FLAGS"
+            fi
+            meson setup /build /source "$@" \
                 --prefix /out \
                 --bindir lib/wine/vkd3d-proton/aarch64-windows \
                 --libdir lib/arm64ec-w64-mingw32 \
@@ -193,6 +230,7 @@ install -m 0644 "$source_dir/VP_D3D12_VKD3D_PROTON_profile.json" \
     printf 'vkd3d_revision=%s\n' "$revision"
     printf 'checkpoint_patch_sha256=%s\n' "$checkpoint_patch_sha256"
     printf 'overlap_patch_sha256=%s\n' "$overlap_patch_sha256"
+    printf 'deadline_patch_sha256=%s\n' "$deadline_patch_sha256"
     printf 'abi=arm64ec-chpe\n'
     printf 'status=experimental-upstream-d3d12-candidate\n'
     printf 'qualification_contract=%s\n' "$qualification_contract"

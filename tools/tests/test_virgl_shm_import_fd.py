@@ -28,6 +28,7 @@ SERIES = [
     "0022-per-context-vulkan-lane.patch",
     "0039-frame-timeline.patch",
     FIX,
+    "0059-reply-stream-failure-diagnostics.patch",
 ]
 FUNCTIONS = [
     "vkr_context_import_resource_internal",

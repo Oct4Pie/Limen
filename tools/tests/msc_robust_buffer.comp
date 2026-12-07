@@ -20,12 +20,16 @@ void main() {
  negbad += b[3].v[neg]!=0u ? 1u:0u;
  negbad += b[3].v[0x3fffffffu]!=0u ? 1u:0u;
  uvec4 value=vec[3].v[0];
- uint vecbad=0u;
- for(uint i=0u;i<4u;i++) if(value[i]!=(i<length?133u:0u)) vecbad++;
+ // A vector that straddles the end may read its in-range components or,
+ // checked as one access, all zero. Vulkan allows both.
+ uint vecbad=0u, veczero=0u;
+ for(uint i=0u;i<4u;i++) { if(value[i]!=(i<length?133u:0u)) vecbad++; if(value[i]!=0u) veczero++; }
+ if(length<4u) vecbad=min(vecbad,veczero);
  vec[3].v[0]=uvec4(42u,43u,44u,45u);
  value=vec[3].v[0];
- uint storebad=0u;
- for(uint i=0u;i<4u;i++) if(value[i]!=(i<length?42u+i:0u)) storebad++;
+ uint storebad=0u, storezero=0u;
+ for(uint i=0u;i<4u;i++) { if(value[i]!=(i<length?42u+i:0u)) storebad++; if(value[i]!=0u) storezero++; }
+ if(length<4u) storebad=min(storebad,storezero);
  b[0].v[0]=length;
  b[0].v[1]=p[3].v.length();
  b[0].v[2]=bad;

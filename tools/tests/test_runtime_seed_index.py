@@ -56,13 +56,17 @@ class SeedIndexStagingTests(unittest.TestCase):
             tool.write_text(f"""#!{sys.executable}
 import hashlib, json, subprocess, sys
 from pathlib import Path
+if sys.argv[1:] == ["--print-ownership-policy"]:
+    print("b" * 64)
+    sys.exit(0)
 args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
 assert Path(args["--image"]).read_bytes().endswith(b"ext4 image bytes")
 seed = hashlib.sha256(Path(args["--seed-archive"]).read_bytes()).hexdigest()
 zstd = Path(sys.argv[0]).parent / "zstd"
 assert zstd.exists(), "zstd must sit beside the tool"
 plain = Path(args["--output"] + ".json")
-plain.write_text(json.dumps(dict(format_version=1, seed_archive_sha256=seed, entries=[dict(p="/opt")])))
+plain.write_text(json.dumps(dict(format_version=1, seed_archive_sha256=seed, ownership_policy="b" * 64,
+                                 entries=[dict(p="/opt")])))
 subprocess.run([str(zstd), "-q", "-f", str(plain), "-o", args["--output"]], check=True)
 with open({str(directory / "calls")!r}, "a") as log:
     log.write("made\\n")
@@ -85,6 +89,15 @@ with open({str(directory / "calls")!r}, "a") as log:
             third = self.run_tool(directory, packed, tool)
             self.assertIn("made for seed", third.stdout)
             self.assertEqual((directory / "calls").read_text(), "made\nmade\n")
+            # So is one for this seed made for other runtime paths: the app
+            # would remove every path such an index leaves out.
+            (directory / "older.json").write_text(json.dumps(dict(format_version=1, seed_archive_sha256=digest,
+                                                                   ownership_policy="c" * 64,
+                                                                   entries=[dict(p="/opt")])))
+            subprocess.run([ZSTD, "-q", "-f", str(directory / "older.json"), "-o", str(kept)], check=True)
+            fourth = self.run_tool(directory, packed, tool)
+            self.assertIn("made for seed", fourth.stdout)
+            self.assertEqual((directory / "calls").read_text(), "made\nmade\nmade\n")
 
     def test_a_package_whose_seed_does_not_match_its_manifest_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:

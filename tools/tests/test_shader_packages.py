@@ -52,5 +52,34 @@ class ShaderPackages(unittest.TestCase):
         for field in self.identity:
             with self.subTest(field=field),self.assertRaises(ValueError):shaders.valid_key({**self.identity,field:[]})
 
+    def recording(self,folder,entries):
+        """A closed v6 device recording: one application entry plus pipelines."""
+        folder.mkdir(parents=True)
+        (folder/'profile.json').write_text('{"application":{"name":"game.exe"},"session":"s'+folder.name+'","process":1}')
+        (folder/'complete.json').write_text('{"closed":true,"origin":"limen-fossilize-device-capture-v1"}')
+        body=b'\x81FOSSILIZEDB\0\0\0\x06'
+        for tag,name,payload in [(0,'0'*16,b'app')]+entries:
+            body+=('%024x'%tag+name).encode()+struct.pack('<IIII',len(payload),1,0,len(payload))+payload
+        (folder/'recording.foz').write_bytes(body)
+        return folder
+    def air(self,folder,names):
+        for name in names:
+            path=folder/'mesa_shader_cache'/name[:2]/name[2:];path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'AIR'+name.encode())
+        return folder
+    def members(self,package):
+        return {m['path'] for m in shaders.verify(package,public=self.public,hygiene=False)[0]['files']}
+    def test_rebuild_keeps_previous_coverage_and_stores_duplicates_once(self):
+        first=self.recording(self.root/'one',[(6,'1'*16,b'p1'),(6,'2'*16,b'p2')])
+        second=self.recording(self.root/'two',[(6,'2'*16,b'p2'),(6,'3'*16,b'p3')])
+        key={**self.identity,'device_profile_sha256':shaders.digest(first/'profile.json')}
+        old=self.root/'old.limenshaders';new=self.root/'new.limenshaders'
+        shaders.build(key,first,self.air(self.root/'air1',['aa'+'1'*62,'bb'+'2'*62]),old,signing_key=self.key,public=self.public)
+        manifest=shaders.build(key,[second],self.air(self.root/'air2',['bb'+'2'*62,'cc'+'3'*62]),new,previous=old,signing_key=self.key,public=self.public)
+        self.assertEqual(manifest['pipeline_count'],3)
+        self.assertLessEqual(self.members(old)-self.members(new),set())
+        self.assertIn('air/mesa_shader_cache/cc/'+'3'*62,self.members(new))
+        with self.assertRaises(ValueError):
+            shaders.build({**key,'build_id':'999'},[second],self.root/'air2',self.root/'other.limenshaders',previous=old,signing_key=self.key,public=self.public)
+
 
 if __name__=='__main__':unittest.main()

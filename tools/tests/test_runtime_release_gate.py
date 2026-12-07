@@ -433,16 +433,46 @@ class BundleTests(unittest.TestCase):
         (resources / "runtime-requirement.json").write_text(json.dumps(record))
         macos = self.app / "Contents/MacOS"
         macos.mkdir(parents=True)
-        self.write_macho(macos / "Limen", gate.ARM64_CPU_TYPE)
+        self.identity = json.dumps({"codegen_identity": "a" * 64, "inputs": []}, indent=2).encode() + b"\n"
+        self.write_macho(macos / "Limen", gate.ARM64_CPU_TYPE, self.identity)
+        self.write_provenance(digest(self.identity), {r: "b" * 64 for r in gate.SHADER_ROUTES})
 
-    def write_macho(self, path: Path, cpu: int):
+    def write_macho(self, path: Path, cpu: int, payload: bytes = b""):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(gate.MACHO64_LE + struct.pack("<I", cpu) + b"\0" * 24)
+        path.write_bytes(gate.MACHO64_LE + struct.pack("<I", cpu) + b"\0" * 24 + payload + b"\0")
         path.chmod(0o755)
+
+    def write_provenance(self, codegen: str, routes: dict | None):
+        config = self.app / "Contents/Resources/config"
+        host = {"components": {"kosmickrisp": {"artifacts": {"codegen-identity.json": codegen}}}}
+        guest = {"schema_version": 1, "components": {}}
+        if routes is not None:
+            guest["shader_runtime"] = {"schema_version": 1, "routes": routes}
+        (config / "host-graphics-provenance.json").write_text(json.dumps(host))
+        (config / "guest-graphics-provenance.json").write_text(json.dumps(guest))
+
+    def test_app_without_codegen_identity_is_refused(self):
+        self.write_macho(self.app / "Contents/MacOS/Limen", gate.ARM64_CPU_TYPE, b"{}")
+        with self.assertRaisesRegex(gate.GateError, "no KosmicKrisp codegen identity"):
+            gate.inspect_bundle(self.app)
+
+    def test_codegen_identity_must_be_the_bundled_drivers(self):
+        self.write_provenance("c" * 64, {r: "b" * 64 for r in gate.SHADER_ROUTES})
+        with self.assertRaisesRegex(gate.GateError, "not the bundled KosmicKrisp"):
+            gate.inspect_bundle(self.app)
+
+    def test_provenance_without_shader_runtime_is_refused(self):
+        self.write_provenance(digest(self.identity), None)
+        with self.assertRaisesRegex(gate.GateError, "lacks shader_runtime"):
+            gate.inspect_bundle(self.app)
+        self.write_provenance(digest(self.identity), {"dxvk-kosmickrisp": "b" * 64})
+        with self.assertRaisesRegex(gate.GateError, "vkd3d-proton-kosmickrisp"):
+            gate.inspect_bundle(self.app)
 
     def test_valid_host_only_bundle_passes(self):
         result = gate.inspect_bundle(self.app)
         self.assertIn("Contents/MacOS/Limen", result["mach_o_files"])
+        self.assertEqual(result["shader_identity"]["codegen_identity"], "a" * 64)
 
     def make_embedded_package(self):
         stage = self.root / 'stage'

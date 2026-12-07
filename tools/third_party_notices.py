@@ -41,18 +41,6 @@ def notice_name(value: str) -> bool:
     }
 
 
-def public_patch(data: bytes) -> bytes:
-    """Publish the submission note without session-directed wording.
-
-    Only these reviewed preamble notes change. Keep authors, licenses and
-    the complete diff byte-identical; inventory records bind both versions.
-    """
-    header, separator, diff = data.partition(b'\ndiff --git ')
-    if not separator:
-        return data
-    return header + separator + diff
-
-
 def command(arguments, **kwargs):
     return subprocess.check_output(arguments, stderr=subprocess.PIPE, **kwargs)
 
@@ -177,6 +165,14 @@ class Collector:
         roots = [self.overrides[name]] if name in self.overrides else [
             self.project / p for p in spec["sources"]
         ]
+        # Prefer a checkout at the recorded revision: its submodules match it,
+        # while another profile's checkout may only contain the commit.
+        for root in roots:
+            try:
+                if command(["git", "-C", str(root), "rev-parse", "HEAD"]).decode().strip() == revision:
+                    return root
+            except (OSError, subprocess.CalledProcessError):
+                pass
         for root in roots:
             try:
                 command(["git", "-C", str(root), "cat-file", "-e", f"{revision}^{{commit}}"])
@@ -275,13 +271,8 @@ class Collector:
                 continue
             output = self.output / "patches" / name / filename
             output.parent.mkdir(parents=True, exist_ok=True)
-            original = path.read_bytes()
-            published = public_patch(original)
-            output.write_bytes(published)
-            patch_record = dict(path=str(output.relative_to(self.output)), sha256=digest(output))
-            if published != original:
-                patch_record['source_sha256'] = expected
-            row["patches"].append(patch_record)
+            output.write_bytes(path.read_bytes())
+            row["patches"].append(dict(path=str(output.relative_to(self.output)), sha256=digest(output)))
             changed = re.findall(r"^\+\+\+ b/(.+)$", path.read_text(errors="replace"), re.MULTILINE)
             if any(notice_name(x) for x in changed):
                 self.gap(name, "patched_notice_needs_review", filename)

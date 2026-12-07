@@ -44,6 +44,9 @@ docker run --rm --platform linux/arm64 --network none --cpus 2 --memory 1g --uli
             LIMEN_TEST_ENGINE=$engine timeout 20 /out/loader-test > /out/loader-$engine.log 2>&1
             grep "LIMEN_FRAME_LIMITER:engine=translator:mode=bypass" /out/loader-$engine.log
         done
+        LIMEN_FRAME_LIMITER_DXVK=1 LIMEN_TEST_ENGINE=DXVK \
+            timeout 20 /out/loader-test > /out/loader-DXVK-opt-in.log 2>&1
+        grep "LIMEN_FRAME_LIMITER:engine=dxvk:hz=60" /out/loader-DXVK-opt-in.log
     '
 cp "$project_dir/tools/vk-frame-limiter/VkLayer_LIMEN_frame_limiter.json" "$output/"
 cp "$project_dir/tools/vk-frame-limiter/frame-rate-env" "$output/"

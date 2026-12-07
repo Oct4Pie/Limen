@@ -37,12 +37,61 @@ case "$profile" in
         build_dir="$project_dir/build/build/proton-fex-2610-candidate"
         output_dir="$project_dir/build/runtime/proton-fex-2610-candidate"
         ;;
+    exp11-candidate)
+        # experimental_11.0: FEX 727948a5, Wine 4c5e47d4.
+        revision=7d2df865ff88ea89171d1fe4cd02ec98d4099ef5
+        source_date_epoch=1795610796
+        fex_expected_description=FEX-2611-79-g727948a
+        build_name=limen-proton-exp11-candidate
+        sdk_image=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:3a8199ffdd54c51f47e1b0d059e6fe583745214043f1f8c2e2e18377e72a3776
+        source_dir="$project_dir/build/upstream/proton-exp11-candidate"
+        build_dir="$project_dir/build/build/proton-exp11-candidate"
+        output_dir="$project_dir/build/runtime/proton-exp11-candidate"
+        ;;
     *) printf '%s\n' "unknown Proton profile: $profile" >&2; exit 1 ;;
 esac
-# The newer coherent FEX candidate already has upstream's GPU-completion
-# latency path and no present-request-done event. 0023 targets the stable pin.
-if test "$profile" != stable; then
+candidate=0
+test "$profile" = stable || candidate=1
+proton_tag=proton-11.0-2c
+case "$profile" in
+    fex-2610-candidate) proton_tag=bleeding-edge-20261008-fex-2610-candidate ;;
+    exp11-candidate) proton_tag=experimental-11.0-20261125-exp11-candidate ;;
+esac
+xkbregistry_version=none
+xkbregistry_runtime_deb_sha256=none
+xkbregistry_dev_deb_sha256=none
+if test "$profile" = exp11-candidate; then
+    # Debian trixie, matching the SDK's libxkbcommon-dev.
+    xkbregistry_version=1.7.0-2
+    xkbregistry_runtime_deb_sha256=44a68103b35aa8dc9f0656c51fa288ed6a5a5635e056a3dd28c4107b19ea57bf
+    xkbregistry_dev_deb_sha256=e9150ce49518462ceadb8af225e2963a9e9478bb253e455f7293cab78f53928e
+fi
+# 2610 has upstream's GPU-completion latency path; exp11 carries a 0023 port.
+vkd3d_deadline_patch=
+vkd3d_deadline_patch_sha256=none
+wine_socket_completion_patch=
+wine_socket_completion_patch_sha256=none
+wine_iconify_patch=
+wine_iconify_patch_sha256=none
+wine_fullscreen_output_patch=
+wine_fullscreen_output_patch_sha256=none
+if test "$profile" = fex-2610-candidate; then
     vkd3d_overlap_patch_sha256=none
+elif test "$profile" = exp11-candidate; then
+    vkd3d_overlap_patch="$project_dir/patches/proton-exp11/0023-vkd3d-overlap-frame-limiter.patch"
+    vkd3d_overlap_patch_sha256=$(shasum -a 256 "$vkd3d_overlap_patch" | awk '{print $1}')
+    vkd3d_deadline_patch="$project_dir/patches/proton-exp11/0025-vkd3d-frame-deadline-wait.patch"
+    vkd3d_deadline_patch_sha256=aa960cc3e8f3835fa73d3ac6cbbdc268ecd8755f7144f0fcc24617ed8265e226
+    test "$(shasum -a 256 "$vkd3d_deadline_patch" | awk '{print $1}')" = "$vkd3d_deadline_patch_sha256"
+    wine_socket_completion_patch="$project_dir/patches/proton-exp11/0026-wine-register-first-socket-completion.patch"
+    wine_socket_completion_patch_sha256=a4be9fad989746e777ca838e89c72b4d7eae30bfd2eb6cf216918eb4b74f9f40
+    test "$(shasum -a 256 "$wine_socket_completion_patch" | awk '{print $1}')" = "$wine_socket_completion_patch_sha256"
+    wine_iconify_patch="$project_dir/patches/proton-exp11/0027-wine-coalesce-x11-iconify.patch"
+    wine_iconify_patch_sha256=69f0790fa3d1343ca9cf3757748dadda319285f5065ec9d55006d646df1e85b8
+    test "$(shasum -a 256 "$wine_iconify_patch" | awk '{print $1}')" = "$wine_iconify_patch_sha256"
+    wine_fullscreen_output_patch="$project_dir/patches/proton-exp11/0028-wine-follow-fullscreen-output-resize.patch"
+    wine_fullscreen_output_patch_sha256=a148ea985c319b6e977fa12c9edbb83637d6c40fa8401c6995df0ef9aebfcf1b
+    test "$(shasum -a 256 "$wine_fullscreen_output_patch" | awk '{print $1}')" = "$wine_fullscreen_output_patch_sha256"
 fi
 # Explicit overrides isolate builds and runtime staging from the shared cache.
 # Resolve before creating anything so a symlink cannot redirect a destructive
@@ -76,7 +125,7 @@ esac
 wine_mono_version=11.2.0
 wine_mono_sha256=c9fb2e2823acf30b000b8806177db0f40751786136dd3f8fb2be7897b1643d06
 wine_mono_arch=x86
-if test "$profile" = fex-2610-candidate; then
+if test "$candidate" = 1; then
     wine_mono_version=11.3.0
     wine_mono_arch=arm64
     wine_mono_sha256=227cbeef943c71d9bbcbd9d00ea026decbc4ecfb758346f13d2a34a7fd8ecfcf
@@ -99,6 +148,9 @@ fi
 fex_cache_patch="$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch"
 fex_cache_patch_sha256=none
 fex_recovery_patch="$project_dir/patches/fex/0003-2610-damaged-cache-recovery.patch"
+if test "$profile" = exp11-candidate; then
+    fex_recovery_patch="$project_dir/patches/fex-exp11/0003-damaged-cache-recovery.patch"
+fi
 fex_recovery_patch_sha256=none
 # Candidate-only SMC, anti-tamper and trap patches imported from the Age of
 # Empires IV FEX work (see each file's header). They apply in this order after
@@ -113,7 +165,7 @@ case "$fex_context_trace" in
     0|1) ;;
     *) echo 'LIMEN_PROTON_FEX_CONTEXT_TRACE must be 0 or 1' >&2; exit 2 ;;
 esac
-if test "$profile" = fex-2610-candidate; then
+if test "$candidate" = 1; then
     # A memory-only A/B control. This selects the existing imported patch;
     # it does not author new FEX code or change the stable runtime.
     fex_code_buffer_mib=${LIMEN_PROTON_FEX_CODE_BUFFER_MIB:-512}
@@ -123,12 +175,14 @@ if test "$profile" = fex-2610-candidate; then
     esac
     fex_cache_patch_sha256=$(shasum -a 256 "$fex_cache_patch" | awk '{print $1}')
     fex_recovery_patch_sha256=$(shasum -a 256 "$fex_recovery_patch" | awk '{print $1}')
-    for number in 0004 0005 0006 0007 0008 0009 0010 0011 0012; do
-        for file in "$project_dir/patches/fex/$number-2610-"*.patch; do
-            test -f "$file" || {
-                printf '%s\n' "missing FEX candidate patch $number" >&2
-                exit 1
-            }
+    # exp11: 0010/0011 are upstream, 0012 isn't ported; see PROTON_RUNTIME.md.
+    smc_numbers='0004 0005 0006 0007 0008 0009 0010 0011 0012'
+    test "$profile" != exp11-candidate || smc_numbers='0004 0005 0006 0007 0008 0009 0014 0015 0016'
+    for number in $smc_numbers; do
+        found=0
+        for file in "$project_dir/patches/fex/$number-2610-"*.patch "$project_dir/patches/fex-exp11/$number-"*.patch; do
+            test -f "$file" || continue
+            found=1
             fex_smc_known_patches="$fex_smc_known_patches $file"
             if test "$number" = 0012 && test "$fex_context_trace" != 1; then
                 continue
@@ -137,6 +191,10 @@ if test "$profile" = fex-2610-candidate; then
                 fex_smc_patches="$fex_smc_patches $file"
             fi
         done
+        test "$found" = 1 || {
+            printf '%s\n' "missing FEX candidate patch $number" >&2
+            exit 1
+        }
     done
     # shellcheck disable=SC2086
     fex_smc_patches_sha256=$(shasum -a 256 $fex_smc_patches | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
@@ -152,11 +210,29 @@ dxvk_query_patch_sha256=$(shasum -a 256 "$dxvk_query_patch" | awk '{print $1}')
 dxvk_cache_patch="$project_dir/patches/proton/0008-dxvk-flush-cache-on-last-reference.patch"
 if test "$profile" = fex-2610-candidate; then
     dxvk_cache_patch="$project_dir/patches/proton/0009-dxvk-seq-cst-cache-flush.patch"
+elif test "$profile" = exp11-candidate; then
+    # Upstream's freeInstance() rewrite fixed the inverted use-count test.
+    dxvk_cache_patch="$project_dir/patches/proton-exp11/0024-dxvk-drain-partial-cache-batch.patch"
 fi
 dxvk_cache_patch_sha256=$(shasum -a 256 "$dxvk_cache_patch" | awk '{print $1}')
 dxvk_compute_patch="$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.patch"
 dxvk_compute_patch_sha256=$(shasum -a 256 "$dxvk_compute_patch" | awk '{print $1}')
 test "$dxvk_compute_patch_sha256" = 1f9d19f4029dc4d799faf5a32c5aa6bb66f76134976e06ae4c8bbc383a18022f || exit 1
+dxvk_deadline_patch=
+dxvk_deadline_patch_sha256=none
+case "$profile" in
+    stable)
+        dxvk_deadline_patch="$project_dir/patches/dxvk/0005-legacy-limiter-deadline-wait.patch"
+        dxvk_deadline_patch_sha256=33005e1c0d179d74e0c88c772be8ca49cff6aa63a91998c171af20a25addf3b8
+        ;;
+    exp11-candidate)
+        dxvk_deadline_patch="$project_dir/patches/dxvk/0004-presenter-deadline-wait.patch"
+        dxvk_deadline_patch_sha256=a206ccf1fb6dfe6d53d1d16c7dbc5af5b5404542eba92fbc20fff6eee715b65d
+        ;;
+esac
+if test -n "$dxvk_deadline_patch"; then
+    test "$(shasum -a 256 "$dxvk_deadline_patch" | awk '{print $1}')" = "$dxvk_deadline_patch_sha256"
+fi
 wine_msi_patch="$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch"
 wine_msi_patch_sha256=$(shasum -a 256 "$wine_msi_patch" | awk '{print $1}')
 wine_system_info_patch="$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch"
@@ -166,7 +242,7 @@ wine_routes_patch_sha256=$(shasum -a 256 "$wine_routes_patch" | awk '{print $1}'
 wine_output_mode_patch="$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch"
 wine_output_mode_patch_sha256=$(shasum -a 256 "$wine_output_mode_patch" | awk '{print $1}')
 wine_swapchain_chain_patch="$project_dir/patches/proton/0012-wine-keep-swapchain-pnext-chain.patch"
-wine_swapchain_chain_patch_sha256=9bc577bfa2c2c15d874fbba11bd264ebb11bb05d555ad0803a686bcdd81e4f1f
+wine_swapchain_chain_patch_sha256=cda96b6fdaaa8d8a28a3a5222353055ee9f1d723702ecf48b4d534f5bf88e986
 test "$(shasum -a 256 "$wine_swapchain_chain_patch" | awk '{print $1}')" = "$wine_swapchain_chain_patch_sha256" || {
     printf '%s\n' 'Wine swapchain-chain patch checksum mismatch' >&2
     exit 1
@@ -226,6 +302,22 @@ else
     git -C "$source_dir" submodule update --init --recursive --depth 1
 fi
 # Recover only patches owned by this builder after an interrupted build.
+if test -n "$wine_fullscreen_output_patch" &&
+   git -C "$source_dir/wine" apply --reverse --check "$wine_fullscreen_output_patch" 2>/dev/null; then
+    git -C "$source_dir/wine" apply --reverse "$wine_fullscreen_output_patch"
+fi
+if test -n "$wine_iconify_patch" &&
+   git -C "$source_dir/wine" apply --reverse --check "$wine_iconify_patch" 2>/dev/null; then
+    git -C "$source_dir/wine" apply --reverse "$wine_iconify_patch"
+fi
+if test -n "$wine_socket_completion_patch" &&
+   git -C "$source_dir/wine" apply --reverse --check "$wine_socket_completion_patch" 2>/dev/null; then
+    git -C "$source_dir/wine" apply --reverse "$wine_socket_completion_patch"
+fi
+if test -n "$vkd3d_deadline_patch" &&
+   git -C "$source_dir/vkd3d-proton" apply --reverse --check "$vkd3d_deadline_patch" 2>/dev/null; then
+    git -C "$source_dir/vkd3d-proton" apply --reverse "$vkd3d_deadline_patch"
+fi
 if git -C "$source_dir/vkd3d-proton" apply --reverse --check "$vkd3d_overlap_patch" 2>/dev/null; then
     git -C "$source_dir/vkd3d-proton" apply --reverse "$vkd3d_overlap_patch"
 fi
@@ -245,10 +337,10 @@ for file in $fex_smc_patches_reversed; do
         git -C "$source_dir/FEX" apply --reverse "$file"
     fi
 done
-if test "$profile" = fex-2610-candidate && git -C "$source_dir/FEX" apply --reverse --check "$fex_recovery_patch" 2>/dev/null; then
+if test "$candidate" = 1 && git -C "$source_dir/FEX" apply --reverse --check "$fex_recovery_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_recovery_patch"
 fi
-if test "$profile" = fex-2610-candidate && git -C "$source_dir/FEX" apply --reverse --check "$fex_cache_patch" 2>/dev/null; then
+if test "$candidate" = 1 && git -C "$source_dir/FEX" apply --reverse --check "$fex_cache_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_cache_patch"
 fi
 if git -C "$source_dir/wine" apply --reverse --check "$wine_swapchain_chain_patch" 2>/dev/null; then
@@ -315,12 +407,23 @@ runtime_lock_matches() {
     test -f "$lock" || return 1
     grep -Fqx "vkd3d_checkpoint_patch_sha256=$vkd3d_checkpoint_patch_sha256" "$lock" || return 1
     grep -Fqx "vkd3d_overlap_patch_sha256=$vkd3d_overlap_patch_sha256" "$lock" || return 1
-    if test "$profile" = stable; then
+    grep -Fqx "vkd3d_deadline_patch_sha256=$vkd3d_deadline_patch_sha256" "$lock" || return 1
+    grep -Fqx "dxvk_deadline_patch_sha256=$dxvk_deadline_patch_sha256" "$lock" || return 1
+    if test -n "$wine_socket_completion_patch"; then
+        grep -Fqx "wine_socket_completion_patch_sha256=$wine_socket_completion_patch_sha256" "$lock" || return 1
+    fi
+    if test -n "$wine_iconify_patch"; then
+        grep -Fqx "wine_iconify_patch_sha256=$wine_iconify_patch_sha256" "$lock" || return 1
+    fi
+    if test -n "$wine_fullscreen_output_patch"; then
+        grep -Fqx "wine_fullscreen_output_patch_sha256=$wine_fullscreen_output_patch_sha256" "$lock" || return 1
+    fi
+    if test "$profile" != fex-2610-candidate; then
         grep -aFq 'LIMEN_SWAPCHAIN mode=' "${lock%/*}/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll" || return 1
     fi
     grep -Fqx 'source_path_policy=portable-v2-stable-mounts' "$lock" || return 1
-    if test "$profile" = fex-2610-candidate; then
-        grep -Fqx 'proton_tag=bleeding-edge-20261008-fex-2610-candidate' "$lock" || return 1
+    if test "$candidate" = 1; then
+        grep -Fqx "proton_tag=$proton_tag" "$lock" || return 1
         grep -Fqx "fex_cache_fix_patch_sha256=$fex_cache_patch_sha256" "$lock" || return 1
         grep -Fqx "fex_cache_recovery_patch_sha256=$fex_recovery_patch_sha256" "$lock" || return 1
         grep -Fqx "fex_smc_patches_sha256=$fex_smc_patches_sha256" "$lock" || return 1
@@ -329,6 +432,8 @@ runtime_lock_matches() {
     grep -Fqx "proton_revision=$revision" "$lock" &&
         grep -Fqx "source_date_epoch=$source_date_epoch" "$lock" &&
         grep -Fqx "sdk_image=$sdk_image" "$lock" &&
+        { test "$xkbregistry_version" = none ||
+          grep -Fqx "xkbregistry_deb_sha256=$xkbregistry_runtime_deb_sha256,$xkbregistry_dev_deb_sha256" "$lock"; } &&
         grep -Fqx "build_name=$build_name" "$lock" &&
         grep -Fqx "fex_description=$fex_description" "$lock" &&
         grep -Fqx "fex_revision=$fex_revision" "$lock" &&
@@ -367,6 +472,30 @@ if test "$fex_only" = 0 &&
 fi
 
 ensure_pinned_container_image "$sdk_image"
+build_image=$sdk_image
+if test "$xkbregistry_version" != none; then
+    # winewayland needs xkbregistry, which the SDK lacks.
+    xkb_dir="$project_dir/build/upstream/debian-xkbregistry-$xkbregistry_version"
+    mkdir -p "$xkb_dir"
+    for entry in "libxkbregistry0:$xkbregistry_runtime_deb_sha256" "libxkbregistry-dev:$xkbregistry_dev_deb_sha256"; do
+        deb="$xkb_dir/${entry%%:*}_${xkbregistry_version}_arm64.deb"
+        if test ! -f "$deb" || test "$(shasum -a 256 "$deb" | awk '{print $1}')" != "${entry#*:}"; then
+            curl --fail --location --output "$deb.tmp" \
+                "https://deb.debian.org/debian/pool/main/libx/libxkbcommon/${deb##*/}"
+            test "$(shasum -a 256 "$deb.tmp" | awk '{print $1}')" = "${entry#*:}" || {
+                rm -f "$deb.tmp"; printf '%s\n' "checksum mismatch for ${deb##*/}" >&2; exit 1
+            }
+            mv "$deb.tmp" "$deb"
+        fi
+    done
+    printf 'FROM %s\nCOPY *.deb /tmp/\nRUN dpkg -i /tmp/libxkbregistry0_*.deb /tmp/libxkbregistry-dev_*.deb && rm /tmp/*.deb\n' \
+        "$sdk_image" > "$xkb_dir/Dockerfile"
+    build_image="limen-proton-sdk-xkbregistry:$(printf '%s %s %s' "$sdk_image" \
+        "$xkbregistry_runtime_deb_sha256" "$xkbregistry_dev_deb_sha256" | shasum -a 256 | cut -c1-16)"
+    if ! docker image inspect "$build_image" >/dev/null 2>&1; then
+        docker build --platform linux/arm64 --network none -t "$build_image" "$xkb_dir"
+    fi
+fi
 
 expected_inputs=$(mktemp /tmp/limen-proton-inputs.XXXXXX)
 fex_tso_patch_applied=0
@@ -380,9 +509,25 @@ wine_system_info_patch_applied=0
 wine_routes_patch_applied=0
 wine_output_mode_patch_applied=0
 wine_swapchain_chain_patch_applied=0
+wine_socket_completion_patch_applied=0
+wine_iconify_patch_applied=0
+wine_fullscreen_output_patch_applied=0
 vkd3d_checkpoint_patch_applied=0
 vkd3d_overlap_patch_applied=0
+vkd3d_deadline_patch_applied=0
 cleanup() {
+    if test "$wine_fullscreen_output_patch_applied" = 1; then
+        git -C "$source_dir/wine" apply --reverse "$wine_fullscreen_output_patch" || true
+    fi
+    if test "$wine_iconify_patch_applied" = 1; then
+        git -C "$source_dir/wine" apply --reverse "$wine_iconify_patch" || true
+    fi
+    if test "$wine_socket_completion_patch_applied" = 1; then
+        git -C "$source_dir/wine" apply --reverse "$wine_socket_completion_patch" || true
+    fi
+    if test "$vkd3d_deadline_patch_applied" = 1; then
+        git -C "$source_dir/vkd3d-proton" apply --reverse "$vkd3d_deadline_patch" || true
+    fi
     if test "$vkd3d_overlap_patch_applied" = 1; then
         git -C "$source_dir/vkd3d-proton" apply --reverse "$vkd3d_overlap_patch" || true
     fi
@@ -429,12 +574,18 @@ git -C "$source_dir/vkd3d-proton" apply --check "$vkd3d_checkpoint_patch"
 git -C "$source_dir/vkd3d-proton" apply "$vkd3d_checkpoint_patch"
 vkd3d_checkpoint_patch_applied=1
 vkd3d_changed_files=libs/vkd3d/cache.c
-if test "$profile" = stable; then
+if test "$profile" != fex-2610-candidate; then
     git -C "$source_dir/vkd3d-proton" apply --check "$vkd3d_overlap_patch"
     git -C "$source_dir/vkd3d-proton" apply "$vkd3d_overlap_patch"
     git -C "$source_dir/vkd3d-proton" apply --reverse --check "$vkd3d_overlap_patch"
     vkd3d_overlap_patch_applied=1
     vkd3d_changed_files=$(printf '%s\n' libs/vkd3d/cache.c libs/vkd3d/swapchain.c)
+fi
+if test -n "$vkd3d_deadline_patch"; then
+    git -C "$source_dir/vkd3d-proton" apply --check "$vkd3d_deadline_patch"
+    git -C "$source_dir/vkd3d-proton" apply "$vkd3d_deadline_patch"
+    vkd3d_deadline_patch_applied=1
+    git -C "$source_dir/vkd3d-proton" apply --reverse --check "$vkd3d_deadline_patch"
 fi
 test "$(git -C "$source_dir/vkd3d-proton" diff --name-only | LC_ALL=C sort)" = "$vkd3d_changed_files" || {
     echo 'unexpected VKD3D-Proton source changes' >&2
@@ -449,7 +600,7 @@ if test "$profile" = stable; then
     git -C "$source_dir/FEX" apply "$fex_process_config_path_patch"
     fex_process_config_path_patch_applied=1
 fi
-if test "$profile" = fex-2610-candidate; then
+if test "$candidate" = 1; then
     git -C "$source_dir/FEX" apply --check "$fex_cache_patch"
     git -C "$source_dir/FEX" apply "$fex_cache_patch"
     fex_cache_patch_applied=1
@@ -481,6 +632,21 @@ if test "$fex_only" = 0; then
     git -C "$source_dir/wine" apply --check "$wine_swapchain_chain_patch"
     git -C "$source_dir/wine" apply "$wine_swapchain_chain_patch"
     wine_swapchain_chain_patch_applied=1
+    if test -n "$wine_socket_completion_patch"; then
+        git -C "$source_dir/wine" apply --check "$wine_socket_completion_patch"
+        git -C "$source_dir/wine" apply "$wine_socket_completion_patch"
+        wine_socket_completion_patch_applied=1
+    fi
+    if test -n "$wine_iconify_patch"; then
+        git -C "$source_dir/wine" apply --check "$wine_iconify_patch"
+        git -C "$source_dir/wine" apply "$wine_iconify_patch"
+        wine_iconify_patch_applied=1
+    fi
+    if test -n "$wine_fullscreen_output_patch"; then
+        git -C "$source_dir/wine" apply --check "$wine_fullscreen_output_patch"
+        git -C "$source_dir/wine" apply "$wine_fullscreen_output_patch"
+        wine_fullscreen_output_patch_applied=1
+    fi
 fi
 {
     printf 'project_dir=%s\n' "$project_dir"
@@ -489,16 +655,28 @@ fi
     printf 'proton_revision=%s\n' "$revision"
     printf 'source_date_epoch=%s\n' "$source_date_epoch"
     printf 'sdk_image=%s\n' "$sdk_image"
+    test "$xkbregistry_version" = none ||
+        printf 'xkbregistry_deb_sha256=%s,%s\n' "$xkbregistry_runtime_deb_sha256" "$xkbregistry_dev_deb_sha256"
     printf 'build_name=%s\n' "$build_name"
     printf 'fex_description=%s\n' "$fex_description"
     printf 'fex_revision=%s\n' "$fex_revision"
     printf 'fex_effective_tso_patch_sha256=%s\n' "$fex_tso_patch_sha256"
     printf 'fex_process_config_path_patch_sha256=%s\n' "$fex_process_config_path_patch_sha256"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
+    printf 'dxvk_deadline_patch_sha256=%s\n' "$dxvk_deadline_patch_sha256"
+    printf 'vkd3d_deadline_patch_sha256=%s\n' "$vkd3d_deadline_patch_sha256"
+    printf 'wine_socket_completion_patch_sha256=%s\n' "$wine_socket_completion_patch_sha256"
+    printf 'wine_iconify_patch_sha256=%s\n' "$wine_iconify_patch_sha256"
+    printf 'wine_fullscreen_output_patch_sha256=%s\n' "$wine_fullscreen_output_patch_sha256"
 } >"$expected_inputs"
 
 if test -d "$build_dir"; then
-    if test ! -f "$build_dir/.limen-inputs" || \
+    # FEX-only refresh keeps the tree; media builders need its GStreamer headers.
+    if test "$fex_only" = 1 && test -f "$build_dir/.limen-inputs" && \
+       test "$(grep -Ev '^(fex_|builder_sha256=)' "$expected_inputs")" = \
+            "$(grep -Ev '^(fex_|builder_sha256=)' "$build_dir/.limen-inputs")"; then
+        :
+    elif test ! -f "$build_dir/.limen-inputs" || \
        ! cmp -s "$expected_inputs" "$build_dir/.limen-inputs"; then
         # This path is a generated, project-local cache with an exact target.
         rm -rf "$build_dir"
@@ -522,7 +700,7 @@ proton_sdk() {
         --volume "$output_dir:/output" --workdir /build/proton \
         --env HOME=/build/proton/container-home --env CARGO_HOME=/build/proton/cargo-home \
         --env XDG_CACHE_HOME=/build/proton/container-cache \
-        "$sdk_image" "$@"
+        "$build_image" "$@"
 }
 
 (
@@ -532,7 +710,7 @@ proton_sdk() {
             --target-arch=arm64 \
             --container-engine=docker \
             --build-name="$build_name" \
-            --proton-sdk-image="$sdk_image"
+            --proton-sdk-image="$build_image"
     else
         printf '%s\n' 'reusing configured Proton build tree'
     fi
@@ -622,6 +800,11 @@ if test "$fex_only" = 1; then
         printf '%s\n' 'FEX-only refresh requires DXVK cache lifetime fix from a full Proton build first' >&2
         exit 1
     }
+    grep -Fqx "dxvk_deadline_patch_sha256=$dxvk_deadline_patch_sha256" "$output_dir/build.lock" &&
+    grep -Fqx "vkd3d_deadline_patch_sha256=$vkd3d_deadline_patch_sha256" "$output_dir/build.lock" || {
+        printf '%s\n' 'FEX-only refresh requires the current deadline waits from a full Proton build first' >&2
+        exit 1
+    }
     grep -Fqx "wine_msi_amd64_host_patch_sha256=$wine_msi_patch_sha256" "$output_dir/build.lock" || {
         printf '%s\n' 'FEX-only refresh requires Wine MSI patch from a full Proton build first' >&2
         exit 1
@@ -638,6 +821,24 @@ if test "$fex_only" = 1; then
         printf '%s\n' 'FEX-only refresh requires the Wine swapchain-chain fix from a full Proton build first' >&2
         exit 1
     }
+    if test -n "$wine_socket_completion_patch"; then
+        grep -Fqx "wine_socket_completion_patch_sha256=$wine_socket_completion_patch_sha256" "$output_dir/build.lock" || {
+            printf '%s\n' 'FEX-only refresh requires the socket completion patch from a full Proton build first' >&2
+            exit 1
+        }
+    fi
+    if test -n "$wine_iconify_patch"; then
+        grep -Fqx "wine_iconify_patch_sha256=$wine_iconify_patch_sha256" "$output_dir/build.lock" || {
+            printf '%s\n' 'FEX-only refresh requires the X11 iconify patch from a full Proton build first' >&2
+            exit 1
+        }
+    fi
+    if test -n "$wine_fullscreen_output_patch"; then
+        grep -Fqx "wine_fullscreen_output_patch_sha256=$wine_fullscreen_output_patch_sha256" "$output_dir/build.lock" || {
+            printf '%s\n' 'FEX-only refresh requires the X11 fullscreen resize patch from a full Proton build first' >&2
+            exit 1
+        }
+    fi
     grep -Fqx "proton_revision=$revision" "$output_dir/build.lock" || {
         printf '%s\n' 'existing Proton runtime revision does not match the FEX build' >&2
         exit 1
@@ -697,7 +898,7 @@ if test "$fex_only" = 1; then
             print "fex_process_config_path_patch_sha256=" process_config_patch
         }
     ' "$output_dir/build.lock" >"$build_lock_tmp"
-    if test "$profile" = fex-2610-candidate; then
+    if test "$candidate" = 1; then
         sed -i '' '/^fex_cache_fix_patch_sha256=/d' "$build_lock_tmp"
         printf 'fex_cache_fix_patch_sha256=%s\n' "$fex_cache_patch_sha256" >> "$build_lock_tmp"
         sed -i '' '/^fex_cache_recovery_patch_sha256=/d' "$build_lock_tmp"
@@ -726,6 +927,9 @@ if test "$fex_only" = 1; then
             "$output_dir/files/lib/wine/aarch64-windows/dxgi.dll" \
             "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll" \
             "$output_dir/files/lib/wine/dxvk/aarch64-windows/dxgi.dll"
+        if test -n "$wine_iconify_patch"; then
+            shasum -a 256 "$output_dir/files/lib/wine/aarch64-unix/winex11.so"
+        fi
     } >"$output_dir/artifacts.lock"
     python3 "$project_dir/tools/proton_portable_data.py" --output "$output_dir" \
         --normalize-lock --source-date-epoch "$source_date_epoch"
@@ -742,9 +946,25 @@ proton_description=$(git -C "$source_dir" describe --tags)
 printf '%s %s\n' "$source_date_epoch" "$proton_description" \
     >"$build_dir/redist/version"
 rsync --delete -a "$build_dir/redist/" "$output_dir/"
+if test "$xkbregistry_version" != none; then
+    for driver in files/lib/wine/aarch64-unix/winewayland.so files/lib/wine/aarch64-windows/winewayland.drv; do
+        test -f "$output_dir/$driver" || {
+            printf '%s\n' "Proton output is missing the Wine Wayland driver: $driver" >&2
+            exit 1
+        }
+    done
+    # SteamLinuxRuntime_4-arm64 lacks libxkbregistry.
+    docker run --rm --platform linux/arm64 --network none \
+        --volume "$output_dir:/output" "$build_image" sh -ec '
+        install -d /output/files/lib/aarch64-linux-gnu /output/files/share/doc/libxkbregistry0
+        install -m 0644 /usr/lib/aarch64-linux-gnu/libxkbregistry.so.0.0.0 /output/files/lib/aarch64-linux-gnu/
+        ln -sf libxkbregistry.so.0.0.0 /output/files/lib/aarch64-linux-gnu/libxkbregistry.so.0
+        install -m 0644 /usr/share/doc/libxkbregistry0/copyright /output/files/share/doc/libxkbregistry0/copyright
+    '
+fi
 patch --directory "$output_dir" --strip 1 <"$offline_patch"
 python3 "$project_dir/tools/proton_portable_data.py" --build "$build_dir" \
-    --output "$output_dir" --image "$sdk_image" --jobs "$jobs" --source-date-epoch "$source_date_epoch"
+    --output "$output_dir" --image "$build_image" --jobs "$jobs" --source-date-epoch "$source_date_epoch"
 
 # Patch only Proton's generated DXVK source, leaving the pinned checkout
 # untouched. Rebuild both D3D11 ABIs used by the guest: PE32 WoW64 shares
@@ -768,6 +988,9 @@ patch --batch --forward --dry-run -d "$dxvk_source" -p1 < "$dxvk_cache_patch" >/
 patch --batch --forward -d "$dxvk_source" -p1 < "$dxvk_cache_patch"
 patch --batch --forward --dry-run -d "$dxvk_source" -p1 < "$dxvk_compute_patch" >/dev/null
 patch --batch --forward -d "$dxvk_source" -p1 < "$dxvk_compute_patch"
+if test -n "$dxvk_deadline_patch"; then
+    patch --batch --forward -d "$dxvk_source" -p1 < "$dxvk_deadline_patch"
+fi
 for dxvk_abi in arm64ec i386; do
     case "$dxvk_abi" in
         arm64ec) dxvk_install_arch=aarch64-windows ;;
@@ -803,7 +1026,7 @@ for artifact in "$vkd3d_d3d12" "$vkd3d_d3d12core"; do
 done
 vkd3d_d3d12_description=$(file -b "$vkd3d_d3d12")
 vkd3d_d3d12core_description=$(file -b "$vkd3d_d3d12core")
-if test "$profile" = stable; then
+if test "$profile" != fex-2610-candidate; then
     grep -aFq 'LIMEN_SWAPCHAIN mode=' "$vkd3d_d3d12core" || {
         echo 'VKD3D-Proton output is missing the bounded-overlap patch' >&2
         exit 1
@@ -857,14 +1080,12 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'schema=1\n'
     printf 'source_path_policy=portable-v2-stable-mounts\n'
     printf 'proton_revision=%s\n' "$revision"
-    if test "$profile" = fex-2610-candidate; then
-        printf 'proton_tag=bleeding-edge-20261008-fex-2610-candidate\n'
-    else
-        printf 'proton_tag=proton-11.0-2c\n'
-    fi
+    printf 'proton_tag=%s\n' "$proton_tag"
     printf 'proton_description=%s\n' "$proton_description"
     printf 'source_date_epoch=%s\n' "$source_date_epoch"
     printf 'sdk_image=%s\n' "$sdk_image"
+    test "$xkbregistry_version" = none ||
+        printf 'xkbregistry_deb_sha256=%s,%s\n' "$xkbregistry_runtime_deb_sha256" "$xkbregistry_dev_deb_sha256"
     printf 'build_name=%s\n' "$build_name"
     printf 'target_arch=arm64\n'
     printf 'fex_description=%s\n' "$fex_description"
@@ -886,9 +1107,17 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'wine_per_process_routes_patch_sha256=%s\n' "$wine_routes_patch_sha256"
     printf 'wine_follow_unscaled_output_patch_sha256=%s\n' "$wine_output_mode_patch_sha256"
     printf 'wine_swapchain_pnext_chain_patch_sha256=%s\n' "$wine_swapchain_chain_patch_sha256"
+    printf 'wine_socket_completion_patch_sha256=%s\n' "$wine_socket_completion_patch_sha256"
+    if test -n "$wine_iconify_patch"; then
+        printf 'wine_iconify_patch_sha256=%s\n' "$wine_iconify_patch_sha256"
+    fi
+    if test -n "$wine_fullscreen_output_patch"; then
+        printf 'wine_fullscreen_output_patch_sha256=%s\n' "$wine_fullscreen_output_patch_sha256"
+    fi
     printf 'dxvk_query_feature_patch_sha256=%s\n' "$dxvk_query_patch_sha256"
     printf 'dxvk_cache_lifetime_patch_sha256=%s\n' "$dxvk_cache_patch_sha256"
     printf 'dxvk_compute_patch_sha256=%s\n' "$dxvk_compute_patch_sha256"
+    printf 'dxvk_deadline_patch_sha256=%s\n' "$dxvk_deadline_patch_sha256"
     printf 'dxvk_shared_clear_abis=arm64ec,i386\n'
     printf 'wine=%s\n' "$wine_description"
     printf 'wineserver=%s\n' "$wineserver_description"
@@ -897,6 +1126,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'vkd3d_revision=%s\n' "$vkd3d_revision"
     printf 'vkd3d_checkpoint_patch_sha256=%s\n' "$vkd3d_checkpoint_patch_sha256"
     printf 'vkd3d_overlap_patch_sha256=%s\n' "$vkd3d_overlap_patch_sha256"
+    printf 'vkd3d_deadline_patch_sha256=%s\n' "$vkd3d_deadline_patch_sha256"
     printf 'vkd3d_d3d12=%s\n' "$vkd3d_d3d12_description"
     printf 'vkd3d_d3d12core=%s\n' "$vkd3d_d3d12core_description"
     printf 'vkd3d_abi=arm64ec-chpe\n'
@@ -938,6 +1168,16 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
         "$output_dir/files/lib/wine/dxvk/i386-windows/d3d11.dll" \
         "$vkd3d_d3d12" \
         "$vkd3d_d3d12core"
+    if test -n "$wine_iconify_patch"; then
+        shasum -a 256 "$output_dir/files/lib/wine/aarch64-unix/winex11.so"
+    fi
+    if test "$xkbregistry_version" != none; then
+        shasum -a 256 \
+            "$output_dir/files/lib/wine/aarch64-unix/winewayland.so" \
+            "$output_dir/files/lib/wine/aarch64-windows/winewayland.drv" \
+            "$output_dir/files/lib/aarch64-linux-gnu/libxkbregistry.so.0.0.0" \
+            "$output_dir/files/share/doc/libxkbregistry0/copyright"
+    fi
 } >"$output_dir/artifacts.lock"
 python3 - "$output_dir" <<'PY_PORTABLE_LOCK'
 import json

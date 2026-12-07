@@ -20,8 +20,10 @@ import tomllib
 
 try:
     from tools.runtime_requirement import read_package_manifest
+    from tools import shader_runtime
 except ImportError:
     from runtime_requirement import read_package_manifest
+    import shader_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 HEX = re.compile(r"(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])")
@@ -47,9 +49,13 @@ def sha(path: Path) -> str:
     return h.hexdigest()
 
 
-def tracked_patches() -> list[Path]:
+def tracked_patches(untracked: bool = False) -> list[Path]:
+    # A candidate built from the checkout may record a patch that is not yet
+    # committed (but not ignored); it still names a real file with a known hash.
+    extra = ['--others', '--exclude-standard'] if untracked else []
     return [ROOT / name for name in subprocess.check_output(
-        ['git', '-C', str(ROOT), 'ls-files', 'patches/*.patch'], text=True).splitlines()]
+        ['git', '-C', str(ROOT), 'ls-files', '--cached', *extra, 'patches/*.patch'],
+        text=True).splitlines()]
 
 
 def recipe_patches(builder: str, exclude: tuple[str, ...] = ()) -> list[Path]:
@@ -60,8 +66,13 @@ def recipe_patches(builder: str, exclude: tuple[str, ...] = ()) -> list[Path]:
         # directory and cannot be assembled as the shipping 3.1.1 component.
         # These backports belong to that comparison, not the default recipe.
         exclude += ('0005-dxvk-reject-unsupported-pipeline-statistics.patch',
-                    '0008-dxvk-flush-cache-on-last-reference.patch')
-    return list(dict.fromkeys(ROOT / name for name in names if Path(name).name not in exclude))
+                    '0008-dxvk-flush-cache-on-last-reference.patch',
+                    '0004-presenter-deadline-wait.patch',
+                    '0024-dxvk-drain-partial-cache-batch.patch')
+    # patches/*/candidates/ are opt-in experiments a builder applies only in its
+    # own candidate mode, never in the recipe a product build uses.
+    return list(dict.fromkeys(ROOT / name for name in names
+                              if Path(name).name not in exclude and '/candidates/' not in name))
 
 
 def check_lock(name: str, lock: Path, required: list[Path]) -> dict:
@@ -160,6 +171,7 @@ GUEST_GRAPHICS = ('venus', 'zink', 'zink-desktop', 'neptune', 'proton',
 
 
 def check_guest_record(record: dict) -> None:
+    known = tracked_patches(untracked=True)
     components = record['components']
     if record.get('schema_version') != 1 or not {'venus', 'zink'} <= components.keys():
         raise ValueError('guest graphics provenance must identify Venus and Zink')
@@ -196,16 +208,31 @@ def check_guest_record(record: dict) -> None:
             for args in re.findall(r'write_component_patches ' + re.escape(name) + r'\s+([^\n]+)', recipe):
                 required += [ROOT / p for p in re.findall(r'patches/[\w./-]+\.patch', args)]
         if name == 'proton':
-            stable_proton = re.search(r'^revision=([a-f0-9]{40})$',
-                (ROOT / 'scripts/build-proton-guest').read_text(), re.MULTILINE)[1]
-            # These mutually exclusive cache fixes belong to different Proton
-            # bundles; the manifest must not claim both were applied.
-            omit_cache = ('0009-dxvk-seq-cst-cache-flush.patch'
-                          if component['source_revision'] == stable_proton else
-                          '0008-dxvk-flush-cache-on-last-reference.patch')
-            required = [p for p in required if p.name != omit_cache]
-            if any(p['id'] == omit_cache for p in component.get('patches', [])):
-                raise ValueError('guest Proton: cache patch belongs to a different source pin')
+            proton_recipe = (ROOT / 'scripts/build-proton-guest').read_text()
+            stable_proton = re.search(r'^revision=([a-f0-9]{40})$', proton_recipe, re.MULTILINE)[1]
+            exp11 = re.search(r'exp11-candidate\)(.*?);;', proton_recipe, re.DOTALL)
+            exp11_proton = re.search(r'revision=([a-f0-9]{40})', exp11[1])[1] if exp11 else None
+            stable_patches = {'0008-dxvk-flush-cache-on-last-reference.patch',
+                              '0005-legacy-limiter-deadline-wait.patch',
+                              '0023-vkd3d-bounded-frame-overlap.patch'}
+            exp11_patches = {'0024-dxvk-drain-partial-cache-batch.patch',
+                             '0004-presenter-deadline-wait.patch',
+                             '0023-vkd3d-overlap-frame-limiter.patch',
+                             '0025-vkd3d-frame-deadline-wait.patch',
+                             '0026-wine-register-first-socket-completion.patch',
+                             '0027-wine-coalesce-x11-iconify.patch',
+                             '0028-wine-follow-fullscreen-output-resize.patch'}
+            fex2610_patches = {'0009-dxvk-seq-cst-cache-flush.patch'}
+            revision = component['source_revision']
+            if revision == stable_proton:
+                omit = exp11_patches | fex2610_patches
+            elif revision == exp11_proton:
+                omit = stable_patches | fex2610_patches
+            else:
+                omit = stable_patches | exp11_patches
+            required = [p for p in required if p.name not in omit]
+            if any(p['id'] in omit for p in component.get('patches', [])):
+                raise ValueError('guest Proton: patch belongs to a different source pin')
         if name == 'zink':
             if component.get('source_revision') != pin:
                 raise ValueError('guest Zink: source revision differs from the selected Mesa pin')
@@ -222,8 +249,9 @@ def check_guest_record(record: dict) -> None:
         if missing:
             raise ValueError(f'guest {name}: stale seed; missing current patches: {missing}')
         for patch in component.get('patches', []):
-            candidates = [p for p in tracked_patches() if p.name == patch['id']]
-            if len(candidates) != 1 or sha(candidates[0]) != patch['sha256']:
+            # Proton bundles carry their own series, so a file name can repeat
+            # across patches/proton*/; the name and hash together identify it.
+            if not any(p.name == patch['id'] and sha(p) == patch['sha256'] for p in known):
                 raise ValueError(f'guest {name}: unknown or changed patch: {patch}')
     proton = components.get('proton', {})
     links = proton.get('submodules_lock_text', '')
@@ -388,6 +416,8 @@ def guest_seed(seed: Path) -> dict:
                 packages[fields['Package']] = fields
         record['distribution_packages'] = packages
         check_guest_record(record)
+        if 'proton' in record['components']:
+            record['shader_runtime'] = shader_runtime.identity(record)
         return record
 
 
@@ -421,6 +451,9 @@ def main() -> None:
                     not (record['components'].get('proton', {}).get('submodules_lock_text') or
                          record['components'].get('proton', {}).get('submodule_revisions'))):
                 raise ValueError('package lacks complete guest graphics provenance; rebuild the package')
+            # Packages from before the identity was recorded get it computed here.
+            if 'proton' in record['components']:
+                record['shader_runtime'] = shader_runtime.of(record)
         args.output.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f'Graphics provenance rejected: {exc}\n')

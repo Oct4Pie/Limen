@@ -48,34 +48,24 @@ class ReleasePolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'auxiliary identity'):
                     release.reuse('v0.1.0',root/'tampered')
 
-    def test_chunked_asset_scan_checks_complete_package_and_refuses_changed_part(self):
+    def test_asset_verification_refuses_a_changed_part(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime, assets = root / "runtime", root / "assets"
             runtime.mkdir(); assets.mkdir()
             part = assets / "LimenRuntime-test.part000"
             part.write_bytes(b"compressed fragment")
-            other = assets / "source.tar.gz"
-            other.write_bytes(b"another asset")
             requirement = {"package_parts": [{"url": "https://example.com/" + part.name,
                 "size": part.stat().st_size, "sha256": build.digest(part)}]}
             (runtime / "runtime-inputs.json").write_text(json.dumps({"requirement": requirement}))
             (runtime / "runtime-requirement.json").write_text(json.dumps(requirement))
-            package = runtime / "runtime.tar.zst"
-            package.write_bytes(b"complete compressed package")
+            (runtime / "runtime.tar.zst").write_bytes(b"complete compressed package")
             with patch.object(release, "verify"), patch.object(release.runtime_release_gate, "inspect_package"), \
-                 patch.object(release, "run") as scanner, patch.dict(os.environ,
-                    LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY="public", LIMEN_RUNTIME_MANIFEST_KEY_ID="key-id"):
-                release.scan_assets(assets, runtime)
-                arguments = scanner.call_args.args
-                self.assertIn(package, arguments)
-                self.assertIn(other, arguments)
-                self.assertNotIn(part, arguments)
+                 patch.dict(os.environ, LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY="public", LIMEN_RUNTIME_MANIFEST_KEY_ID="key-id"):
+                release.verify_assets(assets, runtime)
                 part.write_bytes(b"changed")
-                scanner.reset_mock()
                 with self.assertRaisesRegex(ValueError, "part identity"):
-                    release.scan_assets(assets, runtime)
-                scanner.assert_not_called()
+                    release.verify_assets(assets, runtime)
 
     def test_source_archive_rejects_inherited_parent_repository(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -87,10 +77,10 @@ class ReleasePolicyTests(unittest.TestCase):
                     build.source_archive(root / "source.tar.gz")
                 self.assertEqual(commands.call_count, 1)
 
-    def test_runtime_digest_ignores_app_and_export_list_but_tracks_guest(self):
+    def test_runtime_digest_ignores_app_and_host_toolchains_but_tracks_guest(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            names = ["crates/limen-app/src/app_updates.rs", "config/public-export.json", "guest/runtime/proton-run"]
+            names = ["crates/limen-app/src/app_updates.rs", "config/github-host-toolchains.json", "guest/runtime/proton-run"]
             for name in names:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -216,18 +206,6 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertIn("environment: release", workflow)
         self.assertIn("environment: release", runtime)
         self.assertIn("ubuntu-24.04-arm", runtime)
-
-    def test_public_export_contains_every_ci_test_module(self):
-        import re
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        exported = {row["destination"] for row in json.loads((ROOT / "config/public-export.json").read_text())["files"]}
-        modules = re.findall(r"tools\.tests\.[a-z_]+", workflow)
-        for module in modules:
-            self.assertIn(module.replace(".", "/") + ".py", exported)
-        self.assertIn("tools/guest_test_env.py", exported)
-        self.assertIn("tools/check_native_views.py", exported)
-        self.assertIn("tools/tests/test_desktop_game_profiles.py", exported)
-
 
 class NotaryApiTests(unittest.TestCase):
     def test_api_key_notarization_preserves_profile_support_and_staples_only_acceptance(self):

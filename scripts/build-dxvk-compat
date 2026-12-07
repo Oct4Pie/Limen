@@ -16,16 +16,52 @@ compute_patch="$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.pat
 # The product-pin mode isolates a DXVK-only comparison without rebuilding Wine.
 # It carries the same existing DXVK backports as build-proton-guest.
 profile=${LIMEN_DXVK_PROFILE:-compat}
+status=experimental-upstream-candidate-shared-clear-fix
+arm64x_flags=
+exp11=0
+deadline_patch="$project_dir/patches/dxvk/0005-legacy-limiter-deadline-wait.patch"
+deadline_patch_sha256=33005e1c0d179d74e0c88c772be8ca49cff6aa63a91998c171af20a25addf3b8
 case "$profile" in
     compat) extra_patches= ;;
-    proton-stable)
+    proton-stable|proton-stable-low-spin)
         source_dir="$project_dir/build/upstream/proton/dxvk"
         revision=a6764047e587178283fcde4073ae6e1410af594f
         version=2.7.1
         extra_patches="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch $project_dir/patches/proton/0008-dxvk-flush-cache-on-last-reference.patch"
+        if test "$profile" = proton-stable-low-spin; then
+            deadline_patch=
+            extra_patches="$extra_patches $project_dir/patches/dxvk/candidates/0002-cap-frame-limiter-spin.patch"
+            status=experimental-product-pin-low-spin
+        fi
+        ;;
+    proton-exp11|proton-exp11-frame-wait|proton-exp11-deadline-wait|proton-exp11-dxgi-trace)
+        exp11=1
+        source_dir="$project_dir/build/upstream/proton-exp11-candidate/dxvk"
+        revision=9e57fa0b2c5b495ba1c890017d659935e5f1df65
+        version=3.1.1
+        sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:3a8199ffdd54c51f47e1b0d059e6fe583745214043f1f8c2e2e18377e72a3776
+        arm64x_flags="-marm64x -march=armv8.2-a -mtune=cortex-x3 -fwrapv -fno-strict-aliasing -fno-omit-frame-pointer"
+        deadline_patch="$project_dir/patches/dxvk/0004-presenter-deadline-wait.patch"
+        deadline_patch_sha256=a206ccf1fb6dfe6d53d1d16c7dbc5af5b5404542eba92fbc20fff6eee715b65d
+        extra_patches="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch $project_dir/patches/proton-exp11/0024-dxvk-drain-partial-cache-batch.patch"
+        status=exp11-product-pin
+        if test "$profile" = proton-exp11-dxgi-trace; then
+            dxgi_trace_patch="$project_dir/patches/dxvk/candidates/0004-dxgi-call-trace.patch"
+            test "$(shasum -a 256 "$dxgi_trace_patch" | awk '{print $1}')" = ef8551723a1c81b152978d06f16ea6b41ca29e940efc4ca31c2409593106457e
+            extra_patches="$extra_patches $dxgi_trace_patch"
+            status=experimental-exp11-dxgi-call-trace
+        elif test "$profile" != proton-exp11; then
+            frame_wait_patch="$project_dir/patches/dxvk/candidates/0003-presenter-frame-wait-diagnostics.patch"
+            test "$(shasum -a 256 "$frame_wait_patch" | awk '{print $1}')" = 2485dbfe6bd720893dd19e4a2cfe929ce9dbd0e50152276e5595a02c227c7a0a
+            status=experimental-exp11-frame-wait-diagnostics
+        fi
         ;;
     *) echo 'invalid LIMEN_DXVK_PROFILE' >&2; exit 2 ;;
 esac
+if test -n "$deadline_patch"; then
+    test "$(shasum -a 256 "$deadline_patch" | awk '{print $1}')" = "$deadline_patch_sha256"
+    extra_patches="$extra_patches $deadline_patch ${frame_wait_patch:-}"
+fi
 results_override() {
     python3 - "$project_dir/build/results" "$1" <<'PY_PATH'
 from pathlib import Path
@@ -44,6 +80,13 @@ if test "$profile" != compat && { test -z "${LIMEN_DXVK_BUILD_DIR:-}" || test -z
     echo 'product-pin comparisons require isolated build and output directories' >&2; exit 2
 fi
 case "$jobs" in ''|*[!0-9]*|0) echo 'invalid LIMEN_BUILD_JOBS' >&2; exit 2;; esac
+if test "$exp11" = 1 || test -n "${LIMEN_DXVK_BUILD_DIR:-}"; then
+    # Use the prepared Proton gitlink read-only. Never update the shared checkout.
+    test -e "$source_dir/.git" || {
+        echo 'prepare the pinned DXVK source and submodules first' >&2
+        exit 1
+    }
+fi
 if test ! -e "$source_dir/.git"; then
     mkdir -p "$source_dir"
     git -C "$source_dir" init -q
@@ -52,7 +95,15 @@ if test ! -e "$source_dir/.git"; then
     git -C "$source_dir" -c advice.detachedHead=false checkout --detach FETCH_HEAD
 fi
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
-git -C "$source_dir" submodule update --init --recursive --depth 1
+if test "$exp11" = 1 || test -n "${LIMEN_DXVK_BUILD_DIR:-}"; then
+    submodule_status=$(git -C "$source_dir" submodule status --recursive)
+    if printf '%s\n' "$submodule_status" | grep -q '^[+-U]'; then
+        echo 'DXVK submodules must match the pinned gitlinks' >&2
+        exit 1
+    fi
+else
+    git -C "$source_dir" submodule update --init --recursive --depth 1
+fi
 test -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)"
 source_date_epoch=$(git -C "$source_dir" show -s --format=%ct "$revision")
 shared_clear_patch_sha256=$(shasum -a 256 "$shared_clear_patch" | awk '{print $1}')
@@ -84,14 +135,20 @@ fi
 rm -rf "$stage_dir"
 mkdir -p "$build_dir" "$output_dir" "$stage_dir"
 rsync -a --exclude=.git "$source_dir/" "$stage_dir/"
-patch -d "$stage_dir" -p1 < "$shared_clear_patch"
+if test "$exp11" = 1 &&
+    patch --batch --reverse --dry-run -d "$stage_dir" -p1 < "$shared_clear_patch" >/dev/null 2>&1; then
+    printf '%s\n' 'Shared clear change already present on Exp11 pin'
+else
+    patch -d "$stage_dir" -p1 < "$shared_clear_patch"
+fi
 for file in $extra_patches; do patch -d "$stage_dir" -p1 < "$file"; done
 patch -d "$stage_dir" -p1 < "$compute_patch"
 docker run --rm --platform linux/arm64 --cpus "$jobs" --memory 3g \
     --env JOBS="$jobs" \
     --env SOURCE_DATE_EPOCH="$source_date_epoch" \
-    --env CFLAGS="-ffile-prefix-map=/source=/usr/src/dxvk -ffile-prefix-map=/build=/usr/src/dxvk-build" \
-    --env CXXFLAGS="-ffile-prefix-map=/source=/usr/src/dxvk -ffile-prefix-map=/build=/usr/src/dxvk-build" \
+    --env CFLAGS="-ffile-prefix-map=/source=/usr/src/dxvk -ffile-prefix-map=/build=/usr/src/dxvk-build ${arm64x_flags}" \
+    --env CXXFLAGS="-ffile-prefix-map=/source=/usr/src/dxvk -ffile-prefix-map=/build=/usr/src/dxvk-build ${arm64x_flags}" \
+    --env DXVK_ARM64X="$arm64x_flags" \
     --env TZ=UTC \
     --env LC_ALL=C \
     --volume "$stage_dir:/source:ro" \
@@ -99,10 +156,14 @@ docker run --rm --platform linux/arm64 --cpus "$jobs" --memory 3g \
     --volume "$cross_file:/cross.ini:ro" \
     "$sdk" sh -ec '
         if test ! -f /build/build.ninja; then
+            set --
+            if test -n "$DXVK_ARM64X"; then
+                set -- -Dc_link_args=-marm64x -Dcpp_link_args=-marm64x
+            fi
             meson setup /build /source --cross-file /cross.ini --buildtype release \
                 -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
                 --wrap-mode=nodownload -Denable_d3d8=false -Denable_d3d9=false \
-                -Denable_d3d10=false -Denable_d3d11=true -Denable_dxgi=true
+                -Denable_d3d10=false -Denable_d3d11=true -Denable_dxgi=true "$@"
         fi
         ninja -C /build -j "$JOBS" src/d3d11/d3d11.dll src/dxgi/dxgi.dll
     ' > "$output_dir/build.log" 2>&1 || {
@@ -120,7 +181,7 @@ for dll in d3d11 dxgi; do
 done
 {
     printf 'dxvk_version=%s\ndxvk_revision=%s\nabi=arm64ec\nsdk=%s\n' "$version" "$revision" "$sdk"
-    printf 'status=experimental-upstream-candidate-shared-clear-fix\nrequired_vulkan_api=1.3\n'
+    printf 'status=%s\nrequired_vulkan_api=1.3\n' "$status"
     printf 'source_date_epoch=%s\n' "$source_date_epoch"
     printf 'build_inputs_sha256=%s\n' "$build_inputs"
     printf 'shared_clear_patch_sha256=%s\n' "$shared_clear_patch_sha256"

@@ -87,11 +87,21 @@ int main(void)
     setenv("LIMEN_VK_FRAME_RATE", "1000", 1);
     assert(period_for(NULL) == 1000000);
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO };
+    unsetenv("LIMEN_FRAME_LIMITER_DXVK");
     const char *engines[] = { "DXVK", "dxvk", "vkd3d", "vkd3d-proton" };
     for (size_t n = 0; n < sizeof(engines) / sizeof(*engines); ++n) {
         app.pEngineName = engines[n];
         assert(period_for(&app) == 0);
     }
+    setenv("LIMEN_FRAME_LIMITER_DXVK", "1", 1);
+    app.pEngineName = "DXVK";
+    assert(period_for(&app) == 1000000);
+    app.pEngineName = "vkd3d-proton";
+    assert(period_for(&app) == 0);
+    setenv("LIMEN_FRAME_LIMITER_DXVK", "0", 1);
+    app.pEngineName = "DXVK";
+    assert(period_for(&app) == 0);
+    unsetenv("LIMEN_FRAME_LIMITER_DXVK");
     app.pEngineName = "zink";
     assert(period_for(&app) == 1000000);
     VkLayerInstanceLink il = { .pfnNextGetInstanceProcAddr = fake_gipa };

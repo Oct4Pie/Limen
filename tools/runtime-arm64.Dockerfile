@@ -183,8 +183,9 @@ ARG LIMEN_LABWC_CURSOR_DISABLE_FIX=0
 # select a newer builder library or a downloaded Meson fallback.
 RUN test "$(dpkg-query -W -f='${Version}' libsfdo-dev)" = '0.1.3-1+b1' \
     && test "$(dpkg-query -W -f='${Version}' libsfdo0)" = '0.1.3-1+b1'
-COPY wlroots-cursor-disable.patch /build/wlroots-cursor-disable.patch
-COPY labwc-app-frames.patch labwc-frame-trace.patch labwc-client-header-drag.patch limen-labwc-telemetry.h /build/
+COPY wlroots-cursor-disable.patch wlroots-xwayland-native-scale.patch wlroots-xwm-association-map-race.patch /build/
+COPY labwc-app-frames.patch labwc-frame-trace.patch labwc-client-header-drag.patch labwc-xwayland-unmapped.patch limen-labwc-telemetry.h /build/
+COPY labwc-background-pacing.patch limen-labwc-background-pacing.h /build/
 RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && curl -fL --retry 2 https://github.com/labwc/labwc/archive/refs/tags/0.9.8.tar.gz -o /build/labwc-0.9.8.tar.gz \
     && curl -fL --retry 2 https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.19.0/wlroots-0.19.0.tar.gz -o /build/wlroots-0.19.0.tar.gz \
@@ -199,11 +200,15 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
         0) ;; \
         1) cd /build/labwc-0.9.8/subprojects/wlroots && patch -p1 < /build/wlroots-cursor-disable.patch ;; \
         *) exit 2 ;; esac \
+    && (cd /build/labwc-0.9.8/subprojects/wlroots && patch --fuzz=0 -p1 < /build/wlroots-xwayland-native-scale.patch) \
+    && (cd /build/labwc-0.9.8/subprojects/wlroots && patch --fuzz=0 -p1 < /build/wlroots-xwm-association-map-race.patch) \
     && cd /build/labwc-0.9.8 \
     && patch --fuzz=0 -p1 < /build/labwc-app-frames.patch \
     && patch --fuzz=0 -p1 < /build/labwc-frame-trace.patch \
     && patch --fuzz=0 -p1 < /build/labwc-client-header-drag.patch \
-    && cp /build/limen-labwc-telemetry.h src/ \
+    && patch --fuzz=0 -p1 < /build/labwc-xwayland-unmapped.patch \
+    && patch --fuzz=0 -p1 < /build/labwc-background-pacing.patch \
+    && cp /build/limen-labwc-telemetry.h /build/limen-labwc-background-pacing.h src/ \
     && meson setup build --prefix=/usr --wrap-mode=nodownload --force-fallback-for=wlroots \
         -Dxwayland=enabled -Dicon=enabled \
         -Dwlroots:renderers=$LIMEN_LABWC_RENDERERS -Dwlroots:backends=drm,libinput \
@@ -216,13 +221,16 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && cp /usr/share/doc/libsfdo0/copyright /out/usr/share/doc/labwc/limen-build/libsfdo-copyright \
     && printf 'libsfdo_version=0.1.3-1+b1\nlibsfdo_linkage=shared\nicons=enabled\n' \
         > /out/usr/share/doc/labwc/limen-build/icons.lock \
-    && cp /build/wlroots-cursor-disable.patch /build/labwc-app-frames.patch /build/labwc-frame-trace.patch /build/labwc-client-header-drag.patch /build/limen-labwc-telemetry.h /out/usr/share/doc/labwc/limen-build/ \
+    && cp /build/wlroots-cursor-disable.patch /build/wlroots-xwayland-native-scale.patch /build/wlroots-xwm-association-map-race.patch /build/labwc-app-frames.patch /build/labwc-frame-trace.patch /build/labwc-client-header-drag.patch /build/labwc-xwayland-unmapped.patch /build/limen-labwc-telemetry.h /out/usr/share/doc/labwc/limen-build/ \
+    && cp /build/labwc-background-pacing.patch /build/limen-labwc-background-pacing.h /out/usr/share/doc/labwc/limen-build/ \
     && printf 'cursor_disable_fix=%s\n' "$LIMEN_LABWC_CURSOR_DISABLE_FIX" \
         > /out/usr/share/doc/labwc/limen-build/cursor-disable.lock \
     && dpkg-query -W > /out/usr/share/doc/labwc/limen-build/builder-packages.lock \
     && printf 'wlroots_renderers=%s\n' "$LIMEN_LABWC_RENDERERS" > /out/usr/share/doc/labwc/limen-build/renderers.lock \
     && cd /out/usr/share/doc/labwc/limen-build \
-    && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz wlroots-cursor-disable.patch labwc-app-frames.patch labwc-frame-trace.patch labwc-client-header-drag.patch limen-labwc-telemetry.h icons.lock libsfdo-copyright > source.sha256
+    && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz wlroots-cursor-disable.patch wlroots-xwayland-native-scale.patch labwc-app-frames.patch labwc-frame-trace.patch labwc-client-header-drag.patch labwc-xwayland-unmapped.patch limen-labwc-telemetry.h icons.lock libsfdo-copyright > source.sha256
+RUN cd /out/usr/share/doc/labwc/limen-build \
+    && sha256sum labwc-background-pacing.patch limen-labwc-background-pacing.h wlroots-xwm-association-map-race.patch >> source.sha256
 
 # The dock: sfwbar merges pinned apps with running windows through
 # wlr-foreign-toplevel and offers focus/minimise/close menus. Debian 13 has no
@@ -270,6 +278,33 @@ RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
         sfwbar-taskbar-group-actions.patch sfwbar-windowinfo-source-type.patch \
         sfwbar-steam-game-icons.patch > source.sha256
 
+FROM desktop-base AS xwayland-build
+RUN sed 's/^Types: deb$/Types: deb-src/' /etc/apt/sources.list.d/debian.sources \
+        > /etc/apt/sources.list.d/xwayland-source.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends libgbm-dev=26.1.2-1~bpo13+1 \
+    && apt-get build-dep -y --no-install-recommends xwayland=2:24.1.6-1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY xwayland-hidden-present.patch /build/
+RUN mkdir -p /build/source /out/usr/share/doc/xwayland/limen-build \
+    && cd /build/source \
+    && curl -fL --retry 2 -O https://deb.debian.org/debian/pool/main/x/xwayland/xwayland_24.1.6.orig.tar.xz \
+    && curl -fL --retry 2 -O https://deb.debian.org/debian/pool/main/x/xwayland/xwayland_24.1.6-1.debian.tar.xz \
+    && printf '%s  %s\n' \
+        737e612ca36bbdf415a911644eb7592cf9389846847b47fa46dc705bd754d2d7 xwayland_24.1.6.orig.tar.xz \
+        fcfc0c634b7aaaa059c2e9337da2330c6b5c20b084009494d144c34bac9715ef xwayland_24.1.6-1.debian.tar.xz \
+        | sha256sum -c - \
+    && tar -xf xwayland_24.1.6.orig.tar.xz \
+    && cd xwayland-24.1.6 \
+    && tar -xf ../xwayland_24.1.6-1.debian.tar.xz \
+    && patch --fuzz=0 -p1 < /build/xwayland-hidden-present.patch \
+    && DEB_BUILD_OPTIONS=parallel=6 dpkg-buildpackage -b -uc -us \
+    && dpkg-deb -x ../xwayland_24.1.6-1_arm64.deb /out \
+    && cd /out/usr/share/doc/xwayland/limen-build \
+    && cp /build/source/*.tar.xz /build/xwayland-hidden-present.patch ../copyright . \
+    && sha256sum *.tar.xz xwayland-hidden-present.patch copyright > source.sha256 \
+    && dpkg-query -W > builder-packages.lock
+
 FROM desktop-base AS desktop-user
 RUN test "$(dpkg-query -W -f='${Version}' libsfdo0)" = '0.1.3-1+b1'
 COPY --from=sfwbar-build /out/opt/limen/sfwbar /opt/limen/sfwbar
@@ -277,6 +312,8 @@ COPY --from=plank-build /out/usr/lib/aarch64-linux-gnu/libplank.so.1.0.0 /usr/li
 COPY --from=plank-build /out/usr/share/doc/libplank1/limen-build /usr/share/doc/libplank1/limen-build
 COPY --from=labwc-build /out/usr/bin/labwc /usr/bin/labwc
 COPY --from=labwc-build /out/usr/share/doc/labwc/limen-build /usr/share/doc/labwc/limen-build
+COPY --from=xwayland-build /out/usr/bin/Xwayland /usr/bin/Xwayland
+COPY --from=xwayland-build /out/usr/share/doc/xwayland/limen-build /usr/share/doc/xwayland/limen-build
 
 # One desktop-owned server shares virtio-snd's single playback substream.
 RUN apt-get update && apt-get install -y --no-install-recommends \

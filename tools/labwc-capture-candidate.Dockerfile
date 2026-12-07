@@ -49,10 +49,12 @@ RUN cd /candidate \
     && meson setup drm/build drm --prefix=$LIMEN_CANDIDATE_PREFIX --libdir=lib/aarch64-linux-gnu \
         -Dauto_features=disabled -Dtests=false \
     && meson compile -C drm/build && meson install -C drm/build
-COPY labwc-capture-identity.patch limen-toplevel-capture.c limen-toplevel-capture-v1.xml /candidate/
+COPY labwc-capture-identity.patch labwc-capture-popups.patch labwc-capture-move.patch limen-toplevel-capture.c limen-toplevel-capture-v1.xml /candidate/
 RUN cd /candidate/labwc \
     && patch --fuzz=0 -p1 < ../labwc-capture-candidate.patch \
     && patch --fuzz=0 -p1 < ../labwc-capture-identity.patch \
+    && patch --fuzz=0 -p1 < ../labwc-capture-popups.patch \
+    && patch --fuzz=0 -p1 < ../labwc-capture-move.patch \
     && cp ../limen-labwc-telemetry.h ../limen-toplevel-process.c src/ \
     && cp ../limen-toplevel-capture.c src/ \
     && cp ../limen-toplevel-process-v1.xml protocols/ \
@@ -60,7 +62,7 @@ RUN cd /candidate/labwc \
     && mv ../wlroots subprojects/wlroots \
     && meson setup build --prefix=$LIMEN_CANDIDATE_PREFIX --libdir=lib/aarch64-linux-gnu \
         --wrap-mode=nodownload --force-fallback-for=wlroots-0.20 \
-        -Dxwayland=enabled -Dicon=disabled -Dtest=enabled \
+        -Dxwayland=enabled -Dicon=enabled -Dtest=enabled \
         -Dwlroots:renderers=gles2,vulkan -Dwlroots:backends=drm,libinput \
         -Dwlroots:allocators=gbm -Dwlroots:session=enabled -Dwlroots:xwayland=enabled \
     && meson compile -C build \

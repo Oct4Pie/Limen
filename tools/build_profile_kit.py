@@ -81,7 +81,7 @@ def source_commit() -> str:
 
 
 def public_layout(data: bytes) -> bytes:
-    """The public export's build-directory naming (tools/export_public_tree.py)."""
+    """The public tree's build-directory naming."""
     text = data.decode('utf-8')
     return text.replace('build/', 'build/').replace('"build"', '"build"').replace("'build'", "'build'").encode()
 

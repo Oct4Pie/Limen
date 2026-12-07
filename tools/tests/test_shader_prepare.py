@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from shader_prepare import check_clone_disk
+from shader_prepare import check_clone_disk, privacy_version
 
 
 class ShaderPrepareTests(unittest.TestCase):
@@ -29,3 +29,9 @@ class ShaderPrepareTests(unittest.TestCase):
             self.assertFalse(marker.exists())
             self.assertEqual(source.read_text(),'source stays unchanged')
             self.assertTrue((root/'clone-adjustments.json').is_file())
+
+
+class PrivacyVersionTests(unittest.TestCase):
+    def test_matches_the_app_notice_so_an_unattended_run_is_not_asked_again(self):
+        source=(Path(__file__).resolve().parents[2]/'crates/limen-app/src/telemetry.rs').read_text()
+        self.assertIn(f'pub const PRIVACY_VERSION: u32 = {privacy_version()};',source)

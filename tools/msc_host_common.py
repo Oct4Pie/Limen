@@ -17,7 +17,7 @@ def verify_compiler_selection(stderr):
             'msl_gpl_body_requests':native_bodies, 'msl_gpl_links':native_links}
 
 
-def verify_loaded_libraries(stderr, driver, converter, mode):
+def verify_loaded_libraries(stderr, driver, converter, mode, *, parent_pid=None):
     """Require actual dyld paths, rejecting extra copies of pinned libraries.
 
     A requested ICD path or driver name is not evidence of the loaded image:
@@ -27,9 +27,16 @@ def verify_loaded_libraries(stderr, driver, converter, mode):
     # Compiler children inherit stderr. Two dyld writes can meet without a
     # newline; a second dyld prefix starts its own record, not a library path.
     # Keep both records so an extra wrong dependency still fails validation.
-    stderr = re.sub(r'(?<!\n)(?=dyld\[\d+\]:)', '\n', stderr)
-    paths = sorted({Path(p).resolve() for p in re.findall(
-        r'^dyld\[\d+\]:\s+(?:<[^>]+>\s+)?(/[^\n]+)$', stderr, re.M)})
+    if parent_pid is not None:
+        # Worker writes can interleave inside a UUID or path, beyond repair by
+        # newline splitting. Authenticate complete records from the known parent.
+        pattern = re.compile(r'^dyld\[(\d+)\]: <[0-9A-Fa-f-]{36}> (/[^<>\r\n]+)$')
+        paths = sorted({Path(m.group(2)).resolve() for line in stderr.splitlines()
+                        if (m := pattern.fullmatch(line)) and int(m.group(1)) == parent_pid})
+    else:
+        stderr = re.sub(r'(?<!\n)(?=dyld\[\d+\]:)', '\n', stderr)
+        paths = sorted({Path(p).resolve() for p in re.findall(
+            r'^dyld\[\d+\]:\s+(?:<[^>]+>\s+)?(/[^\n]+)$', stderr, re.M)})
     expected = {
         'driver': driver / 'lib/libvulkan_kosmickrisp.dylib',
         'spirv_tools': driver / 'lib/libSPIRV-Tools.dylib',

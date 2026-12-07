@@ -235,7 +235,7 @@ present_wait_patch="$project_dir/patches/mesa/0032-venus-opt-in-present-wait.pat
 test "$(shasum -a 256 "$present_wait_patch" | awk '{print $1}')" = f38e47e32e321edf80e015b26198287706d911f29e1c2792b8793999d1f09b74 || exit 1
 patches="$patches $present_wait_patch"
 zero_area_patch="$project_dir/patches/mesa/0033-wsi-reject-zero-area-swapchains.patch"
-test "$(shasum -a 256 "$zero_area_patch" | awk '{print $1}')" = caa06752b976666a0e369c888daa3d8c83ae0cb3d3654831d805a37399e6750d || exit 1
+test "$(shasum -a 256 "$zero_area_patch" | awk '{print $1}')" = 1f2fa106350c40fc8e5c3452cc0500dab1d9c23d184882076964f08a7ba519c7 || exit 1
 patches="$patches $zero_area_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/vulkan/wsi/wsi_common.c | LC_ALL=C sort -u)
 deferred_descriptor_patch="$project_dir/patches/mesa/0034-venus-deferred-descriptor-updates.patch"
@@ -254,6 +254,11 @@ test "$(shasum -a 256 "$graphics_memory_patch" | awk '{print $1}')" = 0462ffb988
     echo 'Venus graphics memory patch hash mismatch' >&2; exit 1
 }
 patches="$patches $graphics_memory_patch"
+reply_shmem_patch="$project_dir/patches/mesa/0036-venus-hold-reply-shmem-for-set-reply.patch"
+test "$(shasum -a 256 "$reply_shmem_patch" | awk '{print $1}')" = 9745549317545bc58fdfb773935b260badd9dd83806a39bd815a3d4c860bae28 || {
+    echo 'Venus reply shmem patch hash mismatch' >&2; exit 1
+}
+patches="$patches $reply_shmem_patch"
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
     case "$experimental_root" in
