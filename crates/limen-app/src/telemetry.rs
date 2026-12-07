@@ -614,9 +614,15 @@ impl SessionRecord {
 }
 
 impl SessionRecord {
-    /// The summary's route and version fields, for an incident event.
+    /// The route the game's presenting process actually used, once observed.
+    pub(crate) fn loaded_route(&self) -> Option<String> {
+        self.route.loaded.as_ref().and_then(LoadedRoute::route_id)
+    }
+    /// An incident names the route that ran; before that is observed, the
+    /// summary's requested route.
     pub(crate) fn incident_route(&self) -> Option<String> {
-        recommendation_route(&self.route, self.identity.executable_name.as_deref())
+        self.loaded_route()
+            .or_else(|| recommendation_route(&self.route, self.identity.executable_name.as_deref()))
     }
     pub(crate) fn incident_version(&self, key: &str) -> Option<String> {
         approved_version(self.versions.get(key))

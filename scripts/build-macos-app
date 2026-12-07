@@ -65,8 +65,12 @@ test -f "$glib_host_library" || {
 # (install names relocated, ad hoc signed with 4 KiB pages). A different local
 # binary must be reviewed and pinned before it can enter a signed app. Name the
 # keg, not opt/zstd: Homebrew moves that link on upgrade, and its cleanup can
-# delete the old keg, so LIMEN_ZSTD_HOST_KEG may name a copy.
+# delete the old keg. A copy in build/host-tools/zstd-1.5.7_1 is used then;
+# LIMEN_ZSTD_HOST_KEG names another.
 zstd_keg=${LIMEN_ZSTD_HOST_KEG:-/opt/homebrew/Cellar/zstd/1.5.7_1}
+if [ -z "${LIMEN_ZSTD_HOST_KEG:-}" ] && [ ! -d "$zstd_keg" ]; then
+    zstd_keg="$project_dir/build/host-tools/zstd-1.5.7_1"
+fi
 zstd_host_binary=${LIMEN_ZSTD_HOST_BINARY:-"$zstd_keg/bin/zstd"}
 zstd_host_license=${LIMEN_ZSTD_HOST_LICENSE:-"$zstd_keg/LICENSE"}
 zstd_host_sha256=0af7fa9c0ec14c10a401c6fc44b5d4a028642c70cfb96d9399b35db28f2bf637

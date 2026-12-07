@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import struct
@@ -436,6 +437,25 @@ class BundleTests(unittest.TestCase):
         self.identity = json.dumps({"codegen_identity": "a" * 64, "inputs": []}, indent=2).encode() + b"\n"
         self.write_macho(macos / "Limen", gate.ARM64_CPU_TYPE, self.identity)
         self.write_provenance(digest(self.identity), {r: "b" * 64 for r in gate.SHADER_ROUTES})
+        self.write_info("27.0")
+
+    def write_info(self, minimum: str | None):
+        info = {"CFBundleExecutable": "Limen"}
+        if minimum is not None:
+            info["LSMinimumSystemVersion"] = minimum
+        (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+
+    @staticmethod
+    def build_version(major: int, minor: int = 0, platform: int = 1) -> bytes:
+        return struct.pack("<IIIIII", gate.LC_BUILD_VERSION, 24, platform,
+                           (major << 16) | (minor << 8), 0, 0)
+
+    def write_macho_commands(self, path: Path, commands: list[bytes]):
+        body = b"".join(commands)
+        header = gate.MACHO64_LE + struct.pack("<IIIIIII", gate.ARM64_CPU_TYPE, 0, 6,
+                                               len(commands), len(body), 0, 0)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(header + body)
 
     def write_macho(self, path: Path, cpu: int, payload: bytes = b""):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -473,6 +493,53 @@ class BundleTests(unittest.TestCase):
         result = gate.inspect_bundle(self.app)
         self.assertIn("Contents/MacOS/Limen", result["mach_o_files"])
         self.assertEqual(result["shader_identity"]["codegen_identity"], "a" * 64)
+
+    def test_dylib_above_the_minimum_macos_is_refused(self):
+        self.write_macho_commands(self.app / "Contents/Frameworks/liblz4.1.dylib",
+                                  [self.build_version(27, 2)])
+        with self.assertRaisesRegex(gate.GateError, r"needs macOS 27\.2\.0, above .* 27\.0\.0: "
+                                    r"Contents/Frameworks/liblz4\.1\.dylib"):
+            gate.inspect_bundle(self.app)
+
+    def test_dylib_at_or_below_the_minimum_macos_passes(self):
+        self.write_macho_commands(self.app / "Contents/Frameworks/a.dylib", [self.build_version(27)])
+        self.write_macho_commands(self.app / "Contents/Frameworks/b.dylib", [self.build_version(15)])
+        result = gate.inspect_bundle(self.app)
+        self.assertEqual(result["minimum_macos"], "27.0.0")
+        self.assertEqual(result["highest_mach_o_minimum_macos"], "27.0.0")
+
+    def test_old_version_min_command_is_checked(self):
+        command = struct.pack("<IIII", gate.LC_VERSION_MIN_MACOSX, 16, 28 << 16, 0)
+        self.write_macho_commands(self.app / "Contents/MacOS/old", [command])
+        with self.assertRaisesRegex(gate.GateError, "needs macOS 28.0.0"):
+            gate.inspect_bundle(self.app)
+
+    def test_other_platforms_are_ignored(self):
+        self.write_macho_commands(self.app / "Contents/Frameworks/ios.dylib",
+                                  [self.build_version(30, platform=2)])
+        gate.inspect_bundle(self.app)
+
+    def test_limen_bundle_needs_a_minimum_macos(self):
+        self.write_info(None)
+        with self.assertRaisesRegex(gate.GateError, "no LSMinimumSystemVersion"):
+            gate.inspect_bundle(self.app)
+
+    def test_fat_slices_report_their_highest_minimum(self):
+        thin = self.root / "thin"
+        slices = []
+        for major in (14, 26):
+            self.write_macho_commands(thin, [self.build_version(major)])
+            slices.append(thin.read_bytes())
+        offsets = [4096, 8192]
+        fat = struct.pack(">II", 0xCAFEBABE, 2) + b"".join(
+            struct.pack(">IIIII", gate.ARM64_CPU_TYPE, 0, offset, len(data), 12)
+            for offset, data in zip(offsets, slices))
+        image = bytearray(fat.ljust(offsets[1] + len(slices[1]), b"\0"))
+        for offset, data in zip(offsets, slices):
+            image[offset:offset + len(data)] = data
+        path = self.root / "fat.dylib"
+        path.write_bytes(bytes(image))
+        self.assertEqual(gate.macho_minimum_macos(path), (26, 0, 0))
 
     def make_embedded_package(self):
         stage = self.root / 'stage'

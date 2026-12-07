@@ -31,12 +31,16 @@ def _is_encoder(program: str) -> bool:
 
 
 def check_encoder() -> str:
-    """The pinned zstd: LIMEN_ZSTD_HOST_BINARY, PATH, then a kept Homebrew keg.
+    """The pinned zstd: LIMEN_ZSTD_HOST_BINARY, PATH, a kept Homebrew keg, then
+    the checkout's copy in build/host-tools.
 
-    Homebrew upgrades replace PATH's zstd and keep the old keg, so a version on PATH alone is no reason to fail.
+    Homebrew upgrades replace PATH's zstd and its cleanup deletes old kegs, so a
+    version on PATH alone is no reason to fail.
     """
+    root = Path(__file__).resolve().parents[1]
     candidates = [os.environ.get("LIMEN_ZSTD_HOST_BINARY"), shutil.which("zstd"),
-                  *sorted(glob.glob(f"/opt/homebrew/Cellar/zstd/{ENCODER_VERSION}*/bin/zstd"))]
+                  *sorted(glob.glob(f"/opt/homebrew/Cellar/zstd/{ENCODER_VERSION}*/bin/zstd")),
+                  *sorted(glob.glob(str(root / f"build/host-tools/zstd-{ENCODER_VERSION}*/bin/zstd")))]
     for program in filter(None, candidates):
         if _is_encoder(program):
             return program

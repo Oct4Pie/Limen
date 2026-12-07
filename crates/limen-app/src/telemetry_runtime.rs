@@ -145,6 +145,11 @@ struct Active {
     frames_shown: u64,
     /// Since this app session started, when this session began.
     opened_at: Duration,
+    /// Incidents waiting for the loaded route, so they name the route that ran.
+    pending_incidents: Vec<(
+        crate::incidents::IncidentClass,
+        crate::incidents::IncidentDetail,
+    )>,
 }
 
 #[derive(Debug)]
@@ -198,6 +203,28 @@ fn send_incident(
         }
         Ok(false) => {}
         Err(error) => eprintln!("Problem record: {error:#}"),
+    }
+}
+
+/// Send an active session's held incidents once its loaded route is known,
+/// or as they are when the session ends first.
+fn send_pending_incidents(
+    store: &TelemetryStore,
+    wakeup: Option<&crate::telemetry_upload::UploadWakeup>,
+    notices: &mut Vec<crate::incidents::IncidentEvent>,
+    active: &mut Active,
+    ending: bool,
+) {
+    if active.pending_incidents.is_empty() || !(ending || active.record.loaded_route().is_some()) {
+        return;
+    }
+    for (class, detail) in std::mem::take(&mut active.pending_incidents) {
+        send_incident(
+            store,
+            wakeup,
+            notices,
+            crate::incidents::IncidentEvent::for_session(&active.record, class, detail),
+        );
     }
 }
 
@@ -702,6 +729,13 @@ impl SessionTelemetry {
             active.record.duration_ms =
                 u64::try_from(active.started.elapsed().as_millis()).unwrap_or(u64::MAX);
             Self::apply_actual(active, &self.renderer_workers);
+            send_pending_incidents(
+                &self.store,
+                self.upload_wakeup.as_ref(),
+                &mut self.new_incidents,
+                active,
+                false,
+            );
             if new_hang {
                 active.record.outcome(Outcome::Hang, active.record.duration_ms,
                     "foreground app matched; fresh Venus worker heartbeats; present-call counter unchanged for at least 10 seconds");
@@ -927,6 +961,7 @@ impl SessionTelemetry {
                 host_load: crate::telemetry_load::LoadAccumulator::default(),
                 frames_shown: 0,
                 opened_at: self.started.elapsed(),
+                pending_incidents: Vec::new(),
             }
         });
         active.record.duration_ms = event.duration_ms;
@@ -946,6 +981,13 @@ impl SessionTelemetry {
             active.guest_load = event.guest_load;
         }
         Self::apply_actual(active, &self.renderer_workers);
+        send_pending_incidents(
+            &self.store,
+            self.upload_wakeup.as_ref(),
+            &mut self.new_incidents,
+            active,
+            event.status.is_some() || event.game_exited,
+        );
         active.record.windows_exception = event
             .windows_exception
             .filter(|code| code.len() == 8 && code.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -1326,18 +1368,20 @@ impl SessionTelemetry {
                 + compiler.other_fallback
                 > 0;
             previous.clone_from(counts);
-            if fell_back {
-                send_incident(
-                    &self.store,
-                    self.upload_wakeup.as_ref(),
-                    &mut self.new_incidents,
-                    crate::incidents::IncidentEvent::for_session(
-                        &active.record,
-                        crate::incidents::IncidentClass::GraphicsIncompatibility,
-                        crate::incidents::IncidentDetail::ShaderFallback,
-                    ),
-                );
+            let fallback = (
+                crate::incidents::IncidentClass::GraphicsIncompatibility,
+                crate::incidents::IncidentDetail::ShaderFallback,
+            );
+            if fell_back && !active.pending_incidents.contains(&fallback) {
+                active.pending_incidents.push(fallback);
             }
+            send_pending_incidents(
+                &self.store,
+                self.upload_wakeup.as_ref(),
+                &mut self.new_incidents,
+                active,
+                false,
+            );
             active
                 .record
                 .unavailable
@@ -2832,6 +2876,87 @@ mod tests {
             Some("vkd3d-proton-kosmickrisp")
         );
         assert_eq!(event.actual_api.as_deref(), Some("d3d12"));
+    }
+
+    fn fallback_session(dir: &Path) -> (TelemetryStore, SessionTelemetry, GuestSession) {
+        let store = TelemetryStore::open(dir).unwrap();
+        let mut runtime = SessionTelemetry::new(
+            store.clone(),
+            &dir.join("logs"),
+            "fixture",
+            RouteSummary::default(),
+        )
+        .unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut start = event(id, None, None);
+        start.requested_route = "composed".into();
+        runtime
+            .observe_guest(id, start.clone(), Instant::now())
+            .unwrap();
+        runtime.observe_log(r#"LIMEN_RENDERER_SETTINGS:{"pid":4242,"context":"limen-lane=kosmickrisp:Skyhaven.exe","device":"Apple M4","driver_id":28,"driver_name":"KosmicKrisp","driver_info":"Mesa 26.3.0-devel","library":"/x","driver":"/x","outside":[],"env":{},"driver_sha256":"ab"}"#);
+        runtime.observe_compiles(&BTreeMap::from([(
+            (42, 21, "Skyhaven.exe".into()),
+            limen_core::CompileCounts {
+                msl: 3,
+                unsupported_fallback: 3,
+                ..Default::default()
+            },
+        )]));
+        (store, runtime, start)
+    }
+
+    #[test]
+    fn shader_fallback_incident_waits_for_and_names_the_route_that_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut runtime, start) = fallback_session(dir.path());
+        assert!(store.incidents().unwrap().is_empty());
+        let mut update = start.clone();
+        update.loaded_graphics = serde_json::from_value(serde_json::json!([
+            {"program":"Skyhaven.exe","api":"opengl","apis":["opengl"],"translator":"opengl","transport":"venus","gl":"zink"}
+        ]))
+        .unwrap();
+        runtime
+            .observe_guest(&start.session_id, update, Instant::now())
+            .unwrap();
+        let incidents = store.incidents().unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(
+            incidents[0].detail,
+            crate::incidents::IncidentDetail::ShaderFallback
+        );
+        assert_eq!(
+            incidents[0].route.as_deref(),
+            Some("wined3d-zink-kosmickrisp")
+        );
+        // Later counts in the same session add nothing.
+        runtime.observe_compiles(&BTreeMap::from([(
+            (42, 21, "Skyhaven.exe".into()),
+            limen_core::CompileCounts {
+                msl: 5,
+                unsupported_fallback: 5,
+                ..Default::default()
+            },
+        )]));
+        assert_eq!(store.incidents().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn held_shader_fallback_is_sent_when_the_session_ends_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut runtime, start) = fallback_session(dir.path());
+        runtime
+            .observe_guest(
+                &start.session_id,
+                GuestSession {
+                    status: Some(0),
+                    ..start.clone()
+                },
+                Instant::now(),
+            )
+            .unwrap();
+        let incidents = store.incidents().unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].route.as_deref(), Some("composed"));
     }
 
     #[test]

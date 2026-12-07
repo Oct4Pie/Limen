@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import stat
@@ -449,6 +450,88 @@ def _macho_arch(path: Path) -> str | None:
     return None
 
 
+LC_VERSION_MIN_MACOSX = 0x24
+LC_BUILD_VERSION = 0x32
+PLATFORM_MACOS = 1
+
+
+def _version_text(version: tuple[int, ...]) -> str:
+    return ".".join(map(str, version))
+
+
+def _macho_slices(stream: BinaryIO) -> list[int]:
+    """Offsets of the 64-bit little-endian Mach-O images in a thin or fat file."""
+    stream.seek(0)
+    head = stream.read(8)
+    if head[:4] == MACHO64_LE:
+        return [0]
+    if head[:4] not in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf") or len(head) < 8:
+        return []
+    wide = head[3] == 0xBF
+    count = struct.unpack(">I", head[4:8])[0]
+    entry = 32 if wide else 20
+    table = stream.read(entry * count)
+    offsets = []
+    for index in range(count):
+        record = table[index * entry:(index + 1) * entry]
+        if len(record) < entry:
+            raise GateError("truncated fat Mach-O header")
+        offsets.append(struct.unpack(">Q", record[8:16])[0] if wide
+                       else struct.unpack(">I", record[8:12])[0])
+    return offsets
+
+
+def macho_minimum_macos(path: Path) -> tuple[int, ...] | None:
+    """The highest macOS deployment target over a Mach-O's slices, if any."""
+    found: list[tuple[int, ...]] = []
+    try:
+        with path.open("rb") as stream:
+            for offset in _macho_slices(stream):
+                stream.seek(offset)
+                header = stream.read(32)
+                if len(header) < 32 or header[:4] != MACHO64_LE:
+                    raise GateError(f"truncated Mach-O header: {path}")
+                ncmds, sizeofcmds = struct.unpack("<II", header[16:24])
+                commands = stream.read(sizeofcmds)
+                position = 0
+                for _ in range(ncmds):
+                    if position + 8 > len(commands):
+                        raise GateError(f"truncated Mach-O load commands: {path}")
+                    cmd, size = struct.unpack("<II", commands[position:position + 8])
+                    if size < 8:
+                        raise GateError(f"malformed Mach-O load command: {path}")
+                    body = commands[position:position + size]
+                    version = None
+                    if cmd == LC_BUILD_VERSION and len(body) >= 16:
+                        platform, version = struct.unpack("<II", body[8:16])
+                        if platform != PLATFORM_MACOS:
+                            version = None
+                    elif cmd == LC_VERSION_MIN_MACOSX and len(body) >= 12:
+                        version = struct.unpack("<I", body[8:12])[0]
+                    if version is not None:
+                        found.append((version >> 16, (version >> 8) & 0xFF, version & 0xFF))
+                    position += size
+    except OSError as exc:
+        raise GateError(f"cannot read bundle file {path}: {exc}") from exc
+    return max(found) if found else None
+
+
+def app_minimum_macos(app: Path, required: bool) -> tuple[int, ...] | None:
+    info = app / "Contents/Info.plist"
+    try:
+        value = plistlib.loads(info.read_bytes()).get("LSMinimumSystemVersion") if info.is_file() else None
+    except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+        raise GateError(f"cannot read Info.plist: {exc}") from exc
+    if value is None:
+        if required:
+            raise GateError("Info.plist has no LSMinimumSystemVersion")
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"\d+(\.\d+){0,2}", value):
+        raise GateError(f"invalid LSMinimumSystemVersion: {value!r}")
+    parts = tuple(int(part) for part in value.split("."))
+    return parts + (0,) * (3 - len(parts))
+
+
 SHADER_ROUTES = ("dxvk-kosmickrisp", "vkd3d-proton-kosmickrisp", "venus-kosmickrisp")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 
@@ -565,6 +648,20 @@ def inspect_bundle(app: Path) -> dict:
     if not machos:
         raise GateError("bundle inventory found no ARM64 Mach-O files")
 
+    # dyld refuses to load an image built for a newer macOS than the one
+    # running, so nothing bundled may need more than the app declares.
+    is_limen = (contents / "MacOS/Limen").is_file()
+    minimum = app_minimum_macos(app, required=is_limen)
+    highest: dict[str, str] = {}
+    for rel in machos + ([msc_bundle.APP_LIBRARY] if architecture_exceptions else []):
+        target = macho_minimum_macos(app / rel)
+        if target is None:
+            continue
+        highest[rel] = _version_text(target)
+        if minimum is not None and target > minimum:
+            raise GateError(f"bundled Mach-O needs macOS {_version_text(target)}, above the "
+                            f"app's LSMinimumSystemVersion {_version_text(minimum)}: {rel}")
+
     requirement = _load_unique_json(
         requirement_path.read_bytes(), "runtime requirement"
     )
@@ -595,6 +692,8 @@ def inspect_bundle(app: Path) -> dict:
         "logical_size": logical_size,
         "allocated_size": allocated_size,
         "mach_o_files": sorted(machos),
+        "minimum_macos": _version_text(minimum) if minimum else None,
+        "highest_mach_o_minimum_macos": max(highest.values(), key=lambda v: tuple(map(int, v.split("."))), default=None),
         "architecture_exceptions": architecture_exceptions,
         "symlinks": sorted(symlinks),
         "requirement": requirement,
