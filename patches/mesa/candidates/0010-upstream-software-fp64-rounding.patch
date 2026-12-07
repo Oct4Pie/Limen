@@ -1,9 +1,13 @@
-Exact software fp64 rounding fixes from Mesa !44334. Opt-in guest candidate
-only. 6bbcf07d2bc09a1a149adf0ec22b3606224b759b: correct halfway-even mask.
+Exact software fp64 rounding fixes from Mesa !44334.
+
+6bbcf07d2bc09a1a149adf0ec22b3606224b759b: correct halfway-even mask.
 3045392f42735149783f29bea990160b28edce74: round subnormal results.
+The implementation is copied unchanged. Applied only by the experimental
+Zink guest build.
+
+Upstream: !44334 open, no maintainer review or objection.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44334
-https://gitlab.freedesktop.org/mesa/mesa/-/issues/16273 Implementation copied
-exactly, no AI additions to Mesa shader code.
+https://gitlab.freedesktop.org/mesa/mesa/-/issues/16273
 
 --- a/src/compiler/glsl/float64.glsl
 +++ b/src/compiler/glsl/float64.glsl

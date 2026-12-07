@@ -1,14 +1,16 @@
-Local UTM mesh-lowering adjacency and scalar input correction.
-
-PRs 2786 and 2812 remain drafts; their draw counts still reduce Vulkan adjacency
-to ordinary Metal primitives. Review/discussions were read.
-https://github.com/KhronosGroup/MoltenVK/pull/2812
+Fix adjacency and scalar PrimitiveId input in UTM mesh lowering.
 
 Keep full adjacency payloads and Vulkan primitive assembly. Triangle-strip
-neighbor ordering follows Vulkan assembly, cross-checked against native
-CTS rrPrimitiveAssembler.hpp. Append topology enum values to preserve
-existing archive ordinals. Pass PrimitiveId as a scalar argument rather
-than indexing it as a per-vertex payload array.
+neighbor ordering follows Vulkan assembly, matching the CTS reference
+rasterizer's rrPrimitiveAssembler.hpp. Append topology enum values to preserve
+existing archive ordinals. Pass PrimitiveId as a scalar argument instead of
+indexing it as a per-vertex payload array.
+
+Upstream: KhronosGroup/MoltenVK main fae55a18779ee59da2cc5373a367a0282779c171
+has no geometry path; UTM main is 8961682137e3db280100bb7b2b2645153610e560.
+PRs 2786 and 2812 are drafts whose draw counts still reduce Vulkan adjacency
+to ordinary Metal primitives.
+https://github.com/KhronosGroup/MoltenVK/pull/2812
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp

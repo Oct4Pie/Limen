@@ -1,11 +1,11 @@
-From: Limen local patches
+From: Limen contributors
 Subject: [LOCAL] xwayland: X11 clients at output pixel density (wlroots 0.20.1)
 
-Rebase of tools/wlroots-xwayland-native-scale.patch (0.19.0, production
-labwc) for the App windows capture compositor, so Wine apps look the same
-with App windows on. Two hunks moved: the pointer-constraints includes and
-the size-hint conversion, which now runs before set_size_hints is emitted.
-Enabled by LIMEN_XWAYLAND_NATIVE_SCALE, as in production.
+Rebase of tools/wlroots-xwayland-native-scale.patch (wlroots 0.19.0) for
+the capture compositor, so X11 apps render the same in App windows. Two
+hunks moved: the pointer-constraints includes and the size-hint
+conversion, which runs before set_size_hints is emitted. Enabled by
+LIMEN_XWAYLAND_NATIVE_SCALE.
 
 diff --color -ruN pristine/include/util/client_scale.h wl/include/util/client_scale.h
 --- a/include/util/client_scale.h	1969-12-31 16:00:00

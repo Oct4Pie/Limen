@@ -1,9 +1,14 @@
-Subject: rgb32 uniform texel buffers
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus builder patches through 0032.
+Subject: kk: rgb32 uniform texel buffers
+
+Metal has no 96-bit pixel format. Route R32G32B32_FLOAT, _UINT and _SINT
+texel buffer views through the GPU-address texel buffer path from 0016 and
+list the three formats as readable texel buffer formats. The sparse texel
+buffer lowering is always part of the shader key, which changes shader cache
+keys.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0001-0032.
 Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/39200
 Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38162
-Reference-commit: 4f554dafa8dcd81048916f1382f561ed134db8ec
-
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
 index 17970c4..220273d 100644

@@ -1,10 +1,13 @@
-Rebase the local gfxstream cross-device capability fix onto current upstream.
+gfxstream: request cross-device blobs only when UUIDs are supported
 
-Adopts merged !44661 handle consolidation (ec1cc058add15f0f163f2866b33c68d9d782efcf)
-and merged !44853-!44856 instead of carrying stale descriptor conversion. Keep the
-original 0007 behavior: only CROSS_DEVICE when its UUID capability exists. No new
-capability is advertised. Private biblioklept copy.
+Both host-3D blob allocations always set the cross-device flag. Linux
+v6.18 virtgpu_ioctl.c rejects that flag unless resource UUID assignment
+is advertised, and same-device PRIME sharing only needs SHAREABLE. Set
+it only when the capability is present. No new capability is advertised.
 
+Base: Mesa 4f554dafa8dcd81048916f1382f561ed134db8ec, which already
+includes !44661 (ec1cc058add15f0f163f2866b33c68d9d782efcf) and !44853
+to !44856.
 diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 index d6842b77..be9060cb 100644
 --- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp

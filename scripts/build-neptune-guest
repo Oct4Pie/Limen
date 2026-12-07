@@ -29,7 +29,7 @@ nullable_binding_patch="$project_dir/patches/neptune/0009-nullable-binding-comma
 query_version_patch="$project_dir/patches/neptune/0010-upstream-query-end-versions.patch"
 feedback_pool_patch="$project_dir/patches/neptune/0011-recycle-feedback-slots.patch"
 present_telemetry_patch="$project_dir/patches/neptune/0012-off-thread-present-telemetry.patch"
-present_telemetry_patch_sha256=f25a66663555350951a8ceeb26d91d7dd983f53b38f667f5391bdfa975438989
+present_telemetry_patch_sha256=22cbb212788946ae794b437ec38e04b65d80189a21f4c3868c9dda2bfaf62c72
 jobs=${LIMEN_BUILD_JOBS:-2}
 
 for directory in "$build_dir" "$output_dir" "$pe32_output_dir"; do
@@ -82,7 +82,7 @@ test "$actual_revision" = "$mesa_revision" || {
     printf '%s\n' "virtio-win-mesa is at $actual_revision, expected $mesa_revision" >&2
     exit 1
 }
-test "$(shasum -a 256 "$present_telemetry_patch" | awk '{print $1}')" = "$present_telemetry_patch_sha256"
+test "$(python3 "$project_dir/tools/patch_identity.py" "$present_telemetry_patch" | awk '{print $1}')" = "$present_telemetry_patch_sha256"
 patch_index=$(mktemp /tmp/limen-neptune-index.XXXXXX)
 rm -f "$patch_index"
 GIT_INDEX_FILE="$patch_index" git -C "$source_dir" read-tree HEAD
@@ -120,7 +120,7 @@ expected_inputs=$(mktemp /tmp/limen-neptune-inputs.XXXXXX)
     printf 'proton_sdk=%s\n' "$sdk_image"
     printf 'windows_abi=arm64ec-chpe\n'
     printf 'unix_abi=aarch64-linux-gnu\n'
-    shasum -a 256 \
+    python3 "$project_dir/tools/patch_identity.py" \
         "$arm64ec_patch" \
         "$wsi_patch" \
         "$wsi_sessions_patch" \
@@ -358,13 +358,13 @@ cmp "$output_dir/nptunix.so" "$pe32_output_dir/nptunix.so" || {
     printf 'proton_sdk=%s\n' "$sdk_image"
     printf 'windows_abi=arm64ec-chpe\n'
     printf 'unix_abi=aarch64-linux-gnu\n'
-    printf 'patch_0005_sha256=%s\n' "$(shasum -a 256 "$lowva_patch" | awk '{print $1}')"
-    printf 'patch_0006_sha256=%s\n' "$(shasum -a 256 "$nullable_rtv_patch" | awk '{print $1}')"
-    printf 'patch_0007_sha256=%s\n' "$(shasum -a 256 "$timeline_sync_patch" | awk '{print $1}')"
-    printf 'patch_0008_sha256=%s\n' "$(shasum -a 256 "$release_points_patch" | awk '{print $1}')"
-    printf 'patch_0009_sha256=%s\n' "$(shasum -a 256 "$nullable_binding_patch" | awk '{print $1}')"
-    printf 'patch_0010_sha256=%s\n' "$(shasum -a 256 "$query_version_patch" | awk '{print $1}')"
-    printf 'patch_0011_sha256=%s\n' "$(shasum -a 256 "$feedback_pool_patch" | awk '{print $1}')"
+    printf 'patch_0005_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$lowva_patch" | awk '{print $1}')"
+    printf 'patch_0006_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$nullable_rtv_patch" | awk '{print $1}')"
+    printf 'patch_0007_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$timeline_sync_patch" | awk '{print $1}')"
+    printf 'patch_0008_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$release_points_patch" | awk '{print $1}')"
+    printf 'patch_0009_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$nullable_binding_patch" | awk '{print $1}')"
+    printf 'patch_0010_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$query_version_patch" | awk '{print $1}')"
+    printf 'patch_0011_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$feedback_pool_patch" | awk '{print $1}')"
     printf 'patch_0012_sha256=%s\n' "$present_telemetry_patch_sha256"
     printf 'd3d11=%s\n' "$(file -b "$output_dir/d3d11.dll")"
     printf 'dxgi=%s\n' "$(file -b "$output_dir/dxgi.dll")"
@@ -383,17 +383,17 @@ shasum -a 256 \
     printf 'proton_sdk=%s\n' "$sdk_image"
     printf 'windows_abi=i686-pe32\n'
     printf 'unix_abi=aarch64-linux-gnu\n'
-    printf 'patch_0001_sha256=%s\n' "$(shasum -a 256 "$arm64ec_patch" | awk '{print $1}')"
-    printf 'patch_0002_sha256=%s\n' "$(shasum -a 256 "$wsi_patch" | awk '{print $1}')"
-    printf 'patch_0003_sha256=%s\n' "$(shasum -a 256 "$wsi_sessions_patch" | awk '{print $1}')"
-    printf 'patch_0004_sha256=%s\n' "$(shasum -a 256 "$wow64_patch" | awk '{print $1}')"
-    printf 'patch_0005_sha256=%s\n' "$(shasum -a 256 "$lowva_patch" | awk '{print $1}')"
-    printf 'patch_0006_sha256=%s\n' "$(shasum -a 256 "$nullable_rtv_patch" | awk '{print $1}')"
-    printf 'patch_0007_sha256=%s\n' "$(shasum -a 256 "$timeline_sync_patch" | awk '{print $1}')"
-    printf 'patch_0008_sha256=%s\n' "$(shasum -a 256 "$release_points_patch" | awk '{print $1}')"
-    printf 'patch_0009_sha256=%s\n' "$(shasum -a 256 "$nullable_binding_patch" | awk '{print $1}')"
-    printf 'patch_0010_sha256=%s\n' "$(shasum -a 256 "$query_version_patch" | awk '{print $1}')"
-    printf 'patch_0011_sha256=%s\n' "$(shasum -a 256 "$feedback_pool_patch" | awk '{print $1}')"
+    printf 'patch_0001_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$arm64ec_patch" | awk '{print $1}')"
+    printf 'patch_0002_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$wsi_patch" | awk '{print $1}')"
+    printf 'patch_0003_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$wsi_sessions_patch" | awk '{print $1}')"
+    printf 'patch_0004_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$wow64_patch" | awk '{print $1}')"
+    printf 'patch_0005_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$lowva_patch" | awk '{print $1}')"
+    printf 'patch_0006_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$nullable_rtv_patch" | awk '{print $1}')"
+    printf 'patch_0007_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$timeline_sync_patch" | awk '{print $1}')"
+    printf 'patch_0008_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$release_points_patch" | awk '{print $1}')"
+    printf 'patch_0009_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$nullable_binding_patch" | awk '{print $1}')"
+    printf 'patch_0010_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$query_version_patch" | awk '{print $1}')"
+    printf 'patch_0011_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$feedback_pool_patch" | awk '{print $1}')"
     printf 'patch_0012_sha256=%s\n' "$present_telemetry_patch_sha256"
     printf 'd3d11=%s\n' "$(file -b "$pe32_output_dir/d3d11.dll")"
     printf 'dxgi=%s\n' "$(file -b "$pe32_output_dir/dxgi.dll")"

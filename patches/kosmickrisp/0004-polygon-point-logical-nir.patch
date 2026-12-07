@@ -1,7 +1,14 @@
-Subject: polygon point logical nir
+Subject: kk: add NIR lowering for VK_POLYGON_MODE_POINT
 
+Add the NIR stage for polygon POINT mode. It turns each source triangle into
+a synthetic geometry-shader POINT stream: it resolves flat inputs from the
+provoking vertex, clips against the frustum and user clip planes, applies
+cull distances and facing, and keeps per-component flat and noperspective
+interpolation. The stream lowers through poly_nir_lower_gs(). Points are
+always 1.0 in size since polygonModePointSize is false.
 
-
+This patch adds only the lowering and a unit test; dispatch and drawing
+come in 0005.
 
 diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.c b/src/kosmickrisp/vulkan/kk_nir_polygon_point.c
 new file mode 100644

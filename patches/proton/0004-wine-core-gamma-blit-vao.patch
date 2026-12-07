@@ -1,6 +1,11 @@
+win32u: Bind a vertex array for the gamma blit in core contexts.
+
+In a core profile context, bind a temporary vertex array object around
+the gamma blit draw and restore the client's VAO afterwards; this Proton
+pin blits in the client context.
+
 Tracks-upstream: https://gitlab.winehq.org/wine/wine/-/commit/0e36c06949adbd1a409990fce171060968c6935b
-Upstream-status: merged Limen adaptation: preserve the client VAO; this Proton pin blits in the client
-context.
+Upstream-status: merged
 
 diff --git a/dlls/win32u/opengl.c b/dlls/win32u/opengl.c
 --- a/dlls/win32u/opengl.c

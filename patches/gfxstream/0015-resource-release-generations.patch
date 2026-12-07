@@ -1,12 +1,13 @@
-From: Limen local integration
+From: Limen contributors
 Subject: [PATCH] Version resource GPU release acquisitions across process imports
 
-No generation-specific import cancellation contract found. Limen opt-in
-ABI; local only. Caller begins before the normal ring-0 export fence,
-retries acquire on the existing callback wakeup, and releases the unique
-lease after its GPU read. No CPU wait on submission. Legacy storage-only
-imports remain unchanged.
+Opt-in ABI. The caller begins before the normal ring-0 export fence,
+retries acquire on the existing callback wakeup and releases its unique
+lease after the GPU read. Submission never waits on the CPU. Legacy
+storage-only imports are unchanged.
 
+Upstream: no generation-specific import cancellation in google/gfxstream
+main 07ee40efb0e7, PR 168 or AOSP main d047a5722833.
 
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c

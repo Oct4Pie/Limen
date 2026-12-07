@@ -1,7 +1,11 @@
 Subject: reject dead render attachments
-Reference-commit: 5189f8de86ec365860f63bf1da736815cfaea5cd
 
-
+Framebuffers and recorded render-pass and dynamic-rendering commands retain
+their attachment image views. When the application destroys a view that one
+of them still references, the object stays alive without planes, and
+recording or encoding reports VK_ERROR_INITIALIZATION_FAILED instead of
+dereferencing a missing plane. A failed configuration stops command encoding,
+and queue submission takes the command buffer's configuration result.
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h
 index 6969caa..127247e 100644

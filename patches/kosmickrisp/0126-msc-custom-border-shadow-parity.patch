@@ -1,16 +1,13 @@
 Subject: [PATCH] kk: compile custom-border depth comparisons through MSC
 
-KosmicKrisp's common custom-border lowering skips shadow samples, so the MSL
-path samples them with the descriptor's clamp-to-1 hardware sampler. The MSC
-path uses the same hardware sampler, but preflight rejected every runtime
-shadow sample once customBorderColors was enabled, sending the shader to a
-slower MSL compile with the same result.
+KosmicKrisp's common custom-border lowering skips shadow samples, so the
+MSL path samples them with the descriptor's clamp-to-1 hardware sampler.
+The MSC path uses the same hardware sampler, but preflight rejects every
+runtime shadow sample once customBorderColors is enabled, sending the
+shader to a slower MSL compile with the same result.
 
-Accept them. Correct custom depth-border lowering remains open for both paths.
-
-
-
-
+Accept them. Correct custom depth-border lowering remains open for both
+paths.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

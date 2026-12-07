@@ -1,6 +1,9 @@
+Subject: [PATCH] xwayland/xwm: fix association/map race
+Upstream: wlroots 08a9f9f14fc8 (!5479, merged 2026-10-14). A backport to
+the 0.20 branch is requested; it is not in 0.20.2.
 
-A buffer committed before WL_SURFACE_SERIAL is processed never maps.
-Seen as Wine dialogs missing on the capture compositor.
+A buffer committed before WL_SURFACE_SERIAL is processed never maps, so
+some Wine dialogs never appear.
 
 --- a/xwayland/xwm.c
 +++ b/xwayland/xwm.c

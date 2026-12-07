@@ -74,7 +74,6 @@ Subject: [PATCH 2/2] kk: Don't add MTLTextureUsageShaderWrite for Vulkan
 Signed-off-by: Robin Kertels <robin.kertels@gmail.com>
 Reviewed-by: Aitor Camacho <aitor@lunarg.com>
 Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45226>
-Assisted-by: LLM
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
 --- a/src/kosmickrisp/vulkan/kk_image_layout.c

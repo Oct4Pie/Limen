@@ -1,7 +1,12 @@
-Subject: wsi validation and retirement
+Subject: neptune: validate X11 WSI setup and report present retirement
 
-
-
+Reject zero extents, a second init without teardown, and images whose fd,
+stride or size do not fit the swapchain. Check the DRI3 PixmapFromBuffer,
+Present SelectInput and ImportSyncobj requests and the first present of a
+swapchain, and fail when the Present event registration or a flush fails.
+Any failure during init frees everything created so far through the same
+cleanup path that teardown uses. A failed fence wait or flush during
+present returns early, and the first retired present is logged once.
 
 diff --git a/src/virtio/neptune/nptunix/npt_unix_wsi.c b/src/virtio/neptune/nptunix/npt_unix_wsi.c
 index 58596ea0074..9f726681dd6 100644

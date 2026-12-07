@@ -1,7 +1,13 @@
-Limen local patch: identify rejected Venus external-memory resources. Base:
-a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus builder patches through 0013.
-Error-only logging makes failed allocations visible before asynchronous binds
-report a missing memory object.
+vkr: identify rejected external-memory resources
+
+Log the resource ID, fd type and size when a Venus memory import or
+memory-properties query rejects a resource. Only errors are logged.
+Failed allocations become visible before asynchronous binds report a
+missing memory object.
+
+Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches through 0013.
+Upstream: main aafa9bd234a43c31004ec768ce000b21cf7b99ca, SHM import
+search and the !1685 review checked.
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1685
 
 --- a/src/venus/vkr_device_memory.c

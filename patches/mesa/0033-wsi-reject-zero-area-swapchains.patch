@@ -2,13 +2,17 @@ From: Limen contributors
 Subject: [PATCH] wsi/venus: reject zero-area allocations before reaching the host
 
 A minimized Wine client can request a 0 x 0 swapchain. Do not forward that
-extent into driver image allocation: Metal asserts on a zero-sized texture,
-aborting the isolated renderer. Treat it as an out-of-date surface so the
+extent into driver image allocation: Metal asserts on a zero-sized texture
+and aborts the isolated renderer. Treat it as an out-of-date surface so the
 client can recreate after restore. Check the effective extent, including a
-forced currentExtent. VKD3D also creates backing images before WSI: reject
-zero extents in Venus image creation too, rather than sending an invalid
-request to Metal. No valid, nonzero image or swapchain changes.
+forced currentExtent. VKD3D also creates backing images before WSI, so
+Venus image creation rejects zero extents too instead of sending an invalid
+request to Metal. Valid, nonzero images and swapchains are unchanged. This
+is defensive handling of an invalid create request and adds no Vulkan
+capability.
 
+Upstream: no matching fix in Mesa main or WSI/KosmicKrisp merge
+requests.
 
 # codegen-class: runtime-only
 

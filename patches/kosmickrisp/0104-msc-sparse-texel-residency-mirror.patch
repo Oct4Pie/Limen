@@ -1,32 +1,27 @@
-Reference-commit: 69f1f21f0258a77046dbaeb8ed7a8ad37a683006
-
 Subject: [PATCH] kk: lower sparse texel residency through an immutable mirror
 
-Apply after 0102, before the 0120 worker successors. Preserve 0090's
-consumed-status rejection for image sampling and unrepresented result shapes.
+Apply after 0102, before 0120. Keep 0090's consumed-status rejection for
+image sampling and unrepresented result shapes.
 
 The pinned converter returns incorrect CheckAccessFullyMapped status even
-for dense and mapped sparse resources. For 32-bit texel fetch/read, keep the
-ordinary data operation and read an independent R8Uint sparse mirror. Every
-resident tile aliases one immutable byte-one heap page; unmapped tiles read
-zero. Application data, including zero data and alias writes, cannot set the
-mirror value. BindSparse orders both mappings through the existing queue
-separator and sparse encoder barrier. The legacy MSL residency texture is
-unchanged.
+for dense and mapped sparse resources. For 32-bit texel fetch/read, keep
+the ordinary data operation and read an independent R8Uint sparse mirror.
+Every resident tile aliases one immutable byte-one heap page; unmapped
+tiles read zero. Application data, including zero data and alias writes,
+cannot set the mirror value. BindSparse orders both mappings through the
+existing queue separator and sparse encoder barrier. The legacy MSL
+residency texture is unchanged.
 
 Reuse the existing eight-byte image-minLOD metadata slot only for texel
-descriptors; copy/push snapshots already copy it, and null writes clear it.
-No per-draw upload or compilation is introduced. One 64 KiB page is shared
+descriptors; copy/push snapshots already copy it, and null writes clear
+it. No per-draw upload or compilation is added. One 64 KiB page is shared
 per MSC device, plus one virtual texture and heap descriptor per sparse
-buffer. Mapping updates need one single-tile entry per changed page because
-all entries alias heap page zero.
+buffer. Mapping updates need one single-tile entry per changed page
+because all entries alias heap page zero.
 
-Public API basis:
+References:
 https://developer.apple.com/documentation/metal/reading-and-writing-to-sparse-textures
 https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#sparsememory
-
-
-
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.h b/src/kosmickrisp/vulkan/kk_buffer_view.h
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.h

@@ -1,11 +1,15 @@
-Subject: [PATCH] venus: optional present epochs for Warframe draw safeguards
+Subject: [PATCH] venus: optional present epochs for host draw safeguards
 
-Use an isolated timeline semaphore, outside every GPU dependency, to carry real
-QueuePresent boundaries to the opted-in host driver. Existing core wire commands
-only; no protocol version change. No marker when timeline semaphores are disabled.
-Both the logical device and its marker keep their normal Vulkan synchronization.
-Host 0153 consumes these markers only for the explicit Warframe draw policy.
+With VN_LIMEN_DRAW_SKIP=1, use an isolated timeline semaphore, outside
+every GPU dependency, to carry real QueuePresent boundaries to the host
+driver. Existing core wire commands only; no protocol version change. No
+marker is created when timeline semaphores are disabled. Both the logical
+device and its marker keep their normal Vulkan synchronization. Host
+KosmicKrisp patch 0153 consumes these markers for its opt-in draw policy.
 
+Upstream: Mesa 2a1bd57e0817; !45577 and !45415 are descriptor and
+synchronization changes, and neither supplies an application draw-skipping
+policy.
 
 diff --git a/src/virtio/vulkan/vn_device.h b/src/virtio/vulkan/vn_device.h
 --- a/src/virtio/vulkan/vn_device.h

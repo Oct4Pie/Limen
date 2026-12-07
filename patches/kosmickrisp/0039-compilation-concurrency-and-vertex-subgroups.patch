@@ -1,9 +1,17 @@
-KosmicKrisp: reject unsupported vertex subgroup operations and request concurrent
-Metal compilation. See Mesa issue 15719 and its review: Detroit uses unadvertised
-vertex subgroup operations. Do not synthesize invalid lane IDs. Keep
-fragment/compute support and upstream shared-MTL4Compiler ownership (workaround
-11). Apple ARM64/Metal4 only. LIMEN_KK_MAXIMIZE_COMPILATION=0 is an explicit
-diagnostic control. Local only;
+KosmicKrisp: reject unsupported vertex subgroup operations and request concurrent Metal compilation.
+
+Shaders outside the compute and fragment stages that use subgroup
+operations or subgroup system values fail with VK_ERROR_FEATURE_NOT_PRESENT
+instead of being given invalid lane IDs. Fragment and compute support and
+the upstream shared MTL4Compiler ownership (workaround 11) are unchanged.
+
+Request shouldMaximizeConcurrentCompilation on Apple GPUs and log the
+setting and Metal's task count. LIMEN_KK_MAXIMIZE_COMPILATION=0 turns the
+request off for diagnosis. Apple ARM64 and Metal 4 only.
+
+Upstream: Mesa issue #15719 reports Detroit using unadvertised vertex
+subgroup operations; see its review. Mesa main
+5f63d33f95d0fcd463d8f547f61de53b7d8e3748.
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c

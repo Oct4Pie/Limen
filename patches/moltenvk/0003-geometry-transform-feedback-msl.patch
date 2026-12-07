@@ -1,3 +1,14 @@
+MSL: fix geometry-to-mesh transform feedback compilation.
+
+Metal mesh vertex types require a position, even when the pipeline only
+captures transform feedback. Give lowered geometry output an implicit
+[[position]] member when the shader does not write Position, without adding
+it to the vertex/object stage payload. Transform feedback buffers use the
+writable device address space, and the geometry gl_VertexIndex placeholder
+is declared only once.
+
+Base: utmapp/MoltenVK ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384 (geometry fork).
+
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp
 +++ b/External/SPIRV-Cross/spirv_msl.cpp

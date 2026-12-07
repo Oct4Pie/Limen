@@ -1,17 +1,14 @@
 From: Limen contributors
 Subject: [PATCH] kk: unroll indexed list restart inside the render pass
 
-Local patch. Applies after 0185.
+Apply after 0185.
 
 Zink enables primitive restart on list topologies whenever GL primitive
 restart is on, and WebGL 2 always has fixed-index restart on. KK then
 sends every indexed list draw through kk_unroll_geometry(), a compute
-dispatch that ends the render encoder. Slow Roads in guest Chromium hit
-this about 3,500 times a second (unroll_restart 17,518 per 5 s, all
-compute interrupts at kk_cmd_draw.c:1366). Metal does not honour a restart
-index in list primitives by default (checked with a standalone Metal test:
-the restart value is drawn as a vertex), so the draws cannot go to Metal
-unchanged.
+dispatch that ends the render encoder. Metal does not honour a restart
+index in list primitives by default (the restart value is drawn as a
+vertex), so the draws cannot go to Metal unchanged.
 
 For direct single indexed point, line and triangle list draws with
 restart, run two raster-disabled vertex draws in the same render encoder:
@@ -23,10 +20,8 @@ two small vertex draws and no serial work. Outputs are reused within one
 render encoder until the next barrier, like 0185's.
 
 Upstream: draft !39602 removes the emulation through private Metal API
-(openGLModeEnabled, setPrimitiveRestartEnabled) and still has CTS
-failures. Mesa main f2ccbe6bf47 still unrolls list restart.
-
----
+(openGLModeEnabled, setPrimitiveRestartEnabled) and has CTS failures; Mesa
+main f2ccbe6bf47 unrolls list restart. ---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 index b7cc941..9d1151a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h

@@ -1,7 +1,24 @@
-Separate bounded DXIL and AIR/reflection records; preserve the existing
-Metal pipeline descriptor archive identity and whole-pipeline fallback
-policy. The opt-in multifile disk-cache bound leaves existing Mesa
-callers unchanged.
+Subject: [PATCH] kk: persistent MSC stage cache
+
+Store MSC stage results in a "kosmickrisp-msc" Mesa disk cache, with
+separate bounded DXIL records and AIR/reflection records, an in-memory
+layer and in-flight deduplication. The cache identity covers the MSC cache
+ABI, the pipeline cache and device UUIDs, the converter identity, the macOS
+version and the Metal GPU architecture. MESA_SHADER_CACHE_DISABLE turns it
+off. The Metal pipeline-descriptor archive identity and the whole-pipeline
+fallback policy are unchanged.
+
+Add disk_cache_create_limited(): a multifile cache without metadata that
+rejects entries above a size limit before file and decompression
+allocations. Other backends return NULL. Existing Mesa callers are
+unchanged.
+
+Upstream: disk-cache reads have no per-entry cap, and the recent
+index/accounting work and these open MRs do not add one:
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44654
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44650
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/39454
+https://gitlab.freedesktop.org/mesa/mesa/-/issues/14209
 
 --- a/src/kosmickrisp/bridge/mtl_compiler.h
 +++ b/src/kosmickrisp/bridge/mtl_compiler.h

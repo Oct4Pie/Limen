@@ -1,7 +1,7 @@
-Emit geometry transform-feedback records at each `OpEmitVertex` rather than
-in the entry point's final output cleanup. Geometry output variables hold only
-the last emitted vertex at function exit, so the old cleanup wrote one record
-and could not represent triangle or line output.
+Emit geometry transform-feedback records at each `OpEmitVertex`. Geometry
+output variables hold only the last emitted vertex at function exit, so
+writing records in the entry point's final output cleanup produces one record
+and cannot represent triangle or line output.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp

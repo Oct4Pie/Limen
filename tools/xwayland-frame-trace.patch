@@ -1,9 +1,10 @@
-From: Limen local diagnostics
+From: Limen contributors
 Subject: [LOCAL] xwayland: trace Present timer, callback and buffer release
 
-Opt-in LIMEN_FRAME_TRACE logging only. Do not shorten TIMER_LEN_FLIP or change
-event, fence, buffer release or hidden-window scheduling behavior.
+Opt-in LIMEN_FRAME_TRACE logging only. TIMER_LEN_FLIP and event, fence,
+buffer release and hidden-window scheduling are unchanged.
 
+Base: Xwayland 24.1.6; upstream 98aed9ddba7b has no equivalent.
 --- a/hw/xwayland/xwayland-present.c
 +++ b/hw/xwayland/xwayland-present.c
 @@ -25,6 +25,7 @@

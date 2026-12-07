@@ -1,15 +1,15 @@
 From: Limen contributors
 Subject: [PATCH] server: apply live renderer settings in new workers
 
-Local patch. Applies after 0053.
+The render server reads Limen's Mac-side graphics options (strict sparse
+residency for D3D12 feature level 12_0, Vulkan loader and renderer debug
+logging) from its environment, which is fixed when the VM starts. When
+LIMEN_RENDERER_LIVE_ENV names a file, each new render context reads up
+to 32 KEY=VALUE lines from it before creating its renderer and applies
+the allow-listed keys (an empty value unsets the key). Running contexts
+keep their settings; apps started afterwards use the new ones.
 
-Limen's Mac-side graphics options (strict sparse residency for D3D12 feature
-level 12_0, Vulkan loader and renderer debug logging) were read only from
-the render server's environment, fixed when the VM started, so changing them
-needed a restart. When LIMEN_RENDERER_LIVE_ENV names a file, each new render
-context reads up to 32 KEY=VALUE lines from it before creating its renderer
-and applies the allow-listed keys (an empty value unsets the key). Running
-contexts keep their settings; apps started afterwards use the new ones.
+Apply after 0053.
 
 ---
 diff --git a/server/render_context.c b/server/render_context.c

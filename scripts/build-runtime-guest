@@ -10,7 +10,7 @@ build_component() {
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 . "$project_dir/scripts/lib/cargo-cache-env"
 cargo_target_dir=$CARGO_TARGET_DIR
-# A candidate guest image must never replace the reference disk.  The selected
+# A variant guest image must never replace the reference disk. The selected
 # Venus artifact and every generated disk/lock live below a named variant root,
 # so a smoke run can only mutate its disposable copy of that image.
 runtime_variant=${LIMEN_RUNTIME_GUEST_VARIANT:-baseline}
@@ -38,7 +38,7 @@ if test -n "$neptune_frozen"; then
         grep -Fqx 'virtio_win_mesa_revision=9af316b3d8690c6f8a3026e4e88bd8035362d0b1' "$directory/build.lock"
         for number in 0005 0006 0007 0008 0009 0010 0011 0012; do
             patch_path=$(find "$project_dir/patches/neptune" -name "$number-*.patch")
-            patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
+            patch_hash=$(python3 "$project_dir/tools/patch_identity.py" "$patch_path" | awk '{print $1}')
             grep -Fqx "patch_${number}_sha256=$patch_hash" "$directory/build.lock"
         done
     done
@@ -153,7 +153,7 @@ if test -n "$proton_frozen"; then
         vkd3d_overlap_patch_sha256:proton/0023-vkd3d-bounded-frame-overlap.patch \
         fex_process_config_path_patch_sha256:fex/0013-upstream-fix-process-config-path.patch
     do
-        patch_hash=$(shasum -a 256 "$project_dir/patches/${entry#*:}" | awk '{print $1}')
+        patch_hash=$(python3 "$project_dir/tools/patch_identity.py" "$project_dir/patches/${entry#*:}" | awk '{print $1}')
         grep -Fqx "${entry%%:*}=$patch_hash" "$proton_runtime/build.lock"
     done
     (cd "$proton_runtime" && shasum -a 256 -c artifacts.lock >/dev/null)
@@ -164,8 +164,8 @@ if test -n "$proton_frozen"; then
     done
 fi
 venus_runtime=${LIMEN_RUNTIME_VENUS_ROOT:-$venus_runtime}
-# Product/desktop qualification uses this same builder with a fresh output
-# root, not a second runtime recipe or an overwrite of the reference images.
+# Test builds use this same builder with a fresh output root, never a second
+# runtime recipe or an overwrite of the reference images.
 if test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}"; then
     case "$LIMEN_RUNTIME_OUTPUT_ROOT" in
         /*) ;;
@@ -235,14 +235,14 @@ case "$reuse_mesa" in
         require_mesa_record "$zink_reuse/build.lock" desktop_shadow "$desktop_zink"
         require_mesa_record "$venus_runtime/build.lock" desktop_wsi_experiment "$desktop_zink"
         require_mesa_record "$zink_reuse/build.lock" experimental_post_patch_sha256 none
-        patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch" | awk '{print $1}')
+        patch_hash=$(python3 "$project_dir/tools/patch_identity.py" "$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch" | awk '{print $1}')
         grep -Fqx "vertex_pipeline_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
-        patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0014-tc-failed-buffer-map.patch" | awk '{print $1}')
+        patch_hash=$(python3 "$project_dir/tools/patch_identity.py" "$project_dir/patches/mesa/0014-tc-failed-buffer-map.patch" | awk '{print $1}')
         grep -Fqx "tc_failed_map_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
         if test "$desktop_zink" = 1; then
-            patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch" | awk '{print $1}')
+            patch_hash=$(python3 "$project_dir/tools/patch_identity.py" "$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch" | awk '{print $1}')
             grep -Fqx "desktop_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
-            patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch" | awk '{print $1}')
+            patch_hash=$(python3 "$project_dir/tools/patch_identity.py" "$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch" | awk '{print $1}')
             grep -Fqx "desktop_shadow_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
         fi
         # Venus records its ordered patch paths and hashes as sha256sum lines.
@@ -253,7 +253,7 @@ case "$reuse_mesa" in
         venus_reuse_patches="$venus_reuse_patches 0027-venus-draw-frame-marker.patch 0028-venus-compute-pipeline-trace.patch 0029-venus-app-compilation-policy.patch 0030-venus-title-submit-serialization.patch 0031-venus-frame-timeline.patch 0032-venus-opt-in-present-wait.patch 0033-wsi-reject-zero-area-swapchains.patch 0034-venus-deferred-descriptor-updates.patch 0035-venus-limen-graphics-memory-budget.patch 0036-venus-hold-reply-shmem-for-set-reply.patch"
         for patch in $venus_reuse_patches; do
             patch_path="$project_dir/patches/mesa/$patch"
-            patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
+            patch_hash=$(python3 "$project_dir/tools/patch_identity.py" "$patch_path" | awk '{print $1}')
             # A committed source snapshot may live at a different absolute
             # path while using the same verified cached Mesa artifacts.
             awk -v hash="$patch_hash" -v suffix="/patches/mesa/$patch" '
@@ -271,7 +271,7 @@ case "$reuse_mesa" in
             $1 == hash && $2 ~ /\/tools\/limen_compilation_policy.h$/ { found = 1 }
             END { exit !found }
         ' "$venus_runtime/build.lock"
-        sed -n '/^[0-9a-f]\{64\}  /p' "$venus_runtime/build.lock" | shasum -a 256 -c - >/dev/null
+        sed -n '/^[0-9a-f]\{64\}  /p' "$venus_runtime/build.lock" | python3 "$project_dir/tools/patch_identity.py" --check - >/dev/null
         (cd "$venus_runtime" && shasum -a 256 -c artifacts.sha256 >/dev/null)
         (cd "$zink_reuse/root" && shasum -a 256 -c ../artifacts.sha256 >/dev/null)
         ;;
@@ -312,7 +312,7 @@ fi
 build_component "$project_dir/scripts/build-media-probes"
 build_component "$project_dir/scripts/build-native-media"
 build_component "$project_dir/scripts/build-native-media-probes"
-# Qualification uses the same pinned, public client snapshot on every rebuild.
+# The media gate uses the same pinned, public client snapshot on every rebuild.
 # It stays out of the guest seed; first-use delivery remains unchanged.
 mkdir -p "$runtime_dir"
 "$project_dir/scripts/stage-steam-arm64" > "$runtime_dir/steam-media-probe-stage.log" 2>&1
@@ -423,7 +423,7 @@ arm_dev_meta=$(mktemp /tmp/limen-runtime-arm64-dev-meta.XXXXXX)
 x86_meta=$(mktemp /tmp/limen-runtime-x86-meta.XXXXXX)
 disk_temporary=$(mktemp "$guest_dir/runtime-root.ext4.XXXXXX")
 # The developer harness image is a second full ext4 build that only the
-# repository's smoke scripts boot.
+# repository's smoke scripts boot. LIMEN_RUNTIME_DEV_IMAGE=0 skips it.
 build_dev_image=${LIMEN_RUNTIME_DEV_IMAGE:-1}
 case "$build_dev_image" in 0|1) ;; *) echo 'LIMEN_RUNTIME_DEV_IMAGE must be 0 or 1' >&2; exit 2 ;; esac
 dev_disk_temporary=
@@ -700,14 +700,14 @@ cp -a "$proton_runtime/." \
     "$stage/opt/limen/proton/"
 # Persistent FEX cache needs 0002, 0003, 0014 and 0016: exp11 only.
 if test "$proton_profile" = exp11-candidate; then
-    recovery_sha256=$(shasum -a 256 "$project_dir/patches/fex-exp11/0003-damaged-cache-recovery.patch" | awk '{print $1}')
+    recovery_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$project_dir/patches/fex-exp11/0003-damaged-cache-recovery.patch" | awk '{print $1}')
     grep -Fqx "fex_cache_recovery_patch_sha256=$recovery_sha256" \
         "$proton_runtime/build.lock"
     grep -Fqx "cache_recovery_patch_sha256=$recovery_sha256" \
         "$fex_runtime/build.lock"
-    grep -Fqx "exit_drain_patch_sha256=$(shasum -a 256 "$project_dir/patches/fex-exp11/0014-windows-exit-drain.patch" | awk '{print $1}')" \
+    grep -Fqx "exit_drain_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$project_dir/patches/fex-exp11/0014-windows-exit-drain.patch" | awk '{print $1}')" \
         "$fex_runtime/build.lock"
-    grep -Fqx "cache_tso_key_patch_sha256=$(shasum -a 256 "$project_dir/patches/fex-exp11/0016-disk-cache-tso-mode-key.patch" | awk '{print $1}')" \
+    grep -Fqx "cache_tso_key_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$project_dir/patches/fex-exp11/0016-disk-cache-tso-mode-key.patch" | awk '{print $1}')" \
         "$fex_runtime/build.lock"
     printf 'format=%s\nfex_revision=%s\n' 32813 727948a503f1d90fcfb08c4194a18fdeb3f6a6d0 \
         > "$stage/opt/limen/proton/limen-fex-disk-cache"
@@ -721,7 +721,7 @@ cp -a "$media_runtime/source" "$media_runtime/build.lock" \
     "$media_runtime/COPYING.LGPLv2.1" "$media_runtime/LICENSE.md" \
     "$stage/usr/share/doc/limen-proton-media/"
 # Steam's private FFmpeg allocation/broadcast ABI is not interchangeable with
-# upstream FFmpeg. Keep Valve's client libraries intact; qualification below
+# upstream FFmpeg. Keep Valve's client libraries intact; the media gate below
 # tests them explicitly and records their known coverage gaps.
 (cd "$media_plugins" && shasum -a 256 -c artifacts.sha256 >/dev/null)
 cp -a "$media_plugins/lib/." "$stage/opt/limen/proton/files/lib/aarch64-linux-gnu/gstreamer-1.0/"
@@ -786,8 +786,8 @@ manifest_path="$stage/usr/local/share/limen/runtime-manifest.toml"
 manifest_signature_path="$manifest_path.sig"
 
 # All paths in the document are guest paths, and every digest comes from the
-# completed staging tree. This keeps the probe honest about what was actually
-# installed rather than what happened to exist in a host build cache.
+# completed staging tree, so the probe sees what was installed, not what sits
+# in a host build cache.
 manifest_artifact() {
     table_path=$1
     guest_path=$2
@@ -824,7 +824,7 @@ write_component_patches() {
             printf '%s\n' "manifest patch is missing: $patch_path" >&2
             exit 1
         }
-        patch_sha256=$(shasum -a 256 "$patch_path" | awk '{print $1}')
+        patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$patch_path" | awk '{print $1}')
         printf '\n[[components.%s.patches]]\nid = "%s"\nsha256 = "%s"\n' \
             "$patch_component" "$(basename "$patch_path")" "$patch_sha256"
     done
@@ -1567,7 +1567,7 @@ install -m 0644 "$project_dir/guest/runtime/limen-settings.desktop" \
 install -m 0644 "$project_dir/guest/runtime/limen-apps.desktop" \
     "$stage/usr/share/applications/limen-apps.desktop"
 # Debian's own pcmanfm.desktop names an icon Adwaita no longer ships as a
-# full-colour variant, so the panel drew a generic placeholder. Ship our own
+# full-colour variant, so the panel would draw a generic placeholder. Ship an
 # entry naming the symbolic icon that exists.
 install -m 0644 "$project_dir/guest/runtime/limen-files.desktop" \
     "$stage/usr/share/applications/limen-files.desktop"
@@ -1600,6 +1600,8 @@ install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
 install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
     "$stage/etc/skel/.config/mimeapps.list"
 
+# Original fixture bytes and source-built Windows controls travel with the
+# runtime so in-guest checks use the same gate as assembly.
 install -d "$stage/opt/limen/media/fixtures"
 cp -a "$project_dir/tools/tests/fixtures/media/." "$stage/opt/limen/media/fixtures/"
 for file in media_regression.py media_gstreamer_probe.py media_browser_probe.py media_browser_probe.html media_native_probe.py media_progress.py media_audio_monitor.py media_steam_client_probe.py; do
@@ -1614,7 +1616,9 @@ cp -a "$project_dir/build/runtime/native-media-probes/native-output" "$stage/opt
 # Execute against this staged Proton, even when components came from cache.
 # Decoder availability is insufficient: verify original decoded bytes,
 # geometry, duration and both Windows bitnesses before signing a new runtime.
-# The consumers have fixed stall timeouts (30-300 s), so the order and limits
+# Each consumer runs in its own container, LIMEN_MEDIA_GATE_JOBS at a time:
+# about 11 minutes for 176 checks, against 25.6 in one container; the longest consumer alone takes 9.5. The
+# consumers have fixed stall timeouts (30-300 s), so the order and limits
 # matter: side by side they failed three times before the native GStreamer
 # consumers were run first (the first Media Foundation decode started cold)
 # and with only 2 CPUs each (the FEX FFmpeg probe). A consumer that still
@@ -1626,7 +1630,9 @@ media_gate_jobs=${LIMEN_MEDIA_GATE_JOBS:-3}
 # The gate only reads these inputs, so an unchanged set has an unchanged
 # answer: key the pass on their exact bytes (and the container image) and run
 # again only when one of them changed. Of the init script, the gate reads only
-# its desktop-user launch lines. Release builds always run it.
+# its desktop-user launch lines. Release builds always run it. Container
+# limits and parallelism don't change what a pass means and aren't in the
+# key; the fixed "limits" text keeps earlier recorded passes valid.
 media_key=$(python3 "$project_dir/tools/build_cache.py" digest \
     --text "image=$(docker image inspect -f '{{.Id}}' "$arm_dev_image")" \
     --text "limits=6 cpus 6g" \
@@ -1763,7 +1769,7 @@ python3 "$project_dir/tools/public_material.py" guest-locks "$stage"
 # Generate and sign this final tree immediately before sealing it into ext4.
 write_runtime_manifest
 # Carry the original notices and a machine-readable component/source inventory.
-# An incomplete inventory is allowed only for an isolated developer candidate.
+# An incomplete inventory is allowed only for an isolated developer build.
 set -- python3 -B "$project_dir/tools/third_party_notices.py" \
     --project "$project_dir" --output "$stage/usr/local/share/limen/third-party"
 case "${LIMEN_RUNTIME_ALLOW_INCOMPLETE_NOTICES:-0}" in
@@ -2029,7 +2035,7 @@ fi
             "$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll"
     fi
     printf 'desktop_runtime:\n'
-    shasum -a 256 \
+    python3 "$project_dir/tools/patch_identity.py" \
         "$project_dir/tools/earlyoom/Dockerfile" \
         "$project_dir/tools/earlyoom/limen-pressure.h" \
         "$project_dir/tools/earlyoom/limen-pressure.patch" \

@@ -1,5 +1,12 @@
-Opt-in recursive XFB aggregate layout, after 0038. Scalar-aligned leaves and matching masks.
-Archive schema 4c4d0011; count masking is a separate patch.
+Opt-in recursive XFB aggregate layout, after 0038.
+
+Scalar-aligned leaves and matching masks. Count masking is a separate
+patch. Archive schema 4c4d0011.
+
+Applied only when the experimental Zink MoltenVK build sets
+LIMEN_MOLTENVK_XFB4=1.
+
+Upstream: MoltenVK PR 1943/2786 and KK !44928.
 
 --- a/External/SPIRV-Cross/spirv_msl.cpp
 +++ b/External/SPIRV-Cross/spirv_msl.cpp

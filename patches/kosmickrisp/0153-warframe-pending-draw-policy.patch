@@ -1,11 +1,14 @@
-Subject: [PATCH] kk: gate experimental Warframe draw omission on pending futures
+Subject: [PATCH] kk: gate experimental per-title draw omission on pending futures
 
-Warframe opt-in only; preserve compute, queries, XFB, clears and synchronization.
-A private Venus timeline semaphore supplies real present epochs for the optional
-two-frame attachment safeguard. It is not part of any GPU dependency.
-Retained command queues already re-encode repeated submissions, so a skipped
-draw is checked again when that command buffer is submitted again.
+Per-title opt-in only; compute, queries, XFB, clears and synchronization are
+preserved. A private Venus timeline semaphore supplies real present epochs
+for the optional two-frame attachment safeguard. It is not part of any GPU
+dependency. Retained command queues re-encode repeated submissions, so a
+skipped draw is checked again when that command buffer is submitted again.
+This is a driver policy; DXVK is unchanged.
 
+Upstream: no kk async compile MR as of Mesa 2a1bd57e0817. DXVK issue 3370:
+maintainers decline async pipeline patches upstream.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.h b/src/kosmickrisp/vulkan/kk_msc.h
 --- a/src/kosmickrisp/vulkan/kk_msc.h

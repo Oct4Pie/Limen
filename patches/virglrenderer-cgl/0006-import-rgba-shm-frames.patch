@@ -1,10 +1,13 @@
-Tracks-upstream: none. ADR 0006 phase 4: let the CGL desktop show RGBA
-shared-memory frames. DXMT (Neptune) exports R8G8B8A8; patch 0005 only
-byte-copies BGRA/BGRX into the BGRA IOSurface and rejected format 67, so a
-DXMT window stayed black on the CGL desktop. Read the frame through an RGBA
-linear texture view of the no-copy buffer and write the IOSurface texture in
-a compute pass; Metal stores each texel in the destination's order. Also
-release the IOSurface and texture when an import fails.
+CGL: import RGBA shared-memory frames
+
+DXMT (Neptune) exports R8G8B8A8 frames. 0005 only byte-copies BGRA/BGRX
+into the BGRA IOSurface and rejects format 67, so such a window stays
+black on the CGL desktop. Read the frame through an RGBA linear texture
+view of the no-copy buffer and write the IOSurface texture in a compute
+pass; Metal stores each texel in the destination's order. Release the
+IOSurface and texture when an import fails.
+
+Tracks-upstream: none; upstream has no CGL backend.
 
 --- a/src/vrend/vrend_cgl.m
 +++ b/src/vrend/vrend_cgl.m

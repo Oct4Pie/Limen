@@ -23,6 +23,11 @@ import tarfile
 import tomllib
 from urllib.parse import quote, urlparse
 
+try:
+    from tools import patch_identity
+except ImportError:
+    import patch_identity
+
 MAX_NOTICE = 16 * 1024 * 1024
 NAME = re.compile(r"^[A-Za-z0-9_.+-]+$")
 
@@ -259,14 +264,15 @@ class Collector:
             if "/" not in filename and not path.is_file():
                 candidates = [candidate for base in ("patches", "tools")
                               for candidate in (self.project / base).rglob(filename)
-                              if candidate.is_file() and digest(candidate) == expected]
+                              if candidate.is_file() and patch_identity.sha256(candidate) == expected]
                 if len(candidates) == 1:
                     path = candidates[0]
                     filename = str(path.relative_to(self.project))
             if not path.is_relative_to(self.project) or ".." in Path(filename).parts:
                 self.gap(name, "unsafe_patch_path", filename)
                 continue
-            if not path.is_file() or digest(path) != expected:
+            # Components record a patch by its diff-body identity.
+            if not path.is_file() or patch_identity.sha256(path) != expected:
                 self.gap(name, "recorded_patch_unavailable", filename)
                 continue
             output = self.output / "patches" / name / filename

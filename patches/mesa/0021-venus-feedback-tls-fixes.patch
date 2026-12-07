@@ -1,13 +1,12 @@
 From: Yiwei Zhang <zzyiwei@chromium.org>
 Subject: [PATCH] venus: backport selected fixes from Mesa !45415
 
+Backport selected commits from Mesa !45415 onto Mesa 26.2.4, keeping the
+synchronous host-error handling from 0013, 0017 and 0018.
+
+Base: Mesa 26.2.4 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b
 Upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45415
-Reviewed head: 7c03855a72b3d1a64ec3caf08ef463bf512be975
-Reviewed state: merged
-Guest base: Mesa 26.2.4, 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b
-Local integration: preserve 0013/0017/0018 synchronous host-error handling.
-
-
+Upstream-head: 7c03855a72b3d1a64ec3caf08ef463bf512be975 (merged)
 
 Selected upstream commits (original author: Yiwei Zhang <zzyiwei@chromium.org>):
   b9174e097b103397c9a71d065bc5c51b2018b612 venus: fix DMR on import failure
@@ -29,7 +28,7 @@ Selected upstream commits (original author: Yiwei Zhang <zzyiwei@chromium.org>):
     Authored: 2026-10-19T20:44:29.000-07:00
   be8072086435acedbe1b387e96a30590fcac7bd4 venus: fix vk_command_pool adoption
     Authored: 2026-10-20T19:34:40.000-07:00
-    Local adaptation: Retain local0018 synchronous command-pool creation/error cleanup; adopt all three upstream allocator/reset/destroy-order fixes.
+    Local adaptation: Retain 0018 synchronous command-pool creation/error cleanup; adopt all three upstream allocator/reset/destroy-order fixes.
   b336503c36ab23faa1968cc8249e61b2f8b2f4ce venus: recycle sfb cmds when wait is done elsewhere
     Authored: 2026-10-20T20:10:58.000-07:00
   a3ee6b08c9dc875b7cfd73dce334b147d02b6237 venus: avoid new sfb cmds being prematurely recycled
@@ -48,7 +47,6 @@ Selected upstream commits (original author: Yiwei Zhang <zzyiwei@chromium.org>):
     Authored: 2026-10-21T01:11:48.000-07:00
   7c03855a72b3d1a64ec3caf08ef463bf512be975 venus: properly scrub VkGraphicsPipelineCreateInfo::renderPass
     Authored: 2026-10-21T01:21:36.000-07:00
-
 ---
 diff --git a/src/virtio/vulkan/vn_command_buffer.c b/src/virtio/vulkan/vn_command_buffer.c
 index ca3457ebcab4f580861b50359285d8802443be1f..46625ccf53531e14b00834734c2b2bd399518336 100644

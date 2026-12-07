@@ -1,12 +1,12 @@
 Subject: [PATCH] winex11: Coalesce short-lived iconify requests
 
-Wine pin: 4c5e47d409a8012da3c678f09650acef4a7a27a1
-Warframe uses a brief minimize/restore pair before changing display mode.
-Delay the managed X11 iconify so a restore can supersede it before the WM
-moves focus. Keep Win32 ShowWindow behavior and the existing X11 restore
-path for windows which actually minimize. Set LIMEN_WINE_COALESCE_ICONIFY=0
-to restore immediate emission.
+Some games send a brief minimize/restore pair before changing display
+mode. Delay the managed X11 iconify so a restore can supersede it before
+the WM moves focus. Keep Win32 ShowWindow behavior and the existing X11
+restore path for windows which actually minimize. Set
+LIMEN_WINE_COALESCE_ICONIFY=0 to restore immediate emission.
 
+Wine pin: 4c5e47d409a8012da3c678f09650acef4a7a27a1
 Wine !10987 and !11285 address state tracking after a request is sent:
 https://gitlab.winehq.org/wine/wine/-/merge_requests/10987
 https://gitlab.winehq.org/wine/wine/-/merge_requests/11285

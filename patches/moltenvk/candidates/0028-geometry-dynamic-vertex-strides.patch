@@ -1,11 +1,17 @@
 Experimental mesh vertex-fetch dynamic strides, required by Zink blits.
-Pinned and PR wrappers bake static stride into MSL, while dynamic strides are
-held in command encoder state.
-https://github.com/KhronosGroup/MoltenVK/pull/2812
-https://github.com/KhronosGroup/MoltenVK/pull/2029 Carry the effective
+
+The pinned and PR 2812 wrappers bake a static stride into MSL, while
+dynamic strides are held in command encoder state. Carry the effective
 binding strides in per-draw metadata, including GPU indirect conversion.
-Cache schema 4c4d0005 distinguishes this compiler/ABI from both earlier
-candidates. Apply after 0027. Opt-in, not qualified.
+Cache schema 4c4d0005 separates this compiler/ABI from the earlier
+experimental geometry schemas.
+
+Opt-in; applied only by the experimental Zink MoltenVK build, after 0027.
+
+Upstream: MoltenVK PR 2812 is a draft; PR 2029
+(in-shader vertex loading) is open.
+https://github.com/KhronosGroup/MoltenVK/pull/2812
+https://github.com/KhronosGroup/MoltenVK/pull/2029
 
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm

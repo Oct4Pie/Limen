@@ -1,5 +1,16 @@
 Subject: [LOCAL ONLY] FEX 2610: drain Linux exit_group cache writes; enforce full record quota
 
+WorkQueueThread::Drain rejects new work and finishes the work already
+accepted; the destructor calls it too. The Linux exit_group handler
+drains the context's disk cache writer before it flushes the code map,
+so translations queued shortly before exit are written.
+
+Another process can append while the writer waits for the file locks.
+The size limit is checked after the locks are taken, against the current
+cache file size, and counts the whole FOZ record including its key and
+header.
+
+Base: FEX-2610 14c92681f4d62cf84d901460e0358de09c8847a7.
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
 index 9f427da..c5163b4 100644

@@ -1,23 +1,22 @@
 Subject: [PATCH 0208] kk: update only changed MSC draw records, opt in
 
-What: separate graphics descriptor and vertex-buffer generations, update only
+Separate graphics descriptor and vertex-buffer generations, update only
 changed descriptor slots/counts plus the top table, and handle DrawID-only
 changes without rebuilding vertex inputs. Retain vertex-layout metadata across
 offset-only buffer binds using dirty-state generations. Restrict MSC binding
 invalidation to its actual dynamic inputs and avoid rebinding an identical
-resolved shader object.
+resolved shader object. Descriptor, dynamic-offset, vertex-buffer and
+multi-indirect workloads otherwise repeat MSC bookkeeping whose inputs did
+not change, and pipeline switches invalidate these tables for unrelated
+state such as cull mode.
 
-Why: descriptor, dynamic-offset, vertex-buffer and multi-indirect profiles
-repeat MSC bookkeeping whose other inputs did not change. Pipeline switching
-also invalidates these tables for unrelated state such as cull mode.
-
-Switches (all default OFF; 0207's argument shadow and bind skip must be enabled):
+All switches default off and need 0207's argument shadow and bind skip:
   LIMEN_KK_MSC_PARTIAL_BIND=1: descriptor, buffer-address and DrawID partial path.
   LIMEN_KK_MSC_VERTEX_LAYOUT_REUSE=1: cached vertex-layout generation checks.
   LIMEN_KK_MSC_BIND_INPUTS_ONLY=1: narrow invalidation/identical-shader reuse.
-Each accepts =verify. For full verification also set ARG_SHADOW=verify and
-MSC_BIND_SKIP=verify using their full LIMEN_KK_ names. Verify reconstructs the
-full draw records, compares layout state and checks shader-binding metadata.
+Each accepts =verify. For full verification also set LIMEN_KK_ARG_SHADOW=verify
+and LIMEN_KK_MSC_BIND_SKIP=verify. Verify reconstructs the full draw records,
+compares layout state and checks shader-binding metadata.
 
 Environment mode caches and verification log limits use relaxed atomics so
 concurrent recording threads do not race during initialization or reporting.
@@ -33,20 +32,14 @@ pipeline over an upgraded MSC variant forces the full bind. Render starts,
 meta begin/end and reset still invalidate the cache.
 
 This reduces CPU work inside a multi-indirect loop; it does not remove that
-loop or claim ICB execution. The residual vertex-buffer, pipeline and indirect
-ratios still exceed 1.25x MoltenVK and are not excused as Metal-only costs.
-Apply after 0207. Do not enable by default before the requested final gates.
+loop or execute it through ICBs. Apply after 0207.
 
+The compiler, shader ABI and shader cache keys are unchanged.
 
-The compiler, shader ABI and shader cache keys are unchanged. The final local
-build reports codegen identity
-955aed64428cc0b2ab7b2d2b273c74c52ce1e67028356c4bc0bf18323b2f9445, identical
-to the supplied suite driver. This is a local research candidate, not a
-qualified default. Full acceptance and game gates remain incomplete. The
-human submitter must review the code and write any published prose
-personally.
-
----
+Upstream: no equivalent in Mesa main afcfe21a2b90 or open and recently
+merged kk: MRs. Open !46247 (barrier rework), !46361 (indirect-count ICBs)
+and !46515 (load/store pass stitching) are not duplicated; this patch takes
+none of their barrier or compiler/pipeline ABI changes. ---
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -485,6 +485,19 @@

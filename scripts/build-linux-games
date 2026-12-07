@@ -14,11 +14,11 @@ fi
 source_dir="$source_root/build/source"
 # Zink fixes are disjoint from the shared Venus source stack.
 for entry in \
-    0005-zink-update-pipeline-on-vertex-elements-change.patch:9276c9bfb9c2cce9966ab7495903ea03fce5fa872e31a819b6778328d9080ea7 \
-    0014-tc-failed-buffer-map.patch:48e7681308057d102ecc9a98485323d4ef394027b3471780934192c505a86d12 \
-    0009-upstream-zink-ordered-read-sync.patch:b5f7cf609ad296273e4c5b50086b12faf0d9282071861dc047623a333bb9c903; do
+    0005-zink-update-pipeline-on-vertex-elements-change.patch:27f9b8a2aebb8059b549ed1f082b6896fbc7bd7c0ebbd5576edab60db0e8246f \
+    0014-tc-failed-buffer-map.patch:6f092b0966e8b7ff0d42e970256e409345d8e30b9894d93d661318f68d4b94d9 \
+    0009-upstream-zink-ordered-read-sync.patch:2d3e867e38d1ae8c39f11e4f57c6f488c70aa71ea23d5184883a90996c5eb182; do
     name=${entry%:*}; hash=${entry#*:}
-    test "$(shasum -a 256 "patches/mesa/$name" | cut -d ' ' -f 1)" = "$hash"
+    test "$(python3 "$project_dir/tools/patch_identity.py" "patches/mesa/$name" | cut -d ' ' -f 1)" = "$hash"
     if ! git -C "$source_dir" apply --reverse --check "$project_dir/patches/mesa/$name" 2>/dev/null; then
         git -C "$source_dir" apply "$project_dir/patches/mesa/$name"
     fi
@@ -27,15 +27,17 @@ done
 # in a temporary Git index, leaving the developer's indexes/worktrees alone.
 python3 - "$project_dir" "$source_dir" "$source_root/runtime/source.inputs" <<'PY'
 from pathlib import Path
-import hashlib, os, subprocess, sys, tempfile
+import os, subprocess, sys, tempfile
 project, source, inputs = map(Path, sys.argv[1:])
+sys.path.insert(0, str(project / 'tools'))
+import patch_identity
 patches = []
 for line in inputs.read_text().splitlines():
     parts = line.split(None, 1)
     if len(parts) == 2 and '/patches/mesa/' in parts[1]:
         checksum, name = parts
         path = Path(name)
-        assert hashlib.sha256(path.read_bytes()).hexdigest() == checksum, path
+        assert patch_identity.sha256(path) == checksum, path
         patches.append(path)
 patches += [project / 'patches/mesa' / name for name in (
     '0005-zink-update-pipeline-on-vertex-elements-change.patch',
@@ -64,7 +66,7 @@ docker run --rm --platform linux/arm64 \
     -v "$project_dir/LICENSE-MIT:/limen-license:ro" \
     limen-linux-games-builder python3 /builder.py
 cp "$source_root/runtime/source.inputs" "$output/source.inputs"
-shasum -a 256 "$0" tools/linux-games-builder.Dockerfile tools/build_linux_games.py tools/linux_games_ldconfig.c \
+python3 "$project_dir/tools/patch_identity.py" "$0" tools/linux-games-builder.Dockerfile tools/build_linux_games.py tools/linux_games_ldconfig.c \
     patches/mesa/0005* patches/mesa/0014* patches/mesa/0009* > "$output/builder.inputs"
 python3 - "$output" "${LIMEN_LINUX_GAMES_URL:-}" <<'PY'
 from pathlib import Path

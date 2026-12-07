@@ -1,23 +1,28 @@
-Limen local fix: route vertex image stores through the complete MSL path. Base: Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9 plus local patches through 0144.
+kk: route vertex image stores through the complete MSL path.
 
-A vertex image-store shader followed by image readers times out on the MSC path
-on M5 with converter 4.0 beta3, in full and lean mode. CPU-only timeline waits and
-reversing local 0136 do not resolve it. The same CTS readback completes through
-MSL, and compute/fragment image writers remain functional through MSC. This is
-a compatibility mitigation, not a claim to have fixed converter code generation.
+A vertex image-store shader followed by image readers times out on the
+MSC path with converter 4.0 beta3, in full and lean mode. CPU-only
+timeline waits and reverting local 0136 do not resolve it. The same
+readback completes through MSL, and compute/fragment image writers work
+through MSC. This is a compatibility mitigation; it does not fix the
+converter code generation.
 
-Reject the three vertex image-store NIR forms in common resource preflight,
-before cache lookup and shader conversion. The existing caller retains the
-original NIR and chooses complete-pipeline MSL fallback; strict MSC comparison
-still fails explicitly. Keep compute/fragment image stores and vertex SSBO writes
-eligible for MSC. Do not change the Vulkan stores/atomics feature advertisement.
+Reject the three vertex image-store NIR forms in common resource
+preflight, before cache lookup and shader conversion. The caller keeps
+the original NIR and chooses complete-pipeline MSL fallback; strict MSC
+comparison still fails explicitly. Compute/fragment image stores and
+vertex SSBO writes stay eligible for MSC. The Vulkan stores/atomics
+feature advertisement is unchanged.
 
-GPU regression: device_host vertex-image-store -> tess-eval, compute, and copy
-readers in dEQP-VK.synchronization.timeline_semaphore, rgba32f 128x128. All three
-change from 35-second Metal queue timeouts to passing byte comparisons in under
-one second. The tess-eval case passes with Metal validation in lean=0 and lean=1;
-strict MSC returns VK_ERROR_UNKNOWN at pipeline creation with the precise reason.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0144.
+Upstream: merged Mesa !38880 (vertexPipelineStoresAndAtomics), !43749
+(four-component image stores), !22289 (DXIL image readability) and !12048
+(DXIL loop continues) are already present; none implements an MSC admission
+boundary or identifies the converter/Metal mechanism behind this failure.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38880
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43749
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/22289
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/12048
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

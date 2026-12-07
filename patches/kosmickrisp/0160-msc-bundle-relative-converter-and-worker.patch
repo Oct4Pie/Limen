@@ -1,13 +1,14 @@
-From: Limen developers
+From: Limen contributors
 Subject: [PATCH] kk/msc: load the packaged converter and locate the app worker
 
-Resolve a missing LIMEN_KK_MSC_DYLIB override beside the actual loaded driver.
-Explicit overrides keep the existing absolute-path and loaded-image checks.
-Use Contents/MacOS for a Contents/Frameworks driver and retain the ordinary lib/../bin
-layout for standalone drivers. Do not change worker transport or QoS.
+Without a LIMEN_KK_MSC_DYLIB override, resolve the converter beside the
+loaded driver. Explicit overrides keep the absolute-path and loaded-image
+checks. Use Contents/MacOS for a driver in Contents/Frameworks and keep the
+ordinary lib/../bin layout for standalone drivers. Worker transport and QoS
+are unchanged. The converter binary is not modified.
 
-Limen-local MSC integration; the converter binary remains untouched (ADR 0012).
-
+Upstream: Mesa main 9b8e8c73516369b2ad929a153c8e71d26ef49838 has no Metal
+shader converter support, and no MR or issue covers it.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 --- a/src/kosmickrisp/vulkan/kk_msc.m

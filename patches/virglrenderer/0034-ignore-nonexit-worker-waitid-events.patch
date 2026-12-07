@@ -1,14 +1,17 @@
-Server: ignore non-exit waitid events before retiring process workers.
+Server: ignore non-exit waitid events before retiring process workers
 
-On the tested macOS host, waitid(WEXITED | WNOHANG) reports CLD_STOPPED.
-Treating that status as reaped suppresses the existing destroy-time SIGKILL,
-then removes the record while the stopped child remains alive. Only exit,
+On macOS, waitid(WEXITED | WNOHANG) can report CLD_STOPPED. Treating
+that status as reaped suppresses the existing destroy-time SIGKILL and
+removes the record while the stopped child is still alive. Only exit,
 signal death and core-dump statuses end a worker lifetime. Consume other
-statuses and continue draining so a coalesced SIGCHLD cannot strand a real
-exit behind a stop/continue event. No new kill or timeout policy is added.
+statuses and keep draining, so a coalesced SIGCHLD cannot strand a real
+exit behind a stop/continue event. No new kill or timeout policy is
+added.
 
-Read-only review of !1049, !1294 and !1688 found separate crash, object
-teardown and fence-pipe work. Apply after 0033.
+Apply after 0033. Upstream: virglrenderer main e0a1caf3b147 checks no
+si_code before recording reaped, and the UTM macos-next pin
+a2c0dbada964 has the same path. !1049, !1294 and !1688 are separate
+crash, object teardown and fence-pipe work.
 
 diff --git a/server/render_worker.c b/server/render_worker.c
 --- a/server/render_worker.c

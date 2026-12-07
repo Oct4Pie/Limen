@@ -1,11 +1,9 @@
 Subject: [PATCH] kk: admit vertex clip distances on the MSC path
 
-Detroit: Become Human (native Vulkan) and Dota 2 (D3D11 through DXVK)
-write a single gl_ClipDistance[1] from the vertex shader. The fragment
-shaders do not read it and no cull distance is written. Patch 0091
-rejected every CLIP_DIST0/CLIP_DIST1/CULL_DIST0 variable before Dozen
-lowering, so these whole pipelines left the converter path with
-"graphics builtin varying ABI unsupported".
+Some vertex shaders write a single gl_ClipDistance[1] that the fragment
+shader does not read, with no cull distance. Patch 0091 rejects every CLIP_DIST0/CLIP_DIST1/CULL_DIST0
+variable before Dozen lowering, so these whole pipelines leave the
+converter path with "graphics builtin varying ABI unsupported".
 
 Dozen already lowers vertex-stage clip distances to the DXIL
 SV_ClipDistance system value (dxil_signature.c, CLIP_DIST0/1 ->
@@ -13,34 +11,30 @@ SV_ClipDistance, "CLIPDST"). That semantic is not one of Limen's
 TEXCOORD<location> linkage names, so it does not perturb the
 vertex-to-fragment interface assigned by patch 0081.
 
-Admit CLIP_DIST0/CLIP_DIST1 only on vertex-shader outputs, only when
-the shader has 1..8 clip distances and no cull distance. Decide this
-from the sizes recorded before Dozen lowering: vk_spirv_to_nir()
-already merges gl_CullDistance into the compact CLIP_DIST0/1 array, and
-dxil_spirv_nir_prep() then re-gathers the sizes from the merged
-variable, which counts cull distances as clip distances. Without this,
-clip_cull_distance.vert.4_4 and .7_1 were converted as eight clip
-distances and failed rendering in a first draft of this patch.
+Admit CLIP_DIST0/CLIP_DIST1 only on vertex-shader outputs, only when the
+shader has 1..8 clip distances and no cull distance. Decide this from the
+sizes recorded before Dozen lowering: vk_spirv_to_nir() already merges
+gl_CullDistance into the compact CLIP_DIST0/1 array, and
+dxil_spirv_nir_prep() then re-gathers the sizes from the merged variable,
+which counts cull distances as clip distances. Using the later sizes would
+convert clip_cull_distance.vert.4_4 and .7_1 as eight clip distances.
 
 vk_spirv_to_nir() also marks that merged variable hidden, which
 dxil_spirv_nir_prep() asserts against before merging again. With no cull
 distances the merged array is exactly gl_ClipDistance, so restore its
-declaration first; release builds without the assertion computed the same
+declaration first; release builds without the assertion compute the same
 sizes.
 
-Keep rejecting cull distances (Metal has no cull-distance output; the
-MSL path emulates them with a fragment discard) and any clip/cull input
-read by a fragment shader. Those keep the existing whole-pipeline MSL
-fallback. dEQP-VK.clipping.user_defined.clip_cull_distance.vert.8 has
-eight clip distances and no cull distance, so that former negative
-control is now expected to pass natively; use a case with cull planes,
-for example clip_cull_distance.vert.4_4, as the rejection control.
+Keep rejecting cull distances (Metal has no cull-distance output; the MSL
+path emulates them with a fragment discard) and any clip/cull input read
+by a fragment shader. Those keep the existing whole-pipeline MSL fallback.
+dEQP-VK.clipping.user_defined.clip_cull_distance.vert.8 has eight clip
+distances and no cull distance, so it is expected to pass natively; use a
+case with cull planes, for example clip_cull_distance.vert.4_4, as the
+rejection control.
 
-Requires 0128: without derivative scalarization 116 Detroit pipelines
-crash the compiler worker once admitted.
-
-
-
+Requires 0128: without derivative scalarization, some of the admitted
+pipelines crash the compiler worker.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

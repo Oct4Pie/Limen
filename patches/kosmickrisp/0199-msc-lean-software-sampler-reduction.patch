@@ -1,15 +1,14 @@
-From: Limen local fix
+From: Limen contributors
 Subject: [PATCH] kk: emulate pre-Apple10 min/max samplers in the converter only once one exists
 
 Before Apple10 every VK_EXT_sampler_filter_minmax reduction sampler is
-software (0053). kk_msc_preflight_resources() therefore refused the
+software (0053). kk_msc_preflight_resources() therefore refuses the
 converter for any shader that samples through a non-immutable sampler when
 samplerFilterMinmax is enabled, so on M1/M2 nearly every textured pipeline
-compiled through KosmicKrisp's MSL, where kk_nir_lower_sampler_minmax and
+compiles through KosmicKrisp's MSL, where kk_nir_lower_sampler_minmax and
 the null-descriptor lowering wrap every texture sample. DXVK enables the
 feature for every D3D version, but D3D8/9 cannot create such a sampler and
 D3D10/11 titles rarely do.
-
 
 The converter already has a lean min/max emulation for custom-border
 reduction samplers (0106, 0155): a per-sampler slot with the filter flags
@@ -21,18 +20,19 @@ custom-border lowering's two samples agree. The preflight refusal goes
 away; the emulation no longer requires customBorderColors. Immutable
 reduction samplers still take MSL.
 
-LIMEN_KK_MSC_SOFTWARE_REDUCTION=0 restores the refusal, for A/B runs on
-M1/M2 hardware.
+LIMEN_KK_MSC_SOFTWARE_REDUCTION=0 restores the refusal.
 
 LIMEN_KK_GPU_FAMILY=<7..> makes newer hardware take an older family's
 driver paths (features, software reduction, routing) so the M1/M2 route can
-be exercised on an M5. Hardware workarounds keep following the real family.
-Use fresh caches with it.
+be exercised on newer hardware. Hardware workarounds keep following the
+real family. Use fresh caches with it.
 
 No lowering changes: converter keys already carry the emulation mask, and
 refusals are decided before the cache lookup, so cached shaders stay valid.
 
-
+Upstream: Mesa main exposes EXT_sampler_filter_minmax only for
+gpu_apple_family >= 10 (!43937, merged 2026-08-24) and has no converter
+path.
 
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m

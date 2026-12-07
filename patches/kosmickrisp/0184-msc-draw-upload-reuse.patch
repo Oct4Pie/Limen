@@ -1,3 +1,10 @@
+Subject: [PATCH] kk: reuse unchanged MSC per-draw uploads
+
+Keep the last push, runtime, draw-info and top-table uploads of each
+command buffer and reuse an upload when the next MSC draw's bytes are
+identical. Records larger than 256 bytes are always uploaded. On by
+default; LIMEN_KK_DRAW_UPLOAD_REUSE=0 and
+LIMEN_KK_DRAW_UPLOAD_REUSE_APPS=<hash>=0|1 select per-draw uploads.
 
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h

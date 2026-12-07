@@ -1,10 +1,15 @@
-From: Limen local patches
+From: Limen contributors
 Subject: [LOCAL] labwc: associate foreign handles with socket peers or XIDs
 
-Sources and XML ship separately with hashes in the build lock. Native
-peers require Linux SO_PEERPIDFD to reject dead/reused peer PIDs. X11
-uses the exact view XID plus independent XRes, never _NET_WM_PID.
+Read-only lookup of the process behind a toplevel; no signal operation
+is exposed. Native peers require Linux SO_PEERPIDFD so a dead or reused
+peer PID is rejected. X11 uses the exact view XID plus XRes, never
+_NET_WM_PID. Sources and XML ship separately with hashes in the build
+lock.
 
+Base: labwc 0.9.8.
+Upstream: https://github.com/labwc/labwc/pull/3519; review recommends
+extending protocols for missing PID metadata.
 --- a/include/foreign-toplevel/foreign.h
 +++ b/include/foreign-toplevel/foreign.h
 @@ -1,10 +1,17 @@

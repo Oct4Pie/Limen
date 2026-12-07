@@ -1,3 +1,9 @@
+Subject: [PATCH] kk: reuse Metal libraries built from identical source
+
+Create source libraries through limen_metal4_library(). It keys each
+library by its source and compile options, returns a cached library for an
+exact match, and makes a concurrent request for the same key wait for the
+first compile instead of compiling again.
 
 --- a/src/kosmickrisp/bridge/mtl_compiler.m
 +++ b/src/kosmickrisp/bridge/mtl_compiler.m

@@ -1,10 +1,13 @@
-From: Limen local patches
-Subject: [LOCAL, UNQUALIFIED] rebase telemetry, frame tracing and process metadata
+From: Limen contributors
+Subject: [LOCAL] rebase telemetry, frame tracing and process metadata
 
-Only for labwc 6ab9d3fe464b31eed25fe2126d6b0dfb6cd0bff4 / wlroots 0.20.1.
-Rebases labwc-app-frames.patch, labwc-frame-trace.patch and
-labwc-toplevel-process.patch; keeps production 0.9.8 patches unchanged.
-Sandbox metadata stays excluded by upstream's protocol allowlist.
+Rebase of labwc-app-frames.patch, labwc-frame-trace.patch and
+labwc-toplevel-process.patch for the capture compositor. Server, view and
+output references use upstream's global server. Sandbox metadata stays
+excluded by upstream's protocol allowlist.
+
+Base: labwc 6ab9d3fe464b31eed25fe2126d6b0dfb6cd0bff4 with wlroots 0.20.1.
+Upstream: https://github.com/labwc/labwc/pull/2968
 
 --- a/include/view.h
 +++ b/include/view.h

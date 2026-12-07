@@ -1,3 +1,10 @@
+Subject: [PATCH] kk: accept MSC worker rejection codes only from valid responses
+
+Clear the caller's rejection code at the start of an isolated compile and
+copy the worker's code only after the whole response has validated as a
+rejection, so a malformed response never reports one. Add a bad-rejection
+value to LIMEN_KK_MSC_WORKER_TEST_FAULT that sends a rejection followed by
+trailing bytes.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc_worker.h b/src/kosmickrisp/vulkan/kk_msc_worker.h
 --- a/src/kosmickrisp/vulkan/kk_msc_worker.h

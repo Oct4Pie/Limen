@@ -1,8 +1,15 @@
-From: Limen local diagnostics
+From: Limen contributors
 Subject: [LOCAL] labwc: fit hidden compositor output to a short pacing lease
 
-Applies after Limen's labwc 0.9.8 patches, with wlroots 0.19.0. See the
-hidden-window throttle report for upstream review and coverage limits.
+A control socket sets an output frame rate under a short lease, used
+while the desktop is hidden on the host. Output frames are deferred to
+that rate and the rate is forwarded to Xwayland. When the lease expires,
+normal pacing resumes.
+
+Base: labwc 0.9.8 with wlroots 0.19.0, after the other labwc patches.
+Upstream: labwc #3787 sends a suspended hint on workspace changes, and
+wlroots !5339 changes which output schedules surface callbacks. Neither
+offers a timed cap for an occluded host window.
 
 --- a/include/output.h
 +++ b/include/output.h

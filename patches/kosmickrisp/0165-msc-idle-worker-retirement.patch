@@ -1,9 +1,8 @@
 Subject: [PATCH] kk: retire idle converter children after 45 seconds
 
 Only idle-list workers expire; acquired requests keep ownership until they
-finish. Join the reaper on last-device release and use demand start unchanged.
+finish. Join the reaper on last-device release and keep demand start as is.
 A failed reaper start makes returned children retire immediately.
-
 
 --- a/src/kosmickrisp/vulkan/kk_msc_worker.h
 +++ b/src/kosmickrisp/vulkan/kk_msc_worker.h

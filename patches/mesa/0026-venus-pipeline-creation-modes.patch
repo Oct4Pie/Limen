@@ -1,15 +1,20 @@
-Venus: keep synchronous creation and expose upstream async / tracked variants. Reviewed
-!26838/!27347 and !40790/!21542; local tracking completes the target-ring TODO for this
-runtime's synchronous shader/layout/render-pass constructors (0018). Track exact submit
-seqnos for asynchronous primary-ring pipelines and cache mutations. TLS callers wait
-only for referenced cache, library and derivative-base pipeline commands. A local 64-bit
-submitted-byte timeline extends the existing 32-bit wire counter without changing the
-protocol; old object dependencies remain valid across wraps. Retire completed
-dependencies atomically; preserve explicit-result flags and the no_multi_ring override.
-Ray tracing keeps its previous drain. VN_LIMEN_PIPELINE_CREATE=sync (default),
-upstream-async, tracked. This does not change the Venus wire protocol or hide renderer
-failures. Use together with 0025 and its logical-device status probe when enabling
-deferred host creation. Local only; runtime and menu qualification recorded separately.
+Venus: keep synchronous creation and expose upstream async / tracked variants.
+
+VN_LIMEN_PIPELINE_CREATE selects sync (default), upstream-async or
+tracked. Tracked mode completes the target-ring TODO for the synchronous
+shader, layout and render-pass constructors from 0018. It tracks exact
+submit seqnos for asynchronous primary-ring pipelines and cache mutations,
+and TLS callers wait only for the referenced cache, library and
+derivative-base pipeline commands. A local 64-bit submitted-byte timeline
+extends the existing 32-bit wire counter without a protocol change, and
+old object dependencies stay valid across wraps. Completed dependencies
+retire atomically; explicit-result flags and the no_multi_ring override
+are kept. Ray tracing keeps its existing drain. Renderer failures are not
+hidden. Use together with 0025 and its logical-device status probe when
+enabling deferred host creation.
+
+Upstream: Mesa main ab1502fd1606633e910212da185e92fa6bd4cde1;
+related !26838, !27347, !40790 and !21542.
 
 --- a/src/virtio/vulkan/vn_pipeline.c
 +++ b/src/virtio/vulkan/vn_pipeline.c

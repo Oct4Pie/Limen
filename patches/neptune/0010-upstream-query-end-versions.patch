@@ -1,6 +1,8 @@
 Subject: neptune: adopt upstream End-based query versions
 
-Carry the paired host/guest commits together.
+Carry the paired host and guest commits together.
+
+Upstream: https://github.com/osy/virtio-win-mesa/commit/42f07158aed62e8f9b63bb2269cda7f77d1098d9
 
 diff --git a/src/virtio/neptune/npt_overrides_d3d11_context.c b/src/virtio/neptune/npt_overrides_d3d11_context.c
 --- a/src/virtio/neptune/npt_overrides_d3d11_context.c

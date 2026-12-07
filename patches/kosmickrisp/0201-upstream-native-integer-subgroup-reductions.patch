@@ -2,7 +2,7 @@ Backport Mesa fdb07a6437154bd692f8cb5994d8801f5ada7bdf (MR !46470).
 Keep native full-subgroup 32-bit integer reductions in compute and fragment.
 Limen also permits certain subgroup operations in vertex and tessellation
 stages through patch 0040. Keep their existing lowering. Floating-point,
-other widths, and small clusters retain the upstream shuffle fallback.
+other widths, and small clusters keep the upstream shuffle fallback.
 
 Upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46470
 

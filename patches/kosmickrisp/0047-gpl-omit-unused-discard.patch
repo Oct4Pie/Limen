@@ -1,7 +1,11 @@
-KK: omit discard from binary-body wrappers unless the body uses it. Metal depth
-clamp clips every fragment if the AIR wrapper contains an unused discard path.
-All eight extended-dynamic-state depth-clamp-enable cases fail with the
-unconditional path and pass when it follows body metadata.
+KK: omit discard from binary-body wrappers unless the body uses it.
+
+Metal depth clamp clips every fragment if the AIR wrapper contains an unused
+discard path, so the extended-dynamic-state depth-clamp-enable CTS cases
+fail. Emit the discard path only when the body's metadata says it discards.
+
+Upstream: Mesa main 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a. This
+corrects the local GPL implementation, not an upstream driver path.
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
 --- a/src/kosmickrisp/compiler/nir_to_msl.c

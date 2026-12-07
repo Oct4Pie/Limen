@@ -1,10 +1,12 @@
-Backport ANGLE 59adc1910597788676022adb154728a01227dd8e (Alexey Knyazev):
 Metal: Ensure valid vertex buffer layout stride
-https://chromium.googlesource.com/angle/angle/+/59adc1910597788676022adb154728a01227dd8e
 
-The implementation is unchanged; paths target the pinned UTM/WebKit tree.
-The native regression lives in tools/tests/angle_vertex_stride.c and also
-covers instanced attributes and the KSl crash's 200-byte/184-byte layout.
+Backport of ANGLE 59adc1910597788676022adb154728a01227dd8e by Alexey
+Knyazev. The implementation is unchanged; paths target the pinned
+UTM/WebKit tree. The regression test tools/tests/angle_vertex_stride.c
+also covers instanced attributes and a 200-byte stride with a 184-byte
+offset.
+
+Upstream: https://chromium.googlesource.com/angle/angle/+/59adc1910597788676022adb154728a01227dd8e
 
 diff --git a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/metal/VertexArrayMtl.mm b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/metal/VertexArrayMtl.mm
 --- a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/metal/VertexArrayMtl.mm

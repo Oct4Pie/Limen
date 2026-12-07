@@ -29,8 +29,8 @@ docker run --rm --platform linux/arm64 \
         -static -o /out/d3d11-smoke.exe /source/d3d11-smoke/d3d11-smoke.c \
         -ld3d11 -ldxgi -lole32 -luuid
 
-# Keep the 32-bit workload distinct. Its result qualifies only the native
-# AArch64 Wine/WoW64/FEX + i386-DXVK route, never the existing x86-64 path.
+# Keep the 32-bit workload distinct. It tests only the native AArch64
+# Wine/WoW64/FEX + i386-DXVK route, never the x86-64 path.
 docker run --rm --platform linux/arm64 \
     --env SOURCE_DATE_EPOCH="$source_date_epoch" \
     --volume "$project_dir/guest:/source:ro" \

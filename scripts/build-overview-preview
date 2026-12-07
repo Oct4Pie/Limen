@@ -1,5 +1,5 @@
 #!/bin/sh
-# Export only to the unqualified capture lane; never used by runtime packaging.
+# Exports only for the opt-in capture compositor; runtime packaging never uses it.
 set -eu
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd -P)
 output="$project_dir/build/runtime/labwc-capture-unqualified"

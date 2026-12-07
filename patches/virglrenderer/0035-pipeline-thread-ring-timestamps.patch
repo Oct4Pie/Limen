@@ -1,9 +1,12 @@
 Subject: [PATCH] vkr: timestamp pipeline calls and identify their ring thread
 
-Local measurement only; retain duration and begin/end semantics. Ring is the
-Venus ring object ID, not a guessed ordinal. The decoder owns it so parallel
-rings never race over context-global "current ring" state. KK stage-path
-events carry the same process/thread pair for attribution.
+Diagnostic only; duration and begin/end semantics are kept. Ring is the
+Venus ring object ID. The decoder owns it, so parallel rings never race
+over context-global "current ring" state. KosmicKrisp stage-path events
+carry the same process/thread pair for attribution.
+
+Upstream: main e0a1caf3b147; no deferred pipeline work in recent
+pipeline MRs. https://gitlab.freedesktop.org/virgl/virglrenderer
 
 --- a/src/venus/vkr_cs.h
 +++ b/src/venus/vkr_cs.h

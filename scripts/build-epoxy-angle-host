@@ -58,7 +58,7 @@ fi
 export PATH="$tool_dir/bin:/opt/homebrew/bin:$PATH"
 
 angle_hashes=$(cat "$angle_dir/artifacts.sha256")
-patch_sha256=$(shasum -a 256 "$patch" | awk '{print $1}')
+patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$patch" | awk '{print $1}')
 inputs=$(
     {
         printf '%s\n' "$revision" "$patch_sha256" "$angle_hashes"

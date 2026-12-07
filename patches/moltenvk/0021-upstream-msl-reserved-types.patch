@@ -1,7 +1,12 @@
+MSL: reserve Metal texture and sampler type names (SPIRV-Cross PR 2664).
+
+A variable or struct member named after an MSL type such as `sampler` shadows
+the type, and the next declaration that uses it fails to compile. This is the
+exact implementation hunk, with paths rebased to UTM's SPIRV-Cross submodule.
+No feature advertisement change. Drop when the fork pin contains this commit.
+
 Upstream-backport: SPIRV-Cross cd3fcb2603ede297edb90ab5a679e4ac814055e2 (PR 2664).
-Exact implementation hunk, paths rebased to UTM's SPIRV-Cross submodule. Upstream
-fixture is exercised by our native regression. Drop when the fork pin contains
-this commit. No new feature advertisement.
+Upstream: https://github.com/KhronosGroup/SPIRV-Cross/pull/2664
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp

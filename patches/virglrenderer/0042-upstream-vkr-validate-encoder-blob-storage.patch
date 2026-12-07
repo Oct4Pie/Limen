@@ -4,11 +4,17 @@ Subject: [PATCH] vkr: properly validate vkr_cs_encoder_get_blob_storage
 
 Part-of: <https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1676>
 
-Limen backport of an upstream virglrenderer hardening commit. Base:
-utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus
-patches 0001-0041. Adaptation: none; the upstream diff applies
-unchanged. --- src/venus/vkr_cs.h | 18 +++++++++++++++--- 1 file
-changed, 15 insertions(+), 3 deletions(-)
+Backport of an upstream virglrenderer hardening commit. Upstream
+MR:
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1676
+(merged 2026-08-31) Upstream commit:
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/b4056332e4cc5ddd67de424a37e37b973e2a61cf
+Upstream state: on main e0a1caf3b147 with no revert, follow-up or
+objection in the MR discussion. Base: utmapp/virglrenderer
+a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches 0001-0041.
+Adaptation: none; the upstream diff applies unchanged. ---
+src/venus/vkr_cs.h | 18 +++++++++++++++--- 1 file changed, 15
+insertions(+), 3 deletions(-)
 
 diff --git a/src/venus/vkr_cs.h b/src/venus/vkr_cs.h
 index dbbc00e6..9d7ff775 100644

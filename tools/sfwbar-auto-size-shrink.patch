@@ -1,11 +1,10 @@
-From: Limen <limen@local>
+From: Limen contributors
 Subject: [PATCH] bar: shrink auto-sized bars when their contents shrink
 
-An auto-sized bar recomputed its width only from size_allocate. A
-layer-shell window grows to fit a larger size request but never shrinks on
-its own, so when a taskbar item was removed (an application closed) the
-allocation stayed the same, the old size request stayed, and the dock kept
-an empty gap where the item had been.
+An auto-sized bar recomputes its width only from size_allocate. A
+layer-shell window grows to fit a larger size request but never shrinks
+on its own, so when a taskbar item is removed the allocation and the old
+size request stay, and the dock keeps an empty gap where the item was.
 
 Recompute an auto-sized bar's size whenever the toplevel checks a queued
 resize, and ask GTK for the minimum window size when the computed size
@@ -15,9 +14,9 @@ Queue only one geometry refresh from GTK's check_resize and size_allocate.
 Run GTK's parent style_updated handler only for actual style changes, so a
 geometry refresh cannot invalidate style and schedule another resize.
 
-Upstream: LBCrion/sfwbar at a3594e55f47e. The pin already contains
-f628529cf383 (avoid repeated allocation-driven resize). This patch's
-check_resize hook and shrink handling are local. ---
+Base: LBCrion/sfwbar a3594e55f47e, which already contains f628529cf383
+(avoid repeated allocation-driven resize). Upstream: no equivalent in
+main 4843e3f4e68b; closed #482 is a different CSS/mirror race. ---
 diff --git a/src/gui/bar.c b/src/gui/bar.c
 index 6c9f6bc..a954461 100644
 --- a/src/gui/bar.c
@@ -43,7 +42,7 @@ index 6c9f6bc..a954461 100644
      gtk_widget_set_size_request(self,
          horizontal? size : 1, horizontal? 1 : size);
 +    /* A layer-shell window grows to fit a larger size request but never
-+     * shrinks by itself, so an auto-sized bar kept the space of removed
++     * shrinks by itself, so an auto-sized bar would keep the space of removed
 +     * widgets (closed taskbar items). Ask for the minimum so the window
 +     * takes the new, smaller request. */
 +    if(!g_strcmp0(priv->size, "auto") && size != priv->auto_size)

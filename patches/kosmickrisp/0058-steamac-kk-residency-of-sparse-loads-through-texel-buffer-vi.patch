@@ -22,11 +22,9 @@ then waits for separates them (a signal alone let later buffer mapping
 updates overtake earlier ones). Buffer binds go in passes (pages, views,
 residency texture) so a submit needs at most one separator.
 
-Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
-host/kosmickrisp/patches/0034-kk-residency-of-sparse-loads-through-texel-buffer-vi.patch,
-Apache-2.0/MIT Licence: modified Mesa files retain MIT; steamac
-distribution Apache-2.0. Rebased for Limen Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02 host/kosmickrisp/patches/0034-kk-residency-of-sparse-loads-through-texel-buffer-vi.patch, Apache-2.0/MIT
+Licence: modified Mesa files retain MIT; steamac distribution Apache-2.0.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
 index 6f8b6629..cc99c3e8 100644

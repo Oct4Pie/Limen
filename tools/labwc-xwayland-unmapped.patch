@@ -1,4 +1,4 @@
-From: Limen local backports
+From: Limen contributors
 Subject: xwayland: keep the scene tree disabled before mapping
 Upstream: https://github.com/labwc/labwc/commit/3ce6328f6d18e5035f378b65bbf88217d9d3af26
 

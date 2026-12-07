@@ -1,5 +1,17 @@
-From: Limen local patch
+From: Limen contributors
 Subject: [PATCH] kk/msc: carry live custom border colors and companion samplers
+
+Store each custom-border sampler's border colour, filter flags, max
+anisotropy and LOD range in MSC heap slots, along with its companion
+samplers, and point sampler descriptors at them. Shaders read these values
+at runtime, so custom border colours and software min/max reduction no
+longer force the MSL path. Borders are reconstructed before the
+point-footprint reduction ported from emit_minmax_helper() in nir_to_msl.c.
+
+Depth comparisons with custom borders, and immutable samplers that use
+reduction without a border or a YCbCr conversion, stay on MSL. The MSC
+cache identity includes the enabled customBorderColors and
+samplerFilterMinmax features, and the cache ABI gains customborderv2.
 
 Upstream-base: f5cb8ee032adabef599ae892ec4e42d796b84da9
 Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43078

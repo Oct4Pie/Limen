@@ -1,8 +1,11 @@
 From: Limen contributors
 Subject: [PATCH] kk: read heap epoch snapshots after GPU completion
 
-Private diagnostic; samples before reset into a dedicated BO retained by
-the completion callback. The maximum is cumulative for the process.
+Encoder-stats diagnostic. Before each poly heap reset, copy the heap's
+allocation offset into a dedicated BO that the completion callback keeps
+alive, and read the samples after the GPU finishes. The maximum is
+cumulative for the process. Also count predicated draws and their count and
+conditional predicate kernels.
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index c534fad..296a062 100644

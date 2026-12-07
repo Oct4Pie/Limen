@@ -1,10 +1,20 @@
-Reference-commit: 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
-
-From: Limen local patches
+From: Limen contributors
 Subject: [LOCAL EXPERIMENT] Venus optimal render image with linear desktop export
 
+On Venus, Zink backs a single-plane 2D color render target that is shared,
+scanned out or imported with an implicit or LINEAR modifier with two
+images: an optimal-tiled image it renders to and a linear export image.
+Handle and layout queries return the export. Flushing the resource copies
+the render image into the export and waits for the copy. An imported
+buffer is copied into the render image the first time a batch uses it and
+copied back at the end of the batch if it was written. Host image copies
+are skipped for these resources so writes take the same path.
 
+This applies to 8-bit RGBA/BGRA and 16-bit float RGBA formats. For them,
+LINEAR is reported as not external-only when optimal tiling supports color
+attachments and linear tiling supports transfers.
 
+Base: Mesa 26.2.3 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
 ---
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
 index 1f0ae16..080581b 100644

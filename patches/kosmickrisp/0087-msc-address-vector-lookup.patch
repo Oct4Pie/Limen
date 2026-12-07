@@ -1,3 +1,8 @@
+Subject: [PATCH] kk: keep MSC global accesses vectorized for address lookup
+
+Scalarize only global stores with a partial write mask before the MSC
+buffer-address lowering. Vector loads and full-mask stores stay whole, so
+one directory lookup serves the whole access.
 
 --- a/src/kosmickrisp/vulkan/kk_msc_address_nir.h
 +++ b/src/kosmickrisp/vulkan/kk_msc_address_nir.h

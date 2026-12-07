@@ -1,17 +1,21 @@
-Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
-Upstream-reference: https://gitlab.freedesktop.org/virgl/virglrenderer
-
-From: Limen local integration
+From: Limen contributors
 Subject: [PATCH] Add explicit macOS CGL core contexts and IOSurface scanout
 
+On Darwin builds without EGL, create accelerated OpenGL 4.1 core
+contexts through CGL. All contexts share one root context, since VirGL
+resources are renderer-global, and there is no EGL or software fallback.
+Scanouts are IOSurfaces bound as GL rectangle textures and also wrapped
+as Metal textures.
 
+CGLTexImageIOSurface2D requires rectangle storage on the Apple driver.
+Lower normalized single-level views and use rectangle-compatible
+samplers. Nearest repeat/mirror wrap is lowered; repeating
+linear-filtered scanout views and derivative/gather operations fail
+explicitly instead of misrendering. GL context switches flush shared
+writes; no glFinish is introduced.
 
-CGLTexImageIOSurface2D requires rectangle storage on the tested Apple driver.
-Lower normalized single-level views and use rectangle-compatible samplers.
-Nearest repeat/mirror wrap is lowered; repeating linear-filtered scanout
-views and derivative/gather operations fail explicitly rather than misrender.
-GL context switches flush shared writes; no glFinish is introduced.
-
+Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
+Upstream-reference: https://gitlab.freedesktop.org/virgl/virglrenderer
 ---
 diff --git a/meson.build b/meson.build
 --- a/meson.build

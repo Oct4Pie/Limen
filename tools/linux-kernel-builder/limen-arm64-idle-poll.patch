@@ -2,11 +2,11 @@ Wake an idle guest CPU on time for its timers, and let it poll before it
 halts (local patch for Linux 6.18.52).
 
 Hypervisor.framework parks a vCPU that executes WFI on a pthread condition
-variable inside the framework.
+variable inside the framework. Two costs follow:
 
 - Timer wakes are late. The framework waits for a halted vCPU's next timer
   with a timed condition wait, which macOS ends late by a share of the
-  interval: a 1 ms sleep on an idle CPU took 1.14 to 1.5 ms and a 4 ms
+  interval: a 1 ms sleep on an idle CPU takes 1.14 to 1.5 ms and a 4 ms
   sleep 4.4 to 5.2 ms. Only realtime host threads are exempt.
 - Wakes from another CPU are slow. The sender's IPI becomes a
   pthread_cond_signal: a pipe ping-pong between two pinned CPUs costs
@@ -21,27 +21,24 @@ and the haltpoll cpuidle driver cannot be built. This patch:
 - makes timer wakes precise: the halt state halts for three quarters of the
   time to the next timer, and spins through the last 60 us with interrupts
   on (cpuidle_haltpoll.timer_spin_ns, timer_early_shift,
-  timer_precise_max_ns; timer_spin_ns=0 turns it off). On by default:
-  1 ms sleeps end 7 us late on an idle guest; during a DX12 game the 90th
-  percentile fell from 185 to 31 us; host CPU rose 2% in the game and not
-  measurably on an idle desktop;
+  timer_precise_max_ns; timer_spin_ns=0 turns it off). On by default;
+  1 ms sleeps end 7 us late on an idle guest;
 - leaves polling before a halt off by default on arm64
-  (haltpoll.guest_halt_poll_ns=0). A 20 us poll cut the ping-pong to
-  2.6 us, but in the Shadow of the Tomb Raider benchmark it bought 1%
-  (DX11) to 3% (DX12) frame rate for 7 to 14% more host CPU, and a 200 us
-  poll 34% more CPU for nothing. Boot with
-  haltpoll.guest_halt_poll_ns=20000 to turn it on;
+  (haltpoll.guest_halt_poll_ns=0). A 20 us poll cuts the ping-pong to
+  2.6 us, but under game load it costs far more host CPU than it gains in
+  frame rate. Boot with haltpoll.guest_halt_poll_ns=20000 to turn it on;
 - keeps the tick when the governor halts right after a poll, because a
   non-zero poll limit means the last halts were short
   (haltpoll.guest_halt_poll_keep_tick).
 
-Ankur Arora's "barrier: Add smp_cond_load_{relaxed,acquire}_timeout()"
-(v14, 2026-07) is the prerequisite for the arm64 poll_idle() work, which
-is to be posted after it. Replace the polling half of this patch with
-that series when it lands; the timer half is specific to this host.
+Upstream: mainline (7.4-rc2) restricts haltpoll to x86 and has no arm64
+TIF_POLLING_NRFLAG. Ankur Arora's "barrier: Add
+smp_cond_load_{relaxed,acquire}_timeout()" (v14, 2026-07) is the
+prerequisite for the arm64 poll_idle() work, which is to be posted after
+it. Replace the polling half of this patch with that series when it
+lands; the timer half is specific to this host.
 https://lkml.iu.edu/2607.2/00219.html
 https://lkml.iu.edu/hypermail/linux/kernel/2502.2/04065.html
-
 
 --- a/arch/arm64/Kconfig
 +++ b/arch/arm64/Kconfig

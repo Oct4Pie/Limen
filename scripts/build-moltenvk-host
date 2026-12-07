@@ -11,7 +11,7 @@ revision=ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384
 depth_clip_patch="$project_dir/patches/moltenvk/0001-upstream-depth-clip-enable.patch"
 depth_clip_upstream_pr=a81425051d171ddd4fa683398b78e5c752738d59
 depth_clip_msl_patch="$project_dir/patches/moltenvk/0000-upstream-depth-clip-msl.patch"
-depth_clip_msl_sha256=$(shasum -a 256 "$depth_clip_msl_patch" | awk '{print $1}')
+depth_clip_msl_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$depth_clip_msl_patch" | awk '{print $1}')
 geometry_patch="$project_dir/patches/moltenvk/0002-geometry-inline-shader-modules.patch"
 geometry_xfb_patch="$project_dir/patches/moltenvk/0003-geometry-transform-feedback-msl.patch"
 geometry_xfb_runtime_patch="$project_dir/patches/moltenvk/0004-transform-feedback-mesh-capture.patch"
@@ -262,69 +262,69 @@ git -C "$source_dir" apply "$geometry_patch"
 patches_applied=2
 
 mkdir -p "$output_dir" "$wrapper_dir"
-depth_clip_patch_sha256=$(shasum -a 256 "$depth_clip_patch" | awk '{print $1}')
-geometry_patch_sha256=$(shasum -a 256 "$geometry_patch" | awk '{print $1}')
-geometry_xfb_patch_sha256=$(shasum -a 256 "$geometry_xfb_patch" | awk '{print $1}')
-geometry_xfb_runtime_patch_sha256=$(shasum -a 256 "$geometry_xfb_runtime_patch" | awk '{print $1}')
-geometry_xfb_emit_patch_sha256=$(shasum -a 256 "$geometry_xfb_emit_patch" | awk '{print $1}')
-geometry_payload_layout_patch_sha256=$(shasum -a 256 "$geometry_payload_layout_patch" | awk '{print $1}')
-geometry_xfb_counter_patch_sha256=$(shasum -a 256 "$geometry_xfb_counter_patch" | awk '{print $1}')
-geometry_gl_in_payload_patch_sha256=$(shasum -a 256 "$geometry_gl_in_payload_patch" | awk '{print $1}')
-geometry_builtin_payload_layout_patch_sha256=$(shasum -a 256 "$geometry_builtin_payload_layout_patch" | awk '{print $1}')
-geometry_xfb_indirect_byte_count_patch_sha256=$(shasum -a 256 "$geometry_xfb_indirect_byte_count_patch" | awk '{print $1}')
-geometry_xfb_capacity_patch_sha256=$(shasum -a 256 "$geometry_xfb_capacity_patch" | awk '{print $1}')
-geometry_xfb_order_patch_sha256=$(shasum -a 256 "$geometry_xfb_order_patch" | awk '{print $1}')
-semaphore_lifetime_patch_sha256=$(shasum -a 256 "$semaphore_lifetime_patch" | awk '{print $1}')
-residency_retirement_patch_sha256=$(shasum -a 256 "$residency_retirement_patch" | awk '{print $1}')
-host_pointer_patch_sha256=$(shasum -a 256 "$host_pointer_patch" | awk '{print $1}')
-mesh_no_fragment_patch_sha256=$(shasum -a 256 "$mesh_no_fragment_patch" | awk '{print $1}')
+depth_clip_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$depth_clip_patch" | awk '{print $1}')
+geometry_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_patch" | awk '{print $1}')
+geometry_xfb_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_xfb_patch" | awk '{print $1}')
+geometry_xfb_runtime_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_xfb_runtime_patch" | awk '{print $1}')
+geometry_xfb_emit_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_xfb_emit_patch" | awk '{print $1}')
+geometry_payload_layout_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_payload_layout_patch" | awk '{print $1}')
+geometry_xfb_counter_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_xfb_counter_patch" | awk '{print $1}')
+geometry_gl_in_payload_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_gl_in_payload_patch" | awk '{print $1}')
+geometry_builtin_payload_layout_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_builtin_payload_layout_patch" | awk '{print $1}')
+geometry_xfb_indirect_byte_count_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_xfb_indirect_byte_count_patch" | awk '{print $1}')
+geometry_xfb_capacity_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_xfb_capacity_patch" | awk '{print $1}')
+geometry_xfb_order_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_xfb_order_patch" | awk '{print $1}')
+semaphore_lifetime_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$semaphore_lifetime_patch" | awk '{print $1}')
+residency_retirement_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$residency_retirement_patch" | awk '{print $1}')
+host_pointer_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$host_pointer_patch" | awk '{print $1}')
+mesh_no_fragment_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$mesh_no_fragment_patch" | awk '{print $1}')
 if test -n "$argument_buffer_hazard_patch"; then
-    argument_buffer_hazard_patch_sha256=$(shasum -a 256 "$argument_buffer_hazard_patch" | awk '{print $1}')
+    argument_buffer_hazard_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$argument_buffer_hazard_patch" | awk '{print $1}')
 else
     argument_buffer_hazard_patch_sha256=none
 fi
 if test -n "$texture_view_residency_patch"; then
-    texture_view_residency_patch_sha256=$(shasum -a 256 "$texture_view_residency_patch" | awk '{print $1}')
+    texture_view_residency_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$texture_view_residency_patch" | awk '{print $1}')
 else
     texture_view_residency_patch_sha256=none
 fi
 if test -n "$extra_patch"; then
-    extra_patch_sha256=$(shasum -a 256 "$extra_patch" | awk '{print $1}')
+    extra_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$extra_patch" | awk '{print $1}')
 else
     extra_patch_sha256=none
 fi
 inputs=$(printf '%s\n' "$revision" "$depth_clip_upstream_pr" "$depth_clip_msl_sha256" "$depth_clip_patch_sha256" "$geometry_patch_sha256" "$geometry_xfb_patch_sha256" "$geometry_xfb_runtime_patch_sha256" "$geometry_xfb_emit_patch_sha256" "$geometry_payload_layout_patch_sha256" "$geometry_xfb_counter_patch_sha256" "$geometry_gl_in_payload_patch_sha256" "$geometry_builtin_payload_layout_patch_sha256" "$geometry_xfb_indirect_byte_count_patch_sha256" "$geometry_xfb_capacity_patch_sha256" "$geometry_xfb_order_patch_sha256" "$semaphore_lifetime_patch_sha256" "$residency_retirement_patch_sha256" "$argument_buffer_hazard_patch_sha256" "$texture_view_residency_patch_sha256" "$extra_patch_sha256" "$(xcodebuild -version)" "$(xcrun --sdk macosx --show-sdk-version)" 'arm64 Release deployment=26.0'; shasum -a 256 "$0")
 inputs=$(printf '%s\n' "$inputs" "$host_pointer_patch_sha256" "$mesh_no_fragment_patch_sha256")
-geometry_adjacency_patch_sha256=$(shasum -a 256 "$geometry_adjacency_patch" | awk '{print $1}')
-pipeline_cache_patch_sha256=$(shasum -a 256 "$pipeline_cache_patch" | awk '{print $1}')
+geometry_adjacency_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$geometry_adjacency_patch" | awk '{print $1}')
+pipeline_cache_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$pipeline_cache_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$geometry_adjacency_patch_sha256" "$pipeline_cache_patch_sha256")
-reserved_types_patch_sha256=$(shasum -a 256 "$reserved_types_patch" | awk '{print $1}')
+reserved_types_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$reserved_types_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$reserved_types_patch_sha256")
-mesh_buffer_array_patch_sha256=$(shasum -a 256 "$mesh_buffer_array_patch" | awk '{print $1}')
+mesh_buffer_array_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$mesh_buffer_array_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$mesh_buffer_array_patch_sha256")
 if test -n "$post_patch"; then
-    post_patch_sha256=$(shasum -a 256 "$post_patch" | awk '{print $1}')
+    post_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$post_patch" | awk '{print $1}')
 else
     post_patch_sha256=none
 fi
-dynamic_cache_patch_sha256=$(shasum -a 256 "$dynamic_cache_patch" | awk '{print $1}')
-effective_topology_patch_sha256=$(shasum -a 256 "$effective_topology_patch" | awk '{print $1}')
+dynamic_cache_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$dynamic_cache_patch" | awk '{print $1}')
+effective_topology_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$effective_topology_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$post_patch_sha256" "$dynamic_cache_patch_sha256" "$effective_topology_patch_sha256")
-draw_index_patch_sha256=$(shasum -a 256 "$draw_index_patch" | awk '{print $1}')
+draw_index_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$draw_index_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$draw_index_patch_sha256")
-attachment_patch_sha256=$(shasum -a 256 "$attachment_patch" | awk '{print $1}')
+attachment_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$attachment_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$attachment_patch_sha256")
-blend_patch_sha256=$(shasum -a 256 "$blend_patch" | awk '{print $1}')
-blend_warning_patch_sha256=$(shasum -a 256 "$blend_warning_patch" | awk '{print $1}')
-opaque_patch_sha256=$(shasum -a 256 "$opaque_patch" | awk '{print $1}')
+blend_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$blend_patch" | awk '{print $1}')
+blend_warning_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$blend_warning_patch" | awk '{print $1}')
+opaque_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$opaque_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$blend_patch_sha256" "$blend_warning_patch_sha256" "$opaque_patch_sha256")
-cache_size_patch_sha256=$(shasum -a 256 "$cache_size_patch" | awk '{print $1}')
+cache_size_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$cache_size_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$cache_size_patch_sha256")
-legacy_robust_patch_sha256=$(shasum -a 256 "$legacy_robust_patch" | awk '{print $1}')
+legacy_robust_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$legacy_robust_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$legacy_robust_patch_sha256")
 steamac_patch_sha256=
 for patch in $steamac_patch_files; do
-    steamac_patch_sha256="$steamac_patch_sha256 $(basename "$patch" .patch)=$(shasum -a 256 "$patch" | awk '{print $1}')"
+    steamac_patch_sha256="$steamac_patch_sha256 $(basename "$patch" .patch)=$(python3 "$project_dir/tools/patch_identity.py" "$patch" | awk '{print $1}')"
 done
 inputs=$(printf '%s\n' "$inputs" $steamac_patch_sha256)
 if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&

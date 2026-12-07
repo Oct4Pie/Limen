@@ -1,12 +1,18 @@
 Subject: [PATCH] neptune: return NULL for empty OMGetRenderTargets slots
 
-Paired guest/host wire extension: synchronous OMGetRenderTargets reply adds a
-uint32_t output-presence mask (8 RTV slots and one DSV). The caller opts in with
-command flag bit 30; old clients keep their original reply size. The reply tag NUL1
-detects an old host and clears outputs with an explicit diagnostic. Deploy both
-components together. Non-NULL outputs retain registered proxy IDs; no NULL RTV alias
-permits invalid clears.
+Paired guest/host wire extension: the synchronous OMGetRenderTargets
+reply adds a uint32_t output-presence mask (8 RTV slots and one DSV).
+The caller opts in with command flag bit 30; old clients keep their
+original reply size. The NUL1 reply tag detects an old host, and the
+outputs are then cleared with an explicit diagnostic. Deploy both
+components together. Non-NULL outputs keep their registered proxy IDs.
+No NULL RTV alias is added, since one would permit invalid clears.
 
+Upstream: guest 694ea5e21c9b9461c59301727bca889a5e17e972 and host Neptune
+111a6d89a466f35dad9ed5fd05623aa9edc1db6d still return allocated proxy IDs
+without NULL feedback.
+https://github.com/osy/virtio-win-mesa/tree/694ea5e21c9b9461c59301727bca889a5e17e972/src/virtio/neptune
+https://github.com/utmapp/virglrenderer/tree/111a6d89a466f35dad9ed5fd05623aa9edc1db6d/src/neptune
 --- a/src/neptune/neptune-protocol/npt_protocol_host_id3d11devicecontext.h
 +++ b/src/neptune/neptune-protocol/npt_protocol_host_id3d11devicecontext.h
 @@ -11605,6 +11605,7 @@

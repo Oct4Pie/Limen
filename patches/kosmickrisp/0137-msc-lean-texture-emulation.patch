@@ -1,15 +1,15 @@
-Limen local fix: compile only the texture emulation whose triggers exist (opt-in).
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus builder patches through 0136.
+kk: compile only the MSC texture emulation whose triggers exist (opt-in).
 
+LIMEN_KK_MSC_LEAN=1 compiles only the lowerings whose trigger objects
+were already created. The device records triggers at sampler and
+image-view creation; the effective set goes into the cache key and the
+worker request. Shaders keep the set they were built with; binding one
+after a later trigger is logged as lean-stale-shader. Without the variable
+nothing changes. Stale shaders need a recompile path before this can be
+the default.
 
-
-LIMEN_KK_MSC_LEAN=1 compiles only the lowerings whose trigger objects were
-already created. The device records triggers at sampler and image-view creation;
-the effective set goes into the cache key and the worker request. Shaders keep
-the set they were built with; binding one after a later trigger is logged as
-lean-stale-shader. Without the variable nothing changes. A recompile path for
-stale shaders is still required before this can become the default.
-The 360-case custom-border/min-max/minLod GPU matrix passes in lean mode.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0136.
+Upstream: no matching work; the MSC lowering exists only in this series.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.h
 +++ b/src/kosmickrisp/vulkan/kk_msc.h

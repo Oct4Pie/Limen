@@ -1,13 +1,20 @@
-Venus: optional per-device status probe for deferred pipeline failures. Base:
-guest Mesa 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus Limen through 0024.
-Renderer-sync guest fences can consequently report success after a deferred
-compile poisoned recording. VN_LIMEN_PIPELINE_STATUS=1 creates one private
-unsignaled host fence per device. Core GetFenceStatus supplies a cheap synchronous
-error probe after submit and successful fence/timeline queries; NOT_READY is
-healthy. No Vulkan feature bit, wire format or callback changes. Failure stays
-scoped to the logical device. Off preserves the previous path; enabled mode must
-be measured before release. Private fence lifetime ends before the host device. No
-GPU wait is introduced. Local review copy only.
+Venus: optional per-device status probe for deferred pipeline failures.
+
+The renderer retires device-lost syncs as signaled, so renderer-sync guest
+fences can report success after a deferred compile has poisoned
+recording. VN_LIMEN_PIPELINE_STATUS=1 creates one private unsignaled host
+fence per device. Core GetFenceStatus on it is a cheap synchronous error
+probe after submit and after successful fence or timeline queries;
+NOT_READY is healthy. Failure stays scoped to the logical device. The
+private fence is destroyed before the host device, and no GPU wait is
+added. No Vulkan feature bit, wire format or callback change. Off by
+default.
+
+Base: guest Mesa 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus local
+patches through 0024. Upstream: related Mesa !40790 and !21542,
+virglrenderer !723 and !1048.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/40790
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/723
 
 --- a/src/virtio/vulkan/vn_device.c
 +++ b/src/virtio/vulkan/vn_device.c

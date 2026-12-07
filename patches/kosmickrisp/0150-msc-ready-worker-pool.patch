@@ -1,12 +1,12 @@
 Subject: [PATCH] kk: prepare MSC workers before shader requests
 
 Opt-in LIMEN_KK_MSC_WARM_WORKERS=1 prepares the bounded pool at device
-creation. A framed readiness handshake confirms driver and converter loading
-has completed before a worker enters the idle pool. Old lazy behavior remains
-available when off. A failed handshake retires the child without publishing it.
-This moves normal startup cost to device creation; fault replacement can still
-require a new worker. No shader semantic or cache-key change.
-
+creation. A framed readiness handshake confirms that driver and converter
+loading has completed before a worker enters the idle pool. When the
+option is off, workers start lazily. A failed handshake retires the child
+without publishing it. This moves normal startup cost to device creation;
+fault replacement can still require a new worker. No shader semantic or
+cache-key change.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc_worker.h b/src/kosmickrisp/vulkan/kk_msc_worker.h
 --- a/src/kosmickrisp/vulkan/kk_msc_worker.h

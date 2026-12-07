@@ -1,4 +1,12 @@
-Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1618 (related Metal scanout; local EGL-independent helper)
+metal: create SHM scanout textures without EGL
+
+virgl_renderer_create_handle_for_scanout() wraps a cross-process
+resource from a Neptune or Venus context, which is backed by mmap-able
+shared memory, as a Metal texture. That path is built only with EGL, and
+render-server-only clients have no EGL device. Use the system default
+Metal device when the EGL path is absent or fails.
+
+Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1618 (related Metal scanout; this helper does not need EGL)
 
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
 index 09c204c3..1d299095 100644

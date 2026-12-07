@@ -1,33 +1,32 @@
 Subject: [LOCAL ONLY] FEX exp11: validate damaged disk caches before code reuse
 
-Issue #5912 concerns FileID identity, not record recovery. Open #5500
-concerns multithreaded serialization; review requests a complete design. No
-upstream recovery fix was found. Apply after local 0002. Local format 31
-adds integrity tags; unchecked format 30 is incompatible. Damaged pairs are
-ignored and rebuilt in a separate recovery namespace; never truncate files
-another process could have mapped. Disk cache remains opt-in. Integrity
-tags detect accidental damage, not hostile cache authors.
+Damaged cache pairs are ignored and rebuilt in a separate recovery
+namespace instead of being reused. Integrity tags detect accidental
+damage, not hostile cache authors. The local format is 0x8000 | 45:
+upstream format 45 still writes crc = 0, and the high bit can never equal
+an upstream version, so an upstream-written cache is never trusted as
+checked. Empty extents, which the writer appends when a mask ends at the
+end of a block, pass the same checksum and bounds checks as other
+extents. The disk cache stays opt-in. Apply after 0002.
 
-The record checks are unchanged; only the format version moved. Upstream is
-now at format 45 and still writes crc = 0, so the local format is 0x8000 |
-45: the high bit can never equal an upstream version, and an
-upstream-written cache is never trusted as checked. Apply after 0002.
+A writer in another process (launcher and game share one title
+namespace) retakes the pair's lock per record, so open waits up to 10 s
+for the lock and runs uncached if the pair stays busy. The index cap is
+256 MiB so a full 1 GiB main file stays readable.
 
-Allow empty extents to pass the same checksum and bounds checks as
-other extents. The on-disk format is unchanged.
+Recovery never truncates files another process could have mapped. An
+exit that cuts an append short, such as a killed writer, leaves a torn
+record at the tail, and under both locks that tail is dead: a writable
+open drops one torn main record, or one whole main record whose index
+record is torn or missing, and keeps the rest. Only that tail is
+truncated; any other damage starts a recovery pair.
+The open-time scan reads the main file in 4 MiB windows. The bridges'
+kernel32 shim implements SetFileInformationByHandle for FileEndOfFileInfo
+with NtSetInformationFile.
 
-Wait up to 10 s at open, and run uncached if the pair stays busy. The
-index cap is raised from 64 to 256 MiB so a full 1 GiB main file stays
-readable.
-
-Under both locks a tail like that is dead: a writable open now drops one
-torn main record, or one whole main record whose index record is torn or
-missing, and keeps the rest. Only that tail is truncated; anything else
-still starts a recovery pair. The open-time scan reads the main file in
-4 MiB windows instead of three reads per record (about 4 s for
-Warframe's 280 MB pair at launch). The bridges' kernel32 shim implements
-SetFileInformationByHandle for FileEndOfFileInfo with
-NtSetInformationFile; it was a stub that aborted.
+Base: FEX 727948a503f1 (Proton experimental_11.0 7d2df865ff88).
+Upstream: no recovery fix in FEX main 14c92681f4d6. #5912 concerns
+FileID identity; open #5500 concerns multithreaded serialization.
 
 diff --git a/FEXCore/Source/Interface/Core/DiskCache.cpp b/FEXCore/Source/Interface/Core/DiskCache.cpp
 index 39b2882..0356016 100644

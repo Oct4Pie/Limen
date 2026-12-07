@@ -1,19 +1,21 @@
-Limen compatibility workaround: serialize Detroit's overlapping submissions.
+Limen compatibility workaround: serialize overlapping submissions to one VkQueue.
+
+Some titles under Proton and FEX submit from several native threads to the
+same VkQueue at once. This violates external queue synchronization; the
+source of the Windows-side locking failure is not isolated. queue->storage
+then changes after init_syncs and before signal_syncs, replacing a valid
+renderer-sync pointer with 0x4, and virtgpu_submit faults on the
+syncobj_handle dereference with either host driver.
+
+VN_LIMEN_SERIALIZE_SUBMITS=1, set from title policy rather than the VMM,
+serializes the low-level submit transaction so its scratch storage and
+ring/virtqueue sequence bookkeeping stay together. WSI flush and a fence's
+GPU wait stay outside this lock. Off by default.
+
 Base: Mesa 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus Venus patches 0011-0029.
-Recent !45415/!45503 fixes do not serialize queue access. Review:
+Upstream: !45036 supersedes the sync-count changes of !45030 and is carried as
+0011; !45415 and !45503 do not serialize queue access.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45030
-
-Detroit under this Proton/FEX stack overlaps submissions from three native
-threads on the same VkQueue. This violates external queue synchronization;
-the source of the Windows locking failure is not yet isolated. Instrumentation
-proves queue->storage changes after init_syncs and before signal_syncs, replacing
-a valid renderer-sync pointer with 0x4. The resulting fault is virtgpu_submit's
-syncobj_handle dereference, on both host drivers.
-
-Opt in from title policy, not the VMM. Serialize the low-level submit transaction
-so its scratch storage and ring/virtqueue sequence bookkeeping stay together.
-WSI flush remains outside this lock, and a fence's GPU wait remains outside it.
-This is a local compatibility workaround, not an upstream queue API change.
 
 --- a/src/virtio/vulkan/vn_queue.h
 +++ b/src/virtio/vulkan/vn_queue.h

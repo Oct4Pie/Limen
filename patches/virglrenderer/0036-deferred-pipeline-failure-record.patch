@@ -1,8 +1,14 @@
-Venus: report deferred pipeline failure without retiring the worker. Latch
-DEVICE_LOST returned by EndCommandBuffer into the existing per-device
-failed-pipeline containment, and emit the app's typed context failure record.
-Other devices and decoder identities keep their existing validation. Local
-review copy.
+Venus: report deferred pipeline failure without retiring the worker
+
+A driver's first-use future can poison recording after a successful
+create. Latch DEVICE_LOST returned by EndCommandBuffer into the existing
+per-device failed-pipeline containment, and emit the app's typed context
+failure record. Other devices and decoder identities keep their existing
+validation.
+
+Upstream: no deferred-result implementation to adopt in virglrenderer
+pipeline searches, !1045 or Mesa !41842.
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1045
 
 --- a/src/venus/vkr_command_buffer.c
 +++ b/src/venus/vkr_command_buffer.c

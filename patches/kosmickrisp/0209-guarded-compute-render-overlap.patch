@@ -3,13 +3,13 @@ Subject: [PATCH 0209] kk: guard independent compute to render overlap, opt in
 Track conservative descriptor and attachment access by whole VkDeviceMemory
 allocation, retain pending compute accesses across an independent render
 encoder, and restore full ordering before a conflicting or unknown draw.
-Default OFF. This is an experimental runtime path, not a game acceptance claim.
+Experimental and off by default.
 
 LIMEN_KK_COMPUTE_OVERLAP=1 enables eligible skips. =verify classifies the same
 resources while retaining the original producer barrier; it is a synchronized
-control, not an independent pixel oracle. STATS=1 and TRACE=1 use the full
-LIMEN_KK_COMPUTE_OVERLAP_ prefix. STATS prints device features at creation and
-aggregate candidates/rejections/guards at destruction. TRACE is bounded.
+control, not an independent pixel oracle. LIMEN_KK_COMPUTE_OVERLAP_STATS=1
+prints device features at creation and aggregate candidates, rejections and
+guards at destruction. LIMEN_KK_COMPUTE_OVERLAP_TRACE=1 is bounded.
 
 Reject BDA, descriptor-buffer and sparse-enabled devices, imports, unknown
 resources, mutable/texel/push/update-after-bind descriptors, unsupported
@@ -17,19 +17,17 @@ bindings, indirect/internal compute and unsafe graphics/meta state. Track all
 bound descriptor array elements, vertex and index ranges, indirect-usage
 allocations, and every render/resolve attachment. Shared read-only resources
 may overlap; storage descriptors conservatively read and write. Dynamic
-bindings scan every maintained flat dynamic-buffer entry as writable, avoiding
-obsolete per-set offset metadata; retained entries only add conflicts. Explicit
+bindings scan every maintained flat dynamic-buffer entry as writable instead
+of per-set offset metadata; retained entries only add conflicts. Explicit
 compute-source dependencies and query/timestamp operations retain ordering.
+Partial atlas CLEAR uses the meta fallback; partial LOAD can overlap.
 
-Prototype tests (before final dynamic-table hardening): 48 same-binary OFF/ON/verify diagnostic arms and 36 paired timing arms
-have exact readback checksums. Real same-allocation alias and later-binding
-fixtures trigger known allocation guards; BDA/sparse reject every candidate.
-A synchronized later-consumer fixture passes after an independent first pass.
-Partial atlas CLEAR still uses meta fallback; partial LOAD can overlap.
+Apply after 0207 and 0208. Runtime only; shader bytes, pipeline keys and
+converter identity are unchanged.
 
-Apply after 0207 and 0208. Shader bytes, pipeline keys and converter identity
-are unchanged; classify this runtime-only input as diagnostic in the builder.
-
+Upstream: Mesa main afcfe21a2b90 and open !46247 at 44f2f8021cd3 retain
+ordering for partial-framebuffer consumers.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46247
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
 --- a/src/kosmickrisp/vulkan/kk_buffer.c

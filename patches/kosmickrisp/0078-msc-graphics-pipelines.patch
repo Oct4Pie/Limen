@@ -1,7 +1,18 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: experimental MSC vertex/fragment pipeline and vertex fetch
 
-Private experimental patch, not for publication.
+Extend the opt-in Metal Shader Converter path from compute shaders to
+pipelines with a vertex stage and an optional fragment stage. Both stages
+use one fixed root signature. Vertex inputs come from a Metal vertex
+descriptor built from the static vertex input state, with
+MTLBufferLayoutStrideDynamic for dynamic strides. The render pipeline maps
+colour formats, blend state, write masks, alpha-to-coverage and
+depth/stencil state. GPL libraries compile each stage once through MSC and
+link without another DXIL conversion or source compile.
+
+Pipelines with dynamic vertex input or blend state, multiview, logic ops,
+non-fill polygon modes, built-in varyings other than position, front face
+and primitive ID, or other stage combinations fall back to MSL.
 
 diff --git a/src/compiler/shader_info.h b/src/compiler/shader_info.h
 --- a/src/compiler/shader_info.h

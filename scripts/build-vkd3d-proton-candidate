@@ -14,7 +14,7 @@ cross_file="$project_dir/tools/vkd3d-proton-arm64ec.ini"
 llvm_readobj=/opt/homebrew/opt/llvm@15/bin/llvm-readobj
 revision=3b10bd7a7ec6a7347e616cf8bea59333afec2255
 checkpoint_patch="$project_dir/patches/proton/0013-vkd3d-time-bound-cache-flush.patch"
-checkpoint_patch_sha256=$(shasum -a 256 "$checkpoint_patch" | awk '{print $1}')
+checkpoint_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$checkpoint_patch" | awk '{print $1}')
 version=3.0.1
 qualification_contract=vkd3d-proton-3.0.1-3b10bd7a
 sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
@@ -42,7 +42,7 @@ PY
     build_dir="$diagnostic_root/build"
     output_dir="$diagnostic_root/driver"
     overlap_patch="$project_dir/patches/proton/0023-vkd3d-bounded-frame-overlap.patch"
-    overlap_patch_sha256=4c20ad5e1e28233fdacd3e233fd80697c7de8ae631a53b39bc3bc397a8d53e2f
+    overlap_patch_sha256=20b3b35caa4b6a6f2bfb8c9f069c32442f07522b6167ffef4456647c945963aa
     if test "$mode" = --exp11; then
         source_dir="$project_dir/build/upstream/proton-exp11-candidate/vkd3d-proton"
         revision=30b0eb9bc12dc9f40e1a33a2be8c87cf0846447b
@@ -51,13 +51,13 @@ PY
         sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:3a8199ffdd54c51f47e1b0d059e6fe583745214043f1f8c2e2e18377e72a3776
         arm64x_flags=-marm64x
         overlap_patch="$project_dir/patches/proton-exp11/0023-vkd3d-overlap-frame-limiter.patch"
-        overlap_patch_sha256=2bf9db3ab551591a77e0e70ec7af485699284c39f338826a83a3411c6bf355e8
+        overlap_patch_sha256=d8e3bbcf884d9f64327d532482034900ee752198207e0fe126c984b30e90d1ec
         deadline_patch="$project_dir/patches/proton-exp11/0025-vkd3d-frame-deadline-wait.patch"
-        deadline_patch_sha256=aa960cc3e8f3835fa73d3ac6cbbdc268ecd8755f7144f0fcc24617ed8265e226
-        test "$(shasum -a 256 "$deadline_patch" | awk '{print $1}')" = "$deadline_patch_sha256"
+        deadline_patch_sha256=b21a5f142d1a7cf72910e9ae8d3654e483e5f1624716d42c4fe385005bb03888
+        test "$(python3 "$project_dir/tools/patch_identity.py" "$deadline_patch" | awk '{print $1}')" = "$deadline_patch_sha256"
         test -e "$source_dir/.git" || { echo 'prepare the pinned Exp11 source and submodules first' >&2; exit 1; }
     fi
-    test "$(shasum -a 256 "$overlap_patch" | awk '{print $1}')" = "$overlap_patch_sha256" || exit 1
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$overlap_patch" | awk '{print $1}')" = "$overlap_patch_sha256" || exit 1
 elif test "$#" != 0; then
     echo 'usage: build-vkd3d-proton-candidate [--present-diagnostic|--exp11 ABSOLUTE_RESULTS_DIR]' >&2
     exit 2

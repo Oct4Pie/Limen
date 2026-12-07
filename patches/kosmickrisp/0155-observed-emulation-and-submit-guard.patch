@@ -6,8 +6,7 @@ appears after recording. Retain even one-time command streams in this mode.
 The feature lock closes the first-submit/first-object race; later object kinds
 force another encoding before commit. Null sparse views retain zero residency.
 Private worker wire version 6 carries the expanded mask without overlapping
-feature bits. Default off. No upstream code copied.
-
+feature bits. Default off; LIMEN_KK_MSC_OBSERVED=1 enables it.
 
 --- a/src/kosmickrisp/vulkan/kk_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer.c

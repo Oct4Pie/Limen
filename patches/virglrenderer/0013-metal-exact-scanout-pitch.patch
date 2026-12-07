@@ -1,9 +1,14 @@
+From: Limen contributors
+Subject: [PATCH] metal: reject incompatible SHM scanout pitch and backing
 
 Keep the producer's stride unchanged. Validate device alignment, offset,
-complete padded texture footprint and fd length before wrapping SHM. This
-patch applies after 0001; it deliberately leaves allocation to the transport
-integrator. Host-only Metal validation control: tools/probe_metal_scanout.m.
+the complete padded texture footprint and the fd length before wrapping
+SHM. Allocation is left to the transport integrator.
 
+Apply after 0001. Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
+Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1618
+Related-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1685
+Upstream state: !1618 still rounds the stride; !1685 owns SHM import.
 
 diff --git a/src/vrend/vrend_metal.m b/src/vrend/vrend_metal.m
 index 35f2d6dcda9..9802310a34c 100644

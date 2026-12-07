@@ -1,27 +1,25 @@
-From: Limen <limen@local>
+From: Limen contributors
 Subject: [PATCH] taskbar: give a grouped launcher a window and a running class
 
-A `group = popup` taskbar resolved its configured actions through
-flow_grid_get_sole_source(), which only answers while a group holds exactly
-one window. With two windows open for one application the launcher had no
-window context at all, so neither the left-click action nor a right-click
-menu ran: clicking the dock icon did nothing.
+A `group = popup` taskbar resolves its configured actions through
+flow_grid_get_sole_source(), which only answers while a group holds
+exactly one window. With two windows open for one application the
+launcher has no window context, so neither the left-click action nor a
+right-click menu runs.
 
-Resolve the group's window the way a user means it instead: the focused
-window when the group holds the focus, otherwise the group's first window.
-A pin placeholder still launches, and a single-window group behaves as
-before.
+Resolve the group's window as the focused window when the group holds
+the focus, otherwise the group's first window. A pin placeholder still
+launches, and a single-window group behaves as before.
 
-The same group button could not express "running" either. A pinned
-application always holds a window - a placeholder with win->pin set while it
-is not running - so the existing `pin` class marks configuration, not state,
-and a theme had no way to draw a running indicator. Set a `running` class
-when the group's window is a real one.
+A pinned application always holds a window: a placeholder with win->pin
+set while it is not running. The `pin` class therefore marks
+configuration, not state, and a theme cannot draw a running indicator.
+Set a `running` class when the group's window is a real one.
 
-No upstream issue or merge request proposes either change; the nearest
-requests are #445 (tint2-like Toggle/Iconify actions) and #475
-(tint2-like taskbar styling), both still open and about different
-behaviour.
+Base: LBCrion/sfwbar a3594e55f47e. Upstream: no issue or merge
+request proposes either change. The nearest requests, #445
+(tint2-like Toggle/Iconify actions) and #475 (tint2-like taskbar
+styling), cover different behaviour.
 
 ---
 --- a/src/gui/taskbarpopup.c
@@ -32,11 +30,11 @@ behaviour.
    return priv->tgroup;
 +}
 +
-+/* The sole active source only exists while a group holds one window, so a
-+ * group with several windows had no window context: its configured actions
-+ * never ran and a right-click on the launcher did nothing. Offer the window
-+ * the player means: the focused one if this group holds the focus,
-+ * otherwise the group's first window.
++/* The sole active source exists only while a group holds one window. A
++ * group with several windows has no single source, so its configured
++ * actions and right-click menu use the window chosen here: the focused one
++ * if this group holds the focus, otherwise the group's first active
++ * window. */
 +static window_t *taskbar_popup_window ( GtkWidget *tgroup )
 +{
 +  window_t *win, *first;
@@ -61,9 +59,9 @@ behaviour.
    css_set_class(priv->button, "focused", !!flow_grid_find_child(
          priv->tgroup, wintree_from_id(wintree_get_focus())));
  
-+  /* A pinned launcher holds a placeholder window whenever the application is
-+   * not running, so themes had no way to tell a running application from a
-+   * pin. Mark the ones with a real window. */
++  /* A pinned launcher holds a placeholder window while the application is
++   * not running, so the pin class alone cannot show state. Mark launchers
++   * that have a real window as running. */
 +  win = taskbar_popup_window(priv->tgroup);
 +  css_set_class(priv->button, "running", win && !win->pin);
 +

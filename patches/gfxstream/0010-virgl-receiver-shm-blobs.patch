@@ -1,11 +1,13 @@
 Gfxstream process-worker receiver SHM blobs
 
-Base: UTM virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e,
-after the pinned prerequisite patches and gfxstream 0001. Requires
-host gfxstream 0009. Accept only SHM; the host validates the extent
-and owns a duplicate. This creates a receiver blob, not a receiving
-VkImage; image and sync gates stay open.
+Accept only SHM blobs for cross-worker imports. The host validates the
+extent and owns a duplicate descriptor. This creates a receiver blob,
+not a receiving VkImage.
 
+Base: UTM virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e, after
+the virglrenderer prerequisite patches and gfxstream 0001. Requires host
+gfxstream 0009. Upstream: https://github.com/google/gfxstream/pull/168
+leaves cross-process sharing as follow-up work.
 diff --git a/src/gfxstream_bridge.c b/src/gfxstream_bridge.c
 --- a/src/gfxstream_bridge.c
 +++ b/src/gfxstream_bridge.c

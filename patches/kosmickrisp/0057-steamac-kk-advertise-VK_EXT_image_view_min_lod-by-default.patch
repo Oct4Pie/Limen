@@ -14,11 +14,9 @@ ResourceMinLODClamp; without it, it rebases views to the clamped level
 a view with a minimum LOD over unbound finer levels read the coarser
 level and report it resident.
 
-Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
-host/kosmickrisp/patches/0033-kk-advertise-VK_EXT_image_view_min_lod-by-default.patch,
-Apache-2.0/MIT Licence: modified Mesa files retain MIT; steamac
-distribution Apache-2.0. Rebased for Limen Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02 host/kosmickrisp/patches/0033-kk-advertise-VK_EXT_image_view_min_lod-by-default.patch, Apache-2.0/MIT
+Licence: modified Mesa files retain MIT; steamac distribution Apache-2.0.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9
 
 diff --git a/docs/drivers/kosmickrisp.rst b/docs/drivers/kosmickrisp.rst
 index 52f0f9b7..99e86a18 100644

@@ -13,7 +13,7 @@ enables sync to make the right choices
 cc: mesa-stable
 
 Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45035>
-Limen backport onto Mesa 26.2.3; upstream diff unchanged.
+Backported onto Mesa 26.2.3; upstream diff unchanged.
 
 ---
  src/gallium/drivers/zink/zink_batch.c         |  1 +

@@ -1,3 +1,8 @@
+Subject: [Limen] proton: Add a prepareprefix verb
+
+The prepareprefix verb exits after init_session() has created and
+configured the prefix, without starting a program.
+
 --- a/proton
 +++ b/proton
 @@ -2127,6 +2127,9 @@ if __name__ == "__main__":

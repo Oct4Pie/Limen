@@ -1,6 +1,11 @@
-Local compatibility pending both-driver guest gates.
+Subject: kk: implement VK_EXT_metal_objects export
 
-Purpose: retain old Metal object export until both host drivers pass the new path.
+Export the MTLDevice, the queue's command queue, a memory object's MTLBuffer,
+and the texture of an image, image view or buffer view. IOSurface and shared
+event exports return NULL. This keeps the older Metal object export path
+available next to the VK_EXT_external_memory_metal MTLBuffer path from 0001.
+
+Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1685
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
 index 9950b192..77da6376 100644

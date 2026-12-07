@@ -9,20 +9,21 @@ at that moment blocks on ThreadCreationMutex in ThreadTerm (removing itself
 from Threads) inside its own termination syscall, where it can't suspend.
 Both wait forever and the process never exits.
 
-Found by Limen's media gate on Proton experimental_11.0 (FEX 727948a503f1):
-x64 Media Foundation programs (MFShutdown releases the work-queue threads
-just before the CRT calls ExitProcess) finished playback, wrote passing
-reports and stayed alive until the 45 s timeout, 3 of 3 runs, in varying
-cases. Wine +module traces show every DLL detach returned and no
-PROCESS_DETACH ran, so the main thread stopped inside NtTerminateProcess.
-It reproduced with the FEX disk cache off and without Limen's Wine 0022.
+x64 Media Foundation programs hit this at exit: MFShutdown releases the
+work-queue threads just before the CRT calls ExitProcess. Wine +module
+traces show every DLL detach returned and no PROCESS_DETACH ran, so the
+main thread stopped inside NtTerminateProcess. It also happens with the
+FEX disk cache off.
 
 Copy the thread handles under the mutex, then suspend and wait outside it,
 so an exiting thread can finish ThreadTerm and die (which ends the wait).
 Skip a thread whose suspend fails (it is gone), and stop after 40 passes
-(about 2 s), falling back to Wine's own termination as before 71444c94b.
-
+(about 2 s), leaving termination to Wine as it was without 71444c94b.
 Apply after 0014.
+
+Base: FEX 727948a503f1 (Proton experimental_11.0). Upstream: FEX main has
+no later change to these loops (only 065ea01e1 and 14a01eff7 touch the
+Windows frontends) and no matching issue.
 
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
 --- a/Source/Windows/ARM64EC/Module.cpp

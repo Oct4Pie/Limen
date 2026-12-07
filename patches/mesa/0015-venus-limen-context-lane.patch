@@ -1,15 +1,13 @@
-From: Limen local patch
+From: Limen contributors
 Subject: [PATCH] venus: let a process name its host driver lane
 
 Limen runs one host renderer worker per guest context. When
 VN_LIMEN_HOST_LANE is set, name the context "limen-lane=<lane>" through
 VIRTGPU_CONTEXT_PARAM_DEBUG_NAME so the host loads that Vulkan driver
 (MoltenVK or KosmicKrisp) for this process only. Unset keeps the kernel's
-default name and the session driver. Pairs with Limen's virglrenderer patch
-0022 (ADR 0006 phase 2).
+default name and the session driver. Pairs with virglrenderer patch 0022.
 
-
----
+Upstream: Venus sets no debug name and no MR covers it. ---
 --- a/src/virtio/vulkan/vn_renderer_virtgpu.c
 +++ b/src/virtio/vulkan/vn_renderer_virtgpu.c
 @@ -5,6 +5,8 @@

@@ -5,9 +5,7 @@ The runtime builder ships matching LGPL FFmpeg 4.4.8 libraries separately;
 this path contains only that coherent media family, not other Proton libraries.
 No Wine ABI or system/desktop GStreamer selection changes.
 
-Exp11 candidate port of 0014: the same change rebased onto the
-renamed steam_linux_path variable and the new sync_appcache()
-call.
+Base: Proton experimental_11.0 7d2df865ff88.
 
 diff --git a/proton b/proton
 --- a/proton

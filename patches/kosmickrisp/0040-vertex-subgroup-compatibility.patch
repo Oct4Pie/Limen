@@ -1,8 +1,16 @@
-Local Detroit compatibility path; keep subgroupSupportedStages unchanged.
-Applies after 0039. Vertex-stage SIMD operations are outside Metal's
-documented stage support, so this is not a Vulkan capability advertisement.
-Entry ballot plus prefix rank recovers physical lane IDs even with holes;
-capture before any shader divergence. Local only.
+Subject: kk: emulate subgroup invocation and size in vertex shaders
+
+Allow subgroup operations in vertex and tessellation evaluation shaders. In
+vertex shaders, gl_SubGroupSize is 32 and gl_SubGroupInvocation comes from
+an entry ballot plus prefix rank, which recovers the physical lane ID even
+with inactive lanes. It is captured at entry, before any divergence.
+
+subgroupSupportedStages is unchanged: Metal does not document SIMD-group
+operations in the vertex stage, so the driver does not advertise them.
+
+Apply after 0039. Upstream: Mesa issue #15719 is open
+without an MR; Mesa main
+c259a89ae6c7d143e99b2354c9dec5d9348d12ac.
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c

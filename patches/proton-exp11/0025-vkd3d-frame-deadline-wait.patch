@@ -1,6 +1,15 @@
 Use recent sleep overshoot for the VKD3D-Proton frame limiter.
-Base: ValveSoftware/vkd3d-proton 30b0eb9 plus Limen 0023.
-The existing waiter owns the estimator; limiter and visibility writers only invalidate it.
+
+The frame limiter wakes before its deadline by the largest overshoot of
+the last 32 sleeps plus 25 us, capped at 2 ms, instead of the fixed sleep
+threshold. With no history the margin is the 2 ms cap. The history resets
+when the target interval or occlusion state changes, or after a gap longer
+than four frame intervals (at least 100 ms). The waiter owns the
+estimator; limiter and visibility writers only invalidate it.
+LIMEN_DEADLINE_WAIT=0 or LIMEN_VKD3D_DEADLINE_WAIT=0 keeps the existing
+threshold.
+
+Base: ValveSoftware/vkd3d-proton 30b0eb9 plus 0023.
 
 diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
 --- a/libs/vkd3d/swapchain.c

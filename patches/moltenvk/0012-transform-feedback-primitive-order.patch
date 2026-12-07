@@ -1,11 +1,11 @@
 Preserve Vulkan transform-feedback primitive order in the supported geometry-to-mesh path.
 
-The live counter is no longer used to allocate record slots by GPU execution order.
-Begin snapshots an immutable byte base, geometry invocations derive deterministic
-record addresses from primitive index plus emitted-vertex index, and the live End
-counter advances with atomic max. This keeps Begin-read -> internal progress ->
-End-write semantics while preserving primitive order for the fixed-emission
-geometry scope covered by Limen's native regressions.
+Record slots are not allocated from the live counter in GPU execution order.
+Begin snapshots an immutable byte base, geometry invocations derive
+deterministic record addresses from the primitive index plus the
+emitted-vertex index, and the live End counter advances with atomic max.
+Begin-read, internal progress and End-write semantics are kept, and primitive
+order is preserved for geometry shaders with a fixed emission count.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.hpp b/External/SPIRV-Cross/spirv_msl.hpp
 --- a/External/SPIRV-Cross/spirv_msl.hpp

@@ -1,21 +1,23 @@
-From: Limen local patch
+From: Limen contributors
 Subject: [PATCH] venus: keep the reply shmem until SetReply is consumed
 
-vkSetReplyCommandStreamMESA was submitted without a reference to the reply
-shmem; only the following command's submission held one. When that command
-fails to submit, vn_ring_submit_command drops the caller's reference at once
-while the SetReply can still be queued behind slow ring work. Once the shmem
-is destroyed the renderer finds no resource and the ring becomes fatal
-("failed to set reply stream: invalid res_id"). Hand the shmem to the
-SetReply submission so the ring retires it after the renderer has read the
-command. One reference per reply command.
+vkSetReplyCommandStreamMESA is submitted without a reference to the reply
+shmem; only the following command's submission holds one. When that
+command fails to submit, vn_ring_submit_command drops the caller's
+reference at once while the SetReply can still be queued behind slow ring
+work. Once the shmem is destroyed the renderer finds no resource and the
+ring becomes fatal ("failed to set reply stream: invalid res_id"). Hand the
+shmem to the SetReply submission so the ring retires it after the renderer
+has read the command. One reference per reply command.
 
-Mesa main 3d0986d139351539566a8320a0d0b661acbdfbb0 has the same
-vn_ring_set_reply_shmem_locked and failed-submit unref:
+Upstream: Mesa main 3d0986d139351539566a8320a0d0b661acbdfbb0 has the same
+vn_ring_set_reply_shmem_locked and failed-submit unref, and no open MR
+covers it:
 https://gitlab.freedesktop.org/mesa/mesa/-/blob/3d0986d139351539566a8320a0d0b661acbdfbb0/src/virtio/vulkan/vn_ring.c#L697-760
-No open MR found.
-
----
+Related: guest-VRAM roundtrip !28147 and draft !46809 (BO unref after
+vkFreeMemory retires).
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/28147
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46809 ---
 --- a/src/virtio/vulkan/vn_ring.c
 +++ b/src/virtio/vulkan/vn_ring.c
 @@ -844,7 +844,10 @@

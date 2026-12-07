@@ -1,3 +1,8 @@
+Subject: [PATCH] kk: log GPL body and link requests only on request
+
+Print the GPL body-source, linked-body and executable request lines only
+when LIMEN_KK_CACHE_LOG is set to a value other than 0. The
+unsupported-link fallback line is still always printed.
 
 --- a/src/kosmickrisp/vulkan/kk_shader_gpl.h
 +++ b/src/kosmickrisp/vulkan/kk_shader_gpl.h

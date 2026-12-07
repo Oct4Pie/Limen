@@ -1,13 +1,20 @@
 Subject: [PATCH] d3d11: implement ordered staging texture updates
 
-Pinned base: utmapp/dxmt bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6.
+UpdateSubresource may target staging resources. Snapshot the source data
+before returning, blit it into the staging buffer with block-aware
+offsets and pitches, and reuse UseCopyDestination/enc.access completion
+tracking. Direct writes would race GPU use or need CPU_WRITE on a
+CPU_READ-only staging resource.
 
-UpdateSubresource may target staging resources. Snapshot source data before
-returning, blit into the staging buffer with block-aware offsets/pitches, and
-reuse UseCopyDestination/enc.access completion tracking. Avoid direct writes
-that race GPU use or require CPU_WRITE on a CPU_READ-only staging resource.
-Native regression covers padded source rows, partial updates, source lifetime,
-nonzero array/mip selection, deferred execution, BC1 block offsets and 3D depth pitches.
+The native test covers padded source rows, partial updates, source
+lifetime, nonzero array/mip selection, deferred execution, BC1 block
+offsets and 3D depth pitches.
+
+Base: utmapp/dxmt bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6
+Upstream: main 68af85e96196e1cf9f50de9fe24c70f03a1db4a7 still has
+UNIMPLEMENTED("update texture: staging").
+https://github.com/3Shain/dxmt/blob/68af85e96196e1cf9f50de9fe24c70f03a1db4a7/src/d3d11/d3d11_context_impl.cpp
+https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_usage
 
 ---
 diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp

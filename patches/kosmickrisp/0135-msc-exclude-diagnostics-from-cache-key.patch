@@ -1,9 +1,10 @@
+Subject: [PATCH] kk: keep failure-capture source out of the MSC stage key
 
-Keep optional failure-capture source bytes in ordinary NIR serialization, but
-exclude them from the canonical MSC stage-key serialization. The original
-SPIR-V, entrypoint, and specialization already determine the specialized NIR;
-whether diagnostic capture was enabled must not partition identical compiled
-stages. No mutation or clone of the caller's NIR is needed.
+Keep optional failure-capture source bytes in ordinary NIR serialization,
+but exclude them from the canonical MSC stage-key serialization. The
+original SPIR-V, entrypoint and specialization already determine the
+specialized NIR, and enabling diagnostic capture must not partition
+identical compiled stages. The caller's NIR is not mutated or cloned.
 
 diff --git a/src/compiler/nir/nir_serialize.h b/src/compiler/nir/nir_serialize.h
 --- a/src/compiler/nir/nir_serialize.h

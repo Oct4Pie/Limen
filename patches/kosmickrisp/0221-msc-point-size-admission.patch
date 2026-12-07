@@ -1,5 +1,8 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: Keep point-list pipelines that write a point size on MSL
+
+Refuse the converter for vertex shaders that write a point size when the
+pipeline draws point lists or has unrestricted dynamic topology.
 
 Tracks-upstream: none
 

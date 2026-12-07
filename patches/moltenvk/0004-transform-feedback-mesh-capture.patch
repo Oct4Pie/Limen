@@ -1,6 +1,6 @@
 Implement point-geometry transform-feedback capture for the pinned mesh-shader
-translation. The existing fork emitted the Metal argument but never bound the
-buffer, and its geometry wrapper did not carry the object-stage primitive index.
+translation. The fork emits the Metal argument but never binds the buffer,
+and its geometry wrapper does not carry the object-stage primitive index.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp

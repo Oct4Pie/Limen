@@ -1,9 +1,11 @@
-From: Limen local diagnostics
+From: Limen contributors
 Subject: [LOCAL] labwc: opt-in output frame and callback tracing
 
-LIMEN_FRAME_TRACE=1 records CLOCK_MONOTONIC alongside frame dispatch, scene
-commit return and frame-done dispatch. Combine with WAYLAND_DEBUG=server and
-DRM vblank/atomic diagnostics. This changes no scheduling or fences.
+LIMEN_FRAME_TRACE=1 logs CLOCK_MONOTONIC at frame dispatch, scene commit
+return and frame-done dispatch, for use with WAYLAND_DEBUG=server and DRM
+vblank/atomic diagnostics. Scheduling and fences are unchanged.
+
+Base: labwc 0.9.8 with wlroots 0.19.0.
 
 --- a/src/output.c
 +++ b/src/output.c

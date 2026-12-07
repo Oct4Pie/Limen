@@ -1,13 +1,15 @@
-From: Limen local patch
+From: Limen contributors
 Subject: [PATCH] Validate dedicated receiver images and retain shared mappings
 
-PR https://github.com/google/gfxstream/pull/168 remains open and leaves
-cross-process image sharing as follow-up. Apply after 0006 and 0009. Version 1
-supports queried linear, single-plane RGBA/BGRA images; it does not invent layout
-metadata for optimal-tiled images. Native diagnostic readback is a test only, absent
-from the production build. Cross-worker asynchronous GPU synchronization remains
-unqualified.
+Version 1 supports queried linear, single-plane RGBA/BGRA images and
+does not invent layout metadata for optimal-tiled images. Native
+readback is test-only and absent from the production build.
+Cross-worker asynchronous GPU synchronization is not covered.
 
+Apply after 0006 and 0009. Base: google/gfxstream
+07ee40efb0e7037a9a9b7fe59071e7c4997e7cbe Upstream:
+https://github.com/google/gfxstream/pull/168 leaves cross-process
+image sharing as follow-up work.
 --- a/host/virtio_gpu_resource.h
 +++ b/host/virtio_gpu_resource.h
 @@ -82,6 +82,8 @@

@@ -1,13 +1,14 @@
-From: Limen local patch
+From: Limen contributors
 Subject: [PATCH] Carry queried image layout across renderer workers
 
-PR https://github.com/google/gfxstream/pull/168 remains open and leaves
-cross-process image sharing as follow-up. Apply after virgl prerequisites,
-0001 and 0010. Version 1 supports queried linear, single-plane RGBA/BGRA
-images; it does not invent layout metadata for optimal-tiled images. Native
-diagnostic readback is a test only, absent from the production build.
-Cross-worker asynchronous GPU synchronization remains unqualified.
+Version 1 supports queried linear, single-plane RGBA/BGRA images and
+does not invent layout metadata for optimal-tiled images. Native
+readback is test-only and absent from the production build.
+Cross-worker asynchronous GPU synchronization is not covered.
 
+Apply after the virglrenderer prerequisites, 0001 and 0010.
+Upstream: https://github.com/google/gfxstream/pull/168 leaves
+cross-process image sharing as follow-up work.
 --- a/server/render_protocol.h
 +++ b/server/render_protocol.h
 @@ -160,6 +160,7 @@

@@ -1,17 +1,22 @@
 Subject: [PATCH] neptune: preserve typed NULL default state aliases
 
+A successful OMGetBlendState, OMGetDepthStencilState or RSGetState can
+return NULL for a default state, and the guest allocates a proxy ID even
+then. The pinned code records these getter outputs as failed objects, so
+a later setter with that ID is dropped and the previous state stays
+bound. Register a typed NULL alias only after these successful getters,
+so the setter restores the default. Unknown IDs, mismatched types and
+failed Create tombstones still fail lookup.
+
+The generated protocol headers are checked in at this pin; carry the
+change here until the upstream generator can represent nullable outputs.
+
 Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e,
-after Limen patches 0001-0015. Our pin records these getter outputs as
-failed objects. No matching open issue found.
-
-Successful OMGetBlendState/OMGetDepthStencilState/RSGetState can return NULL
-for a default state. The guest allocates a proxy ID even then. Register a
-typed NULL alias only after these successful getters, so a subsequent setter
-restores the default rather than being dropped and retaining HUD state.
-Unknown IDs, mismatched types and failed Create tombstones still fail lookup.
-Generated protocol headers are checked in at this pin; carry the change here
-until the upstream generator gains a nullable-output representation.
-
+after patches 0001-0015. Upstream: Neptune head
+111a6d89a466f35dad9ed5fd05623aa9edc1db6d has no typed NULL aliases, and
+registration rejects NULL pointers; no matching open issue.
+https://github.com/utmapp/virglrenderer/blob/111a6d89a466f35dad9ed5fd05623aa9edc1db6d/src/neptune/npt_context.c
+https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-omsetblendstate
 ---
 diff --git a/src/neptune/npt_context.c b/src/neptune/npt_context.c
 --- a/src/neptune/npt_context.c

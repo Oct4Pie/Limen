@@ -1,14 +1,13 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: defer the unused generic root on ordinary MSC draws
 
 Keep the generic root dirty until a consumer needs it. Prepasses and
 non-converter draws keep the normal flush. The converter gets draw bases
 from native system values, so their reserved runtime words stay zero.
-This preserves the compiled graphics ABI.
+The compiled graphics ABI is unchanged. Apply after 0204.
 
-The converter root and draw binding path are Limen changes. Local patch
-after 0204.
-
+Upstream: Mesa main c80590e91774 has no converter root or MSC draw binding
+path; both are local.
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 index 386bf7e..b72568e 100644

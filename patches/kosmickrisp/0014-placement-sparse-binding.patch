@@ -1,3 +1,11 @@
+Subject: kk: sparse binding with Metal 4 placement sparse resources
+
+When the device supports placement sparse, advertise sparseBinding and
+VK_QUEUE_SPARSE_BINDING_BIT. Sparse buffers and images are placement sparse
+resources, and vkQueueBindSparse maps their pages from heaps with
+MTL4CommandQueue updateBufferMappings and updateTextureMappings. Image binds
+walk the tiles of each level, then the mip tail.
+
 Tracks-upstream: none Related-upstream: common Vulkan vkQueueBindSparse runtime; PanVK, Turnip, PVR sparse
 implementations
 

@@ -1,22 +1,20 @@
-Limen local policy: enable the repaired MSC lean path by default.
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus local patches through 0145.
-Requires 0142's retained-input upgrades and complete update-after-bind handling,
-and 0145's vertex image-store admission boundary. Keep LIMEN_KK_MSC_LEAN=0 as
-the explicit complete-emulation override; this changes no route selection.
+kk: enable the MSC lean path by default.
 
-Read changes and public reviews for !45110 (native M6 min-LOD) and !45410
-(native M5+ LOD bias); neither replaces the local custom-border/minmax/min-LOD
-emulation contract. !45110 still awaits target-device testing, and !45410 has
-no public review notes. Re-read !21967's serialized-NIR lifetime/memory
-discussion. https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45110
+Requires 0142's retained-input upgrades and complete update-after-bind
+handling, and 0145's vertex image-store admission boundary.
+LIMEN_KK_MSC_LEAN=0 stays the explicit complete-emulation override; route
+selection is unchanged. Update-after-bind layouts use complete emulation
+even with lean enabled.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0145.
+Upstream: no equivalent policy in current kk:, lean or customBorderColor work.
+!45110 (native M6 min-LOD, awaiting target-device testing) and !45410 (native
+M5+ LOD bias, no public review notes) do not replace the local
+custom-border/min-max/min-LOD emulation contract. See also the serialized-NIR
+lifetime and memory discussion in !21967.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45110
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45410
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/21967#note_1833535
-
-The repaired integrated stack passes the retained CTS samples, and targeted
-late-trigger, update-after-recording and graphics-lifetime output controls.
-This policy does not imply a game performance win: update-after-bind layouts
-use complete emulation even with lean enabled. Game image/banding comparison
-and retained-input memory measurements remain separate qualification work.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

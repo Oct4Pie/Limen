@@ -1,3 +1,12 @@
+Subject: [PATCH] kk: apply image-view minLOD on the MSC path
+
+Keep each image descriptor's view minLOD in an eight-byte entry of a
+table reached through MSC heap slot 1. Descriptor writes, copies and push
+descriptors keep the table in step. Sampling operations clamp their LOD or
+min_lod source to the view minimum. Fetches and gathers below the
+integer view minimum return zero. Shaders using image views no longer
+leave the MSC path when minLod is enabled. The MSC cache ABI gains
+minlodv2.
 
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c

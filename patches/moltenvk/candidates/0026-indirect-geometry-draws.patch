@@ -1,6 +1,14 @@
 Experimental GPU indirect geometry draws adapted from Khronos MoltenVK PR 2812.
-Arguments are converted on GPU into mesh dispatches and draw metadata. No CPU
-readback. Opt-in, not qualified.
+
+Arguments are converted on the GPU into mesh dispatches and draw metadata,
+with no CPU readback. The pinned UTM wrapper, adjacency and XFB ABI are
+kept; draw offsets are appended and the pipeline-cache schema changes.
+
+Opt-in; applied only by the experimental Zink MoltenVK build.
+
+Upstream: PR 2812 is an open draft at
+609d839efff818a345f1eea6fb1f53a69f450c1d.
+https://github.com/KhronosGroup/MoltenVK/pull/2812
 
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm

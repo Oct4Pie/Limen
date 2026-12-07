@@ -1,10 +1,9 @@
 Subject: [PATCH] kk: cache hot options, bound stale-submit logs and start workers on demand
 
-Local Limen scheduling and diagnostics repair. Workers retain the readiness
-handshake, priority reservation and last-device teardown. No shader semantics
-or wire version change. Original command encoding remains stale, so only its
-log is suppressed; every stale submit still re-encodes under the feature guard.
-
+Workers keep the readiness handshake, priority reservation and last-device
+teardown. No shader semantics or wire version change. The original command
+encoding remains stale, so only its log is suppressed; every stale submit
+still re-encodes under the feature guard.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

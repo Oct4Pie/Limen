@@ -6,7 +6,7 @@ project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd -P)
 mesa_source="$project_dir/build/upstream/mesa-venus-guest-26.2.3"
 mesa_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
 vertex_patch="$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch"
-vertex_patch_sha256=9276c9bfb9c2cce9966ab7495903ea03fce5fa872e31a819b6778328d9080ea7
+vertex_patch_sha256=27f9b8a2aebb8059b549ed1f082b6896fbc7bd7c0ebbd5576edab60db0e8246f
 builder_image='registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a'
 worktree="$project_dir/build/build/mesa-zink-source"
 build_dir="$project_dir/build/build/mesa-zink-guest"
@@ -92,12 +92,12 @@ printf '%s  %s\n' "$vertex_patch_sha256" "$vertex_patch" | shasum -a 256 -c -
 git -C "$worktree" apply --check "$vertex_patch"
 git -C "$worktree" apply "$vertex_patch"
 tc_map_patch="$project_dir/patches/mesa/0014-tc-failed-buffer-map.patch"
-tc_map_patch_sha256=48e7681308057d102ecc9a98485323d4ef394027b3471780934192c505a86d12
+tc_map_patch_sha256=6f092b0966e8b7ff0d42e970256e409345d8e30b9894d93d661318f68d4b94d9
 printf '%s  %s\n' "$tc_map_patch_sha256" "$tc_map_patch" | shasum -a 256 -c -
 git -C "$worktree" apply --check "$tc_map_patch"
 git -C "$worktree" apply "$tc_map_patch"
 sync_patch="$project_dir/patches/mesa/0009-upstream-zink-ordered-read-sync.patch"
-sync_patch_sha256=b5f7cf609ad296273e4c5b50086b12faf0d9282071861dc047623a333bb9c903
+sync_patch_sha256=2d3e867e38d1ae8c39f11e4f57c6f488c70aa71ea23d5184883a90996c5eb182
 if test "$mesa_variant" = baseline; then
     printf '%s  %s\n' "$sync_patch_sha256" "$sync_patch" | shasum -a 256 -c -
     git -C "$worktree" apply --check "$sync_patch"
@@ -107,19 +107,19 @@ else
 fi
 post_patch_sha256=none
 if test -n "$post_patch"; then
-    post_patch_sha256=$(shasum -a 256 "$post_patch" | awk '{print $1}')
+    post_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$post_patch" | awk '{print $1}')
     git -C "$worktree" apply --check "$post_patch"
     git -C "$worktree" apply "$post_patch"
 fi
 
 desktop_patch="$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch"
 if test "$desktop" = 1; then
-    printf '%s  %s\n' dd314732d911a1bfb5da8cf4cedf19c03aa3e58f24e77045d2ee6b76e27e1f71 "$desktop_patch" | shasum -a 256 -c -
+    printf '%s  %s\n' 1acd2ccd158015024707f976ff441417b99e84aec4f828c90a7c469c96096f6a "$desktop_patch" | shasum -a 256 -c -
     git -C "$worktree" apply --check "$desktop_patch"
     git -C "$worktree" apply "$desktop_patch"
     if test "$desktop_shadow" = 1; then
         shadow_patch="$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch"
-        shadow_patch_sha256=03c540d01724e9c920c479984cd92bec70ca5b099ad135e88f90f9126a4827f2
+        shadow_patch_sha256=00caf646237fd811e991208e782183d0b9ed51570e8c6f6a59f985ac8fd19fdb
         printf '%s  %s\n' "$shadow_patch_sha256" "$shadow_patch" | shasum -a 256 -c -
         git -C "$worktree" apply --check "$shadow_patch"
         git -C "$worktree" apply "$shadow_patch"
@@ -218,7 +218,7 @@ install -m 0644 "$worktree/src/gallium/drivers/zink/VP_ZINK_requirements.json" \
     printf 'ordered_read_sync_patch_sha256=%s\n' "$sync_patch_sha256"
     printf 'experimental_post_patch_sha256=%s\n' "$post_patch_sha256"
     if test "$desktop" = 1; then
-        printf 'desktop_patch_sha256=%s\n' "$(shasum -a 256 "$desktop_patch" | cut -d ' ' -f 1)"
+        printf 'desktop_patch_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$desktop_patch" | cut -d ' ' -f 1)"
         printf 'wayland_protocols_revision=%s\n' "$(sed -n 's/^directory = //p' "$worktree/subprojects/wayland-protocols.wrap")"
         printf 'wayland_protocols_sha256=%s\n' "$(sed -n 's/^source_hash = //p' "$worktree/subprojects/wayland-protocols.wrap")"
         printf 'wayland_egl_backend_source_version=1.23.1\nwayland_egl_backend_sha256=67c2d417bed6020ce80ddc1c0e76eaf8f1f0e13b2103e9549188034324104824\n'

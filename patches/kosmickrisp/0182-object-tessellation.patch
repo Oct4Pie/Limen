@@ -1,7 +1,16 @@
 From: Limen contributors
 Subject: [PATCH] kk: dispatch tessellation kernels through in-pass object stages
 
-Local experiment following Mesa !43697 and issue #16317.
+Run the tessellation VS and TCS kernels, the precompiled tessellator,
+setup and prefix-sum kernels, and the poly heap reset as Metal object-stage
+dispatches inside the render encoder instead of compute dispatches that end
+the pass. Geometry shaders, MSC vertex shaders, polygon-point emulation,
+pipeline statistics, multiview, conditional rendering and missing object
+pipelines keep the compute path. LIMEN_KK_TESS_OBJECT=0 and
+LIMEN_KK_TESS_OBJECT_APPS=<hash>=0|1 select the compute path. Counted
+through the encoder stats (0172).
+
+Follows Mesa !43697 and issue #16317.
 ---
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.h b/src/kosmickrisp/bridge/mtl_compiler.h
 --- a/src/kosmickrisp/bridge/mtl_compiler.h

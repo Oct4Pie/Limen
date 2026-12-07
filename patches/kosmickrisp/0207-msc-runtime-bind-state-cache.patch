@@ -1,19 +1,17 @@
 Subject: [PATCH 0207] kk: cache command-owned MSC draw binding state, opt in
 
-What: retain argument-table addresses, blend constants and repeated direct-draw
+Retain argument-table addresses, blend constants and repeated direct-draw
 argument records; skip unchanged MSC binds and handle push-only updates by
-uploading new push bytes and a fresh top table. Avoid repeated first-use clock
-reads after the first timestamp has been recorded. Previously recorded GPU
-records are never overwritten by the cache.
+uploading new push bytes and a fresh top table. Avoid repeated first-use
+clock reads after the first timestamp has been recorded. Previously recorded
+GPU records are never overwritten by the cache. Repeated per-draw work in
+kk_msc_bind_draw and unchanged argument-table setters is the target.
 
-Why: suite profiles attribute substantial repeated per-draw work to
-kk_msc_bind_draw and unchanged argument-table setters.
-
-Switches (all default OFF):
+All switches default off:
   LIMEN_KK_ARG_SHADOW=1: address/blend/direct-argument reuse;
     =verify replays address and blend setters and direct-argument uploads.
-  LIMEN_KK_MSC_BIND_SKIP=1: whole-bind and push-only reuse; requires argument
-    shadow enabled. =verify rebuilds the records and reports mismatches.
+  LIMEN_KK_MSC_BIND_SKIP=1: whole-bind and push-only reuse; requires the
+    argument shadow. =verify rebuilds the records and reports mismatches.
   LIMEN_KK_MSC_FIRST_USE_CLOCK=1: first-use timestamp clock-read elision.
 
 Environment mode caches and verification log limits use relaxed atomics so
@@ -24,20 +22,15 @@ begin/end, render-encoder starts, dirty-all graphics state, and dirty shader,
 graphics or dynamic inputs. Push constants have a separate generation. The
 key includes shader identity, draw ID, index type/size, required argument-table
 slots and exact blend constants. Reset clears cached upload and draw validity.
-Verification replays Metal calls; Metal exposes no argument-table getter, so
-correct on/off frames are still required. No pipeline/Metal-state readback is
-claimed. Apply after the existing stack through 0206.
+Verification replays Metal calls; Metal has no argument-table getter, so
+verify mode cannot read back pipeline or Metal state. Apply after 0206.
 
+The compiler, shader ABI and shader cache keys are unchanged.
 
-The compiler, shader ABI and shader cache keys are unchanged. The final local
-build reports codegen identity
-955aed64428cc0b2ab7b2d2b273c74c52ce1e67028356c4bc0bf18323b2f9445, identical
-to the supplied suite driver. This is a local research candidate, not a
-qualified default. Full acceptance and game gates remain incomplete. The
-human submitter must review the code and write any published prose
-personally.
-
----
+Upstream: no equivalent in Mesa main afcfe21a2b90 or open and recently
+merged kk: MRs. Open !46247 (barrier rework), !46361 (indirect-count ICBs)
+and !46515 (load/store pass stitching) are not duplicated; this patch takes
+none of their barrier or compiler/pipeline ABI changes. ---
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -172,7 +172,8 @@

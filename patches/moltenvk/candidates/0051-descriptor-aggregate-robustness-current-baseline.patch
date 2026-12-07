@@ -1,7 +1,15 @@
-Descriptor/aggregate robustness candidates 0025 and 0037 rebased over canonical 0048.
-Supersedes isolated candidate 0050 for testing the complete robustness lowering. Only
-context conflicts with 0038 are resolved; preserve its struct-zero fix. No geometry,
-XFB or feature changes. The archive UUID must differ from baseline.
+Descriptor and aggregate robustness from 0025 and 0037, rebased over patches/moltenvk through 0048.
+
+Supersedes 0050 for the complete robustness lowering. Only context
+conflicts with 0038 are resolved; its struct-zero fix is kept. No
+geometry, XFB or feature changes. The archive UUID must differ from the
+default build's.
+
+Opt-in; not applied by default.
+
+Upstream: see 0050.
+https://github.com/utmapp/SPIRV-Cross/pull/1
+https://github.com/KhronosGroup/SPIRV-Cross/pull/2654
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 index 0950e7a..b401613 100644

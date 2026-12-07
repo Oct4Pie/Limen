@@ -1,9 +1,15 @@
-Local opt-in TCS-once prerequisite for the domain/TES adapter. PR 2820 fixes
-counts/record layout but its padded TCS dispatch executes duplicate side effects
-because SPIRV-Cross clamps padded patch IDs to the last real patch. Use one
-complete output patch per indirect threadgroup, without CPU argument readback. This
-is correctness work; throughput comparison remains quiet. No generated MSL or
-archive layout change. Tessellation XFB remains rejected.
+Opt-in TCS-once prerequisite for the domain/TES adapter.
+
+PR 2820 fixes counts and record layout, but its padded TCS dispatch
+repeats side effects because SPIRV-Cross clamps padded patch IDs to the
+last real patch. Use one complete output patch per indirect threadgroup,
+without CPU argument readback. No generated MSL or archive layout change.
+Tessellation XFB stays rejected.
+
+Applied only when the experimental Zink MoltenVK build sets
+LIMEN_MOLTENVK_XFB4=1.
+
+Upstream: PR 2820 at 7e5c9b443e22ebff7b7182f1b4d0b346ccdebd7a.
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm

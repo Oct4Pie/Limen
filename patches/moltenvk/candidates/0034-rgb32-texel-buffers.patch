@@ -1,10 +1,15 @@
-Subject: [LOCAL CANDIDATE] RGB32 uniform texel buffers through three R32 reads
+Subject: [LOCAL EXPERIMENT] RGB32 uniform texel buffers through three R32 reads
 
-No portable Metal RGB32 format; do not use undocumented macOS 27 pixel formats.
-Preserve 12-byte Vulkan layout and logical query size. Only uniform texel
-buffer support is advertised; no image/storage capabilities. The existing
-implicit offset buffer carries bit 31 as RGB32 metadata. Archive schema
-4c4d0009; keep patch 0020 and reject old generated shaders.
+Metal has no portable RGB32 format; undocumented macOS 27 pixel formats
+are not used. The 12-byte Vulkan layout and logical query size are
+preserved. Only uniform texel buffer support is advertised, with no image
+or storage capabilities. The existing implicit offset buffer carries bit
+31 as RGB32 metadata. Archive schema 4c4d0009; keep patch 0020 so old
+generated shaders are rejected.
+
+Opt-in; applied only by the experimental Zink MoltenVK build.
+
+Upstream: MoltenVK issue 2182, SPIRV-Cross PR 2204 and DXMT issue 228.
 
 --- a/External/SPIRV-Cross/spirv_msl.cpp
 +++ b/External/SPIRV-Cross/spirv_msl.cpp
@@ -93,7 +98,7 @@ implicit offset buffer carries bit 31 as RGB32 metadata. Archive schema
  	// components in the image format (1-4). Used by robustImageAccess2 to determine
  	// correct OOB zero value. 0 means unknown/use SPIR-V format if available.
  	uint32_t image_format_components = 0;
-+	// Candidate: independent global implicit-buffer index, including argument buffers.
++	// Independent global implicit-buffer index, including argument buffers.
 +	uint32_t msl_texture_offset = ~0u;
  };
  
@@ -141,7 +146,7 @@ implicit offset buffer carries bit 31 as RGB32 metadata. Archive schema
  
  	/** Returns the offset that must be added to this texture in the shader */
 -	uint32_t getTextureOffset() const { return _textureOffset; }
-+	// Bit 31 is candidate-private RGB32 metadata in the implicit offset buffer.
++	// Bit 31 is private RGB32 metadata in the implicit offset buffer.
 +	// Byte offsets and Metal texture widths always use the unflagged R32 offset.
 +	uint32_t getTextureOffset() const { return _textureOffset | (_rgb32 ? 0x80000000u : 0); }
  

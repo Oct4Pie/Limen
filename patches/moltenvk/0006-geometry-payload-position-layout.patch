@@ -1,9 +1,8 @@
+Keep builtin vertex outputs out of the geometry object payload.
 
-
-This pinned-fork fix sends only non-builtin vertex outputs through the object
-payload. Position remains an output of the vertex shader for rasterization,
-but it is not payload data unless the geometry path grows explicit builtin
-payload support.
+Send only non-builtin vertex outputs through the object payload. Position
+remains an output of the vertex shader for rasterization, but it is not
+payload data unless the geometry path grows explicit builtin payload support.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp

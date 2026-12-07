@@ -1,11 +1,12 @@
 Subject: [Limen] Finish short Winsock timeout polls without fetching a result buffer
-Base: ValveSoftware/wine 4c5e47d409a8012da3c678f09650acef4a7a27a1
 
 Use a private Winsock ioctl for finite relative waits up to 1 ms.
 Register with the existing wineserver poll before waiting and keep
 normal APC, readiness, close and cancellation processing. Only an
 expired poll can complete with status alone. Raw AFD keeps its
 timeout output. LIMEN_WINE_SOCKET_COMPLETION=0 opts out at DLL load.
+
+Base: ValveSoftware/wine 4c5e47d409a8012da3c678f09650acef4a7a27a1
 
 diff --git a/include/wine/afd.h b/include/wine/afd.h
 index 88aa768c846..a8cc4f6fdaa 100644

@@ -1,21 +1,17 @@
 Subject: [LOCAL] Supply a no-output fragment function for mesh pipelines
 
-Base: utmapp/MoltenVK ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384 (config
-pin; after Limen patches 0001-0017). Draft PR 2812 at
-609d839efff818a345f1eea6fb1f53a69f450c1d still leaves fragmentFunction
-nil when no Vulkan fragment stage is supplied. Read its body, comments
-and reviews (no technical review or alternative fix).
-https://github.com/KhronosGroup/MoltenVK/pull/2812
-
 Vulkan permits an absent fragment stage; color outputs are undefined while
 depth/stencil operations still apply. Metal rejects a nil fragment function in
 this rasterizing/color-attachment mesh path. Supply an empty function from the
-existing per-device library, with
-color writes disabled. Do not discard fragments or skip draws.
+existing per-device library, with color writes disabled. Fragments are not
+discarded and draws are not skipped.
 https://docs.vulkan.org/spec/latest/chapters/pipelines.html
 
-
-
+Base: utmapp/MoltenVK ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384. Apply after 0017.
+Upstream: KhronosGroup/MoltenVK main fae55a has no mesh geometry path. Draft PR
+2812 at 609d839efff818a345f1eea6fb1f53a69f450c1d still leaves fragmentFunction
+nil when no Vulkan fragment stage is supplied, and its review has no technical
+comments or alternative fix. https://github.com/KhronosGroup/MoltenVK/pull/2812
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
 index 4f1e8ac..5bf98c7 100644

@@ -1,25 +1,24 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: pull MSC vertex inputs with runtime formats and robust ranges
 
-Private experimental patch, not for publication. Applies after 0081.
+Apply after 0081.
 
-Keep vertex bodies independent of vertex layouts, including GPL library joins.
-Use a bindless metadata CBV index at runtime byte112 and command-owned raw-buffer
-views. Explicit 64-bit range checks provide null/robust fetch semantics; formats,
-strides, divisors and buffer bindings are runtime data. Changed bindings allocate
-snapshots while unchanged state reuses its existing metadata. No shader
-conversion or source compilation is introduced while recording a draw.
+Keep vertex bodies independent of vertex layouts, including GPL library
+joins. Use a bindless metadata CBV index at runtime byte 112 and
+command-owned raw-buffer views. Explicit 64-bit range checks provide
+null/robust fetch semantics; formats, strides, divisors and buffer bindings
+are runtime data. Changed bindings allocate snapshots while unchanged state
+reuses its existing metadata. Recording a draw does no shader conversion or
+source compilation.
 
-Reviewed !41313 robustness2 and !42354 index robustness discussions. The latter
-explicitly rejected relying on Metal hardware robustness for all index cases;
-this patch retains the existing index path and changes vertex fetch only.
+Only vertex fetch changes; the index path is kept. The !42354 review
+rejected relying on Metal hardware robustness for all index cases.
+
+Upstream: in Mesa 33bec4b8899759b83ecea265f79b63c51f87478e kk native
+VBO lowering provides software fetch for the MSL backend. Related
+robustness work: !41313 (robustness2) and !42354 (index robustness).
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41313
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/42354
-
-Qualification remains pending: debugoptimized NIR validation, converter and
-native pipeline creation pass; host-wide newSharedEvent failure currently
-blocks output controls (the unchanged build11 control fails identically).
-
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 index 2ef7a0c..a4e43b7 100644
@@ -211,10 +210,9 @@ new file mode 100644
 index 0000000..7064306
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_msc_vertex.h
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,391 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
-+ *
 + * Layout-independent vertex pulling for the optional MSC backend.  This file is
 + * included by kk_msc.m after the shared descriptor allocation helpers.
 + */

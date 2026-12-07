@@ -1,7 +1,16 @@
-Opt-in MSL wrapping 32/64-bit integer arithmetic for software fp64. Captured Zink NIR
-and SPIR-V return the correct tie on lavapipe; signed MSL INT_MIN + INT_MIN is
-optimized to a false equality on Metal. Unsigned arithmetic preserves SPIR-V modulo
-semantics.
+Opt-in MSL wrapping 32/64-bit integer arithmetic for software fp64.
+
+Zink's NIR and SPIR-V for this code return the correct tie on lavapipe,
+but signed MSL INT_MIN + INT_MIN is optimized to a false equality on
+Metal. Unsigned arithmetic preserves SPIR-V modulo semantics. Archive
+schema 4c4d000b -> 4c4d000e; XFB builds rebase to 4c4d0010.
+
+Applied only by the experimental Zink MoltenVK build.
+
+Upstream: Mesa !44334 open and unchanged; SPIRV-Cross issue 1947
+discusses signed shift UB, not this add bug.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44334
+https://github.com/KhronosGroup/SPIRV-Cross/issues/1947
 
 --- a/External/SPIRV-Cross/spirv_msl.cpp
 +++ b/External/SPIRV-Cross/spirv_msl.cpp

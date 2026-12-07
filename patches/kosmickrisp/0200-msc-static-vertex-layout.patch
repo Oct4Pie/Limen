@@ -1,10 +1,10 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: fold a pipeline's vertex layout into the MSC vertex body
 
-Private local patch, not for publication. Applies after 0199.
+Apply after 0199.
 
-0082 made converted vertex bodies read formats, offsets, strides, divisors
-and bindings from a buffer at run time. KosmicKrisp does not advertise
+Converted vertex bodies (0082) read formats, offsets, strides, divisors and
+bindings from a buffer at run time. KosmicKrisp does not advertise
 VK_EXT_vertex_input_dynamic_state, so every pipeline supplies its layout when
 the body is compiled; only the binding stride can be dynamic. Use the
 pipeline's layout as constants: no layout loads, no divide by the divisor, no
@@ -16,8 +16,10 @@ and the worker request (protocol 7).
 
 LIMEN_KK_MSC_STATIC_VERTEX=0 restores run-time layouts.
 
-
-
+Upstream: Mesa main's kk_nir_lower_vbo (MSL path) already uses the static
+layout; draft !45831 adds VK_EXT_vertex_input_dynamic_state, which this
+patch leaves on the run-time path (MESA_VK_DYNAMIC_VI).
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45831
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 index 23cc1bb..f325b2c 100644

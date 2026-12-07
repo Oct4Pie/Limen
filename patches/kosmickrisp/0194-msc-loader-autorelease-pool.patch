@@ -1,8 +1,10 @@
-From: Limen local experiment
+From: Limen contributors
 Subject: [PATCH] kk: map converter verification inputs and scope their lifetime
 
-Local review only. Generated code and cache identity unchanged.
-
+Map the converter library for its SHA-256 checks (NSDataReadingMappedIfSafe)
+instead of reading it into memory, and wrap msc_load() in an autorelease
+pool so the data is released when loading ends. Generated code and cache
+identity unchanged.
 ---
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

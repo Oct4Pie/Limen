@@ -1,12 +1,12 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: commit the residency set only when it changed
 
-Private local patch, not for publication. Applies after 0203.
+Apply after 0203.
 
-Every queue submit committed the device residency set and requested
-residency, whether or not an allocation had been added or removed since the
-last submit. On the submit thread that was about 1 ms per frame in
-Outskirts (five submits a frame), and the recording thread spun behind it.
+Every queue submit commits the device residency set and requests
+residency, whether or not an allocation was added or removed since the
+last submit. This costs CPU time on the submit thread, and the recording
+thread waits behind it.
 
 The set counts additions and removals under its mutex; a submit commits and
 requests residency only if the count is non-zero or nothing was requested
@@ -14,10 +14,8 @@ yet. The set stays attached to the queue. LIMEN_KK_RESIDENCY_LAZY=0
 restores a commit on every submit. LIMEN_KK_RESIDENCY_STATS=1 prints
 submits, commits and changes every 512 submits.
 
-Frame rate is unchanged where the GPU is the limit; see 0203 for the
-combined figure.
-
-
+Upstream: Mesa main ccce8028 commits on every submit; no open merge request
+changes it.
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
 index e78316f..b24692a 100644

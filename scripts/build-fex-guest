@@ -161,13 +161,13 @@ printf '%s\n' "FEX revision: $revision"
 printf 'revision=%s\n' "$revision" > "$output_dir/build.lock"
 if test "$candidate" = 1; then
     printf 'proton_revision=%s\n' "$proton_revision" >> "$output_dir/build.lock"
-    printf 'cache_fix_patch_sha256=%s\n' "$(shasum -a 256 "$cache_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
-    printf 'cache_recovery_patch_sha256=%s\n' "$(shasum -a 256 "$recovery_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
+    printf 'cache_fix_patch_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$cache_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
+    printf 'cache_recovery_patch_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$recovery_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
 fi
 if test -n "$drain_patch"; then
-    printf 'exit_drain_patch_sha256=%s\n' "$(shasum -a 256 "$drain_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
+    printf 'exit_drain_patch_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$drain_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
 fi
 if test -n "$tso_key_patch"; then
-    printf 'cache_tso_key_patch_sha256=%s\n' "$(shasum -a 256 "$tso_key_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
+    printf 'cache_tso_key_patch_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$tso_key_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
 fi
-printf 'already_tso_patch_sha256=%s\n' "$(shasum -a 256 "$tso_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
+printf 'already_tso_patch_sha256=%s\n' "$(python3 "$project_dir/tools/patch_identity.py" "$tso_patch" | awk '{print $1}')" >> "$output_dir/build.lock"

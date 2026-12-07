@@ -1,16 +1,14 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: 2 MiB upload blocks after a command buffer's first
 
-Private local patch, not for publication. Applies after 0202.
+Apply after 0202.
 
 Command-buffer uploads (root descriptor tables, converter per-draw data,
 push descriptors) come from 128 KiB blocks, each its own Metal heap, and a
 command pool keeps at most 32 free ones. A frame with a few thousand draws
-uploads several MiB per command buffer, so most blocks were created and
-destroyed every frame: Outskirts (Godot 4.3, 4,200 draws a frame) made
-about 390,000 heaps in a 100-second run, and heap creation, residency-set
-updates and their commits were the largest CPU cost on the thread that
-records Metal commands.
+uploads several MiB per command buffer, so most blocks are created and
+destroyed every frame, and heap creation, residency-set updates and their
+commits become a large CPU cost on the thread that records Metal commands.
 
 A command buffer's first block stays 128 KiB; every later one is 2 MiB,
 kept on its own free list of at most 32 per pool. Small command buffers use
@@ -18,8 +16,9 @@ the same memory as before. LIMEN_KK_CMD_BIG_BO=0 restores 128 KiB blocks
 throughout. LIMEN_KK_CMD_BO_STATS=1 prints block creations and destructions
 every 256 creations.
 
-
-
+Upstream: Mesa main ccce8028 has the 128 KiB block and the 32-block free
+list from !41740; no open merge request changes them.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41740
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index 11c3c6a..0def861 100644

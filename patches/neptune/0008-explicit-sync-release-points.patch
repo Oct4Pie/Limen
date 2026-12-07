@@ -1,10 +1,16 @@
 Limen local patch: report explicit-sync releases from the release timeline.
+
+With PresentPixmapSynced the X server signals an image's release point once
+it no longer reads the pixmap and sends no IdleNotify. Report each newly
+signalled release point as one release, let the drain wait on outstanding
+release points, and ignore IdleNotify for explicit-sync sessions so an
+image is never released twice. This fixes release reporting in 0007.
+
 Base: osy/virtio-win-mesa 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 plus
-patches 0001-0007.
-
-
-
-No upstream submissions or comments were made.
+patches 0001-0007. Upstream: branch `neptune` head
+694ea5e21c9b9461c59301727bca889a5e17e972 presents with binary point 0
+and no release syncobj, relying on IdleNotify; open PRs #4 and #5 don't
+touch the WSI.
 
 --- a/src/virtio/neptune/nptunix/npt_unix_wsi.c
 +++ b/src/virtio/neptune/nptunix/npt_unix_wsi.c

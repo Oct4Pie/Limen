@@ -1,6 +1,21 @@
-Base: Proton 5b89db940e0e, Wine dc26e61847081a1b5cb0733dc30feba6ee575482.
-
 Subject: ntdll: select a coherent Direct3D DLL directory for each process image.
+
+When LIMEN_D3D10_ROUTE, LIMEN_D3D11_ROUTE and LIMEN_D3D12_ROUTE are set,
+the loader scans the main image's static import closure, without running
+DLL entry points, to find the Direct3D APIs it uses and picks one route
+directory for the process. dxgi, d3d11, d3d10core, d3d10 and d3d10_1
+then load as a unit from that directory, including explicit system32
+loads. A missing route module fails the load instead of searching
+another route.
+
+If a mixed-API process needs a route other than its D3D10 or D3D11
+preference, the loader writes a prompt record to the LimenControl share
+and waits up to two minutes for an answer; without approval the process
+exits. Records go on the separate LimenControl share so optional crash
+dumps cannot exhaust its quota. Each decision is logged as
+LIMEN_PROCESS_ROUTE and appended to LIMEN_D3D_ROUTE_LOG when set.
+
+Base: Proton 5b89db940e0e, Wine dc26e61847081a1b5cb0733dc30feba6ee575482.
 --- a/dlls/ntdll/loader.c
 +++ b/dlls/ntdll/loader.c
 @@ -3497,6 +3497,8 @@

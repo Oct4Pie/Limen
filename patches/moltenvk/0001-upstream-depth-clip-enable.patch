@@ -1,14 +1,18 @@
+Backport MoltenVK depth clip enable (PR 2712).
+
+Backported onto ef1c546/939b40 without a full fork or translator upgrade.
+At conflict sites the fork's robustness, texture offset, transform feedback
+and geometry code is kept. Unrelated multi-draw and HLSL declarations and the
+version release notes are omitted. The clipping and clamping shader
+implementation comes from upstream. The fork's archive padding constants are
+left unchanged here; 0020 serializes the missing options. Drop when the UTM
+geometry fork incorporates this series.
+
 Upstream-backport: a81425051d171ddd4fa683398b78e5c752738d59 (MoltenVK PR 2712).
-Upstream: https://github.com/KhronosGroup/MoltenVK/pull/2712 Prerequisites:
-MoltenVK 74850136d65de8deb48bc1c840e0c5caef8f0870 (PR 2760), SPIRV-Cross
-35f52882aa15fc6bbd64d5cd86572b4592e2234d (PR 2640),
-0706157ef54d37a653681d6a0ce6af05350b0e3f (PR 2666). Drop when the UTM geometry
-fork incorporates this series. Backport onto ef1c546/939b40 without a whole
-fork/translator upgrade. Retain fork robustness, texture offsets, XFB and
-geometry code at conflict sites; omit unrelated multi-draw/HLSL declarations
-and version release notes. The clipping/clamping shader implementation comes
-from upstream. Keep the fork archive padding constants pending native cache
-validation.
+Upstream: https://github.com/KhronosGroup/MoltenVK/pull/2712
+Prerequisites: MoltenVK 74850136d65de8deb48bc1c840e0c5caef8f0870 (PR 2760),
+SPIRV-Cross 35f52882aa15fc6bbd64d5cd86572b4592e2234d (PR 2640),
+0706157ef54d37a653681d6a0ce6af05350b0e3f (PR 2666).
 
 diff --git a/Docs/MoltenVK_Runtime_UserGuide.md b/Docs/MoltenVK_Runtime_UserGuide.md
 index 9a857a91..8cbe9685 100644

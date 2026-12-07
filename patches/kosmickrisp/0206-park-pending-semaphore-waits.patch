@@ -1,11 +1,12 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: block on the submitted timeline point in pending waits
 
 The Venus queue ring repeatedly yields while the queue submission thread
 publishes a binary semaphore signal. Sleep on a monotonic condition and
 broadcast when the published point advances. Keep GPU completion separate.
-Follows local 0139.
+Apply after 0139.
 
+Upstream: checked against Mesa main 73ea0ee7f9c0.
 
 diff --git a/src/kosmickrisp/vulkan/kk_sync.c b/src/kosmickrisp/vulkan/kk_sync.c
 index 83c1d01..044a1f0 100644

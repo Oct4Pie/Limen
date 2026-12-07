@@ -28,8 +28,8 @@ test "$("$build_python" --version 2>&1)" = "Python 3.14.9" || {
     printf '%s\n' "expected Python 3.14.9, got $("$build_python" --version 2>&1)" >&2
     exit 1
 }
-test "$("$llvm_prefix/bin/llvm-config" --version)" = 23.1.4 || {
-    printf '%s\n' 'KosmicKrisp toolchain requires Homebrew LLVM 23.1.4' >&2
+test "$("$llvm_prefix/bin/llvm-config" --version)" = 23.1.7 || {
+    printf '%s\n' 'KosmicKrisp toolchain requires Homebrew LLVM 23.1.7' >&2
     exit 1
 }
 

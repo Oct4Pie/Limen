@@ -1,19 +1,20 @@
 From: Limen contributors
 Subject: [PATCH] vkd3d: opt into two-frame GPU-completion latency without present wait
 
-Adapt the removal of CPU-progress blocking from upstream
-26961518bd87b36c46a6fbf67c1cdb8efe0310e0
-(https://github.com/HansKristian-Work/vkd3d-proton/commit/26961518bd87b36c46a6fbf67c1cdb8efe0310e0).
-With no present wait, the existing GPU completion waiter returns internal
-semaphore tokens; cap that path at two frames and move frame pacing to the
-wait thread. Never signal completion before GPU completion or permit an
-unbounded queue.
+Adapt the removal of CPU-progress blocking from upstream 26961518bd87.
+That change removes the legacy fallback as part of a larger present-timing
+update. Here the pinned default stays, and LIMEN_VKD3D_OVERLAP=1 enables
+the change per game. With no present wait, the existing GPU completion
+waiter returns internal semaphore tokens; that path is capped at two
+frames and frame pacing moves to the wait thread. Completion is never
+signalled before GPU completion, and the queue stays bounded.
 
-LIMEN_VKD3D_PRESENT_TRACE=1 adds queue/callback/acquire/present timestamps.
-This is a local diagnostic/qualification patch, off by default. It changes
-no shaders or host driver bytes.
+LIMEN_VKD3D_PRESENT_TRACE=1 adds queue/callback/acquire/present
+timestamps. Both are off by default. Runtime only; no shader or host
+driver change.
 
-# codegen-class: runtime-only
+Upstream: https://github.com/HansKristian-Work/vkd3d-proton/commit/26961518bd87b36c46a6fbf67c1cdb8efe0310e0
+Compared with master 00b6ef0575d7.
 
 diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
 index ece3a7e..15c9029 100644

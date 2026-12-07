@@ -1,7 +1,19 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: Opt-in tessellation and geometry shaders through the MSC mesh emulation
 
-Tracks-upstream: none
+With LIMEN_KK_MSC_TESS=1, convert tessellation and geometry pipelines
+through Metal Shader Converter's object/mesh emulation and draw them with
+mesh pipelines. Unsupported shapes (isolines, point mode, several geometry
+streams, unsupported input topologies, point size output and others) stay
+on MSL. Compiler workers are killed past LIMEN_KK_MSC_WORKER_MEMORY_MB
+(default 4096) or a timeout.
+
+The Mesa DXIL hull-shader path recomputes values that depend on the
+invocation ID across a barrier, refuses patch-constant values it cannot
+split, and takes the input control-point count from the pipeline.
+nir_lower_io_array_vars_to_elements_no_indirects leaves indirectly indexed
+arrays unsplit.
+
 
 diff --git a/src/compiler/nir/nir_lower_io_array_vars_to_elements.c b/src/compiler/nir/nir_lower_io_array_vars_to_elements.c
 index dfcf0b3..619d8e0 100644

@@ -1,9 +1,16 @@
-Experimental top-level Position payload transfer, matching captured Zink shaders.
-No merged replacement found. Apply after candidate 0026. Include a standalone
-Position output in the object payload and copy array-valued geometry builtins;
-keep scalar PrimitiveId as an argument. Native fixture
-geometry_position_flat.asm.*. Use with candidate 0028's cache-schema change; do
-not reuse a 0026 cache after changing this compiler. Opt-in, not qualified.
+Experimental top-level Position payload transfer, matching Zink-generated shaders.
+
+Include a standalone Position output in the object payload and copy
+array-valued geometry builtins; scalar PrimitiveId stays an argument.
+Native fixture geometry_position_flat.asm.*. Use with 0028's cache-schema
+change; do not reuse a 0026 cache after changing this compiler.
+
+Opt-in; applied only by the experimental Zink MoltenVK build, after 0026.
+
+Upstream: no merged replacement in Khronos SPIRV-Cross
+aa217aeb6c9f0ace7a0ab233b28807edf45eb165.
+https://github.com/KhronosGroup/SPIRV-Cross/pull/2654 is open; its
+geometry/XFB completeness objections stand.
 
 --- a/External/SPIRV-Cross/spirv_msl.cpp
 +++ b/External/SPIRV-Cross/spirv_msl.cpp

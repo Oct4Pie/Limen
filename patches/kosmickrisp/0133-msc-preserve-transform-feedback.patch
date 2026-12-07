@@ -1,16 +1,20 @@
 Subject: [PATCH] kk: preserve transform feedback when MSC is requested
 Date: Fri, 23 Oct 2026 07:00:00 +0000
 
-Local Limen patch. The common Vulkan NIR preprocessing gathers xfb_info
-before kk_compile_shaders. Do not admit shaders with active transform
-feedback outputs to MSC, which does not implement their capture semantics.
-Use the existing whole-pipeline MSL fallback and strict-mode rejection.
+The common Vulkan NIR preprocessing gathers xfb_info before
+kk_compile_shaders. Do not admit shaders with active transform feedback
+outputs to MSC, which does not implement their capture semantics. Use the
+existing whole-pipeline MSL fallback and strict-mode rejection.
 
 The existing path synthesizes the passthrough geometry stage, lowers XFB
 stores and maintains capture counters. Admission must precede MSC cache
 lookup as well as compilation.
 
-
+Upstream: Mesa !44928 is a draft XFB implementation that depends on
+!44786. Its description documents the compile-time passthrough
+geometry stage for pipelines without application geometry shaders;
+this guard keeps that path.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44928
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c

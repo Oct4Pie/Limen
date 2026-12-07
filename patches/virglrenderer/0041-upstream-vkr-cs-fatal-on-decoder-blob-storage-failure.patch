@@ -5,11 +5,17 @@ Subject: [PATCH] vkr: set CS fatal upon vkr_cs_decoder_get_blob_storage
 
 Part-of: <https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1676>
 
-Limen backport of an upstream virglrenderer hardening commit. Base:
-utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus
-patches 0001-0040. Adaptation: none; the upstream diff applies
-unchanged. --- src/venus/vkr_cs.h | 9 ++++++++- 1 file changed, 8
-insertions(+), 1 deletion(-)
+Backport of an upstream virglrenderer hardening commit. Upstream
+MR:
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1676
+(merged 2026-08-31) Upstream commit:
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/8746136f31c611c0d1f146b3deef2d34133cc4ce
+Upstream state: on main e0a1caf3b147 with no revert, follow-up or
+objection in the MR discussion. Base: utmapp/virglrenderer
+a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches 0001-0040.
+Adaptation: none; the upstream diff applies unchanged. ---
+src/venus/vkr_cs.h | 9 ++++++++- 1 file changed, 8 insertions(+),
+1 deletion(-)
 
 diff --git a/src/venus/vkr_cs.h b/src/venus/vkr_cs.h
 index 04e312dd..dbbc00e6 100644

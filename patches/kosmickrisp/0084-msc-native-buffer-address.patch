@@ -1,30 +1,31 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk, dxil: preserve native buffer addresses through submission directories
 
-Private experimental patch, not for publication. Applies after 0082 and 0083.
+Apply after 0082 and 0083.
 
-Resolve real Vulkan GPU addresses through a submission-owned immutable directory
-of actual BDA-enabled buffer ranges. Translate accesses to public SM6.6 bindless
-raw-buffer operations, preserving non-uniform resource selection, memory-model
-lowering, volatile/coherent access and atomics. Do not reinterpret native pointer
-bits as Dozen descriptor indices. Directory generations, overlapping aliases and
-chunk bounds retain Vulkan address and lifetime semantics.
+Resolve real Vulkan GPU addresses through a submission-owned immutable
+directory of actual BDA-enabled buffer ranges. Translate accesses to public
+SM6.6 bindless raw-buffer operations, preserving non-uniform resource
+selection, memory-model lowering, volatile/coherent access and atomics. Do
+not reinterpret native pointer bits as Dozen descriptor indices. Directory
+generations, overlapping aliases and chunk bounds retain Vulkan address and
+lifetime semantics.
 
-Remove the declaration-only PhysicalStorageBuffer, VulkanMemoryModel and Layer
-exclusions. Cache ABI changes invalidate prior deterministic negative records.
-Qualification remains pending; compiler creation is not an output pass.
+Remove the declaration-only PhysicalStorageBuffer, VulkanMemoryModel and
+Layer exclusions. The cache ABI changes, so earlier deterministic negative
+records are invalidated.
 
-Reviewed merged Dozen BDA work !28028 and current DXIL build work !42577,
-including available discussion. Current Dozen uses its own descriptor-index
-address ABI and cannot consume KosmicKrisp native Metal GPU addresses directly.
-The public DXIL legality table disallows IntToPtr/PtrToInt; the exploratory
-public-converter acceptance of those instructions is not used here.
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/28028
+The public DXIL legality table disallows IntToPtr/PtrToInt, so this patch
+does not rely on the public converter accepting those instructions.
+
+Upstream: Mesa 33bec4b8899759b83ecea265f79b63c51f87478e. Dozen's BDA support
+(merged !28028) uses its own descriptor-index address ABI and cannot consume
+KosmicKrisp's native Metal GPU addresses directly. Related: !42577 (DXIL build
+work). https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/28028
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/42577
 https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html
 https://github.com/microsoft/DirectXShaderCompiler/blob/main/utils/hct/hctdb.py
 https://developer.apple.com/metal/shader-converter/
-
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
 --- a/src/kosmickrisp/vulkan/kk_buffer.c

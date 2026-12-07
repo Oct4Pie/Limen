@@ -1,13 +1,17 @@
 Limen local change: restore upstream asynchronous descriptor-set allocation and
-buffer-view creation. Base: Mesa 26.2 stable
-7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus 0018-0022.
+buffer-view creation.
 
-0018 turned every constructor into a synchronous host round trip to propagate
-creation errors. DXVK allocates descriptor sets per draw: Warframe made ~48,000
-blocking vkAllocateDescriptorSets and ~5,000 vkCreateBufferView calls per second,
-and the guest spent most of each frame asleep in vn_relax. Pool accounting proves
-an allocation fits, which the spec guarantees cannot fail; buffer views fail only
-on host OOM. The rest of 0018 is unchanged. Warframe heavy scene 27 -> ~100 fps.
+0018 makes every constructor a synchronous host round trip to propagate
+creation errors. DXVK allocates descriptor sets per draw, so blocking
+vkAllocateDescriptorSets and vkCreateBufferView calls can leave the guest
+asleep in vn_relax for most of each frame. Pool accounting proves an
+allocation fits, and the spec guarantees such an allocation cannot fail;
+buffer views fail only on host OOM. The rest of 0018 is unchanged.
+
+Base: Mesa 26.2 stable 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus 0018-0022.
+Upstream keeps vkAllocateDescriptorSets async when pool accounting proves
+capacity (!12501, !33966) and creates buffer views async. !42501 (open) is the
+review 0018 follows; this change does not mask fatal ring errors.
 
 --- a/src/virtio/vulkan/vn_buffer.c
 +++ b/src/virtio/vulkan/vn_buffer.c

@@ -1,42 +1,33 @@
 Subject: [PATCH 0212] kk: compute generic vertex root only when consumed, opt in
 
-What: mark generic vertex clamps/base addresses pending after vertex-input,
-stride or buffer changes, and materialize them when the generic graphics root
-is bound. Ordinary MSC draws install their own independent metadata and do
-not consume this generic root. The existing generic-root consumers still get
-the current clamps before upload, including prepasses, unroll, point, GS and
-tessellation paths. Non-MSC draws retain eager calculation.
+Mark generic vertex clamps/base addresses pending after vertex-input,
+stride or buffer changes, and materialize them when the generic graphics
+root is bound. Ordinary MSC draws install their own metadata and do not
+consume this generic root, but every MSC vertex buffer bind recalculates all
+generic per-attribute clamps before msc_vertex_metadata builds the converter
+record. The existing generic-root consumers still get the current clamps
+before upload, including prepasses, unroll, point, GS and tessellation
+paths. Non-MSC draws keep eager calculation.
 
-Why: 0205 deferred uploading the unused generic root, but every MSC vertex
-buffer bind still recalculated all generic per-attribute clamps first. This
-is duplicate CPU work before msc_vertex_metadata builds the converter record.
-No claim about its measured size is made until the isolated switch is run.
+LIMEN_KK_MSC_DEFER_VERTEX_ROOT=1 enables it; default off, and only the
+literal 1 enables it. Apply after 0210. The switch is independent of 0210
+and the 0207/0208 modes. The pending bit belongs to graphics state and is
+cleared by command reset. Vertex dirty-all and meta restoration keep their
+dirty sources; the root consumer flushes pending data even when no new dirty
+bit is present.
 
-Switch: LIMEN_KK_MSC_DEFER_VERTEX_ROOT=1. Default OFF; only literal 1 enables
-it. Apply after 0210. This switch is independent of 0210 and 0207/0208 modes.
-The pending bit belongs to graphics state and is cleared by command reset.
-Vertex dirty-all and meta restoration retain their existing dirty sources;
-the root consumer flushes pending data even when no new dirty bit is present.
+Runtime only; shader output, vertex metadata ABI and cache identity do not
+change. Both paths write the same generic clamp fields before any generic
+graphics-root upload. Only that upload's single caller in kk_bind_gfx_root
+consumes pending graphics-root state; compute root upload is a different
+descriptor state.
 
-Classification: runtime only. Shader output, vertex metadata ABI and cache
-identity do not change. The baseline and candidate write the same generic
-clamp fields before any generic graphics-root upload. Only that upload's
-single caller in kk_bind_gfx_root consumes pending graphics-root state;
-compute root upload is a different descriptor state.
-
-The open KK list, 12 recently updated merged KK MRs and feature wish list
-#14209 contain no corresponding MSC-only lazy generic-root fix. The MSC
-consumer is a local Limen path.
-https://gitlab.freedesktop.org/mesa/mesa/-/commit/afcfe21a2b90a78192e944777e0c9d3797d0af31
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests?scope=all&state=opened&search=kk%3A
-https://gitlab.freedesktop.org/mesa/mesa/-/issues/14209 Read public review
-discussions of !45831 (vertex prologs), !46361 (ICBs), !46247 (barriers),
-and !46515 (render-pass stitching). This runtime metadata change does not
-duplicate those projects or revive rejected runtime format decoding. The
-human submitter must review the code and write any published prose
-personally.
-
----
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9. Upstream: no
+corresponding lazy generic-root fix in Mesa main afcfe21a2b90, open or
+recently merged kk: MRs, or wish list #14209. The MSC consumer is local.
+This does not duplicate !45831 (vertex prologs), !46361 (ICBs), !46247
+(barriers) or !46515 (render-pass stitching), and does not revive the
+runtime format decoding rejected in !45831. ---
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -183,6 +183,7 @@

@@ -1,13 +1,18 @@
 Fail pipelines whose vertex input Metal's vertex-descriptor validation would abort on.
 
+Undescribed bindings or no bindings fail with VK_ERROR_INITIALIZATION_FAILED
+instead of a null dereference or Metal assertion. The mesh-pipeline hunk sits
+elsewhere because this tree lacks steamac's instance-rate divisor loop, and it
+also releases the descriptor on that error path. Reproducer: steamac
+repro/vertex_input.c.
+
 From fxgl/steamac 6ef3992, Apache-2.0, author line "steamac <steamac@localhost>":
 https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0026-Reject-vertex-input-that-Metal-s-vertex-descriptor-v.patch
-(2026-10-05) Original authorship is unverified; preserve the upstream source attribution.
-Rebased onto Limen UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038. The mesh-pipeline
-hunk was re-placed (our tree lacks steamac's instance-rate divisor loop) and also releases the
-descriptor on that error path. Undescribed bindings or no bindings now fail with
-VK_ERROR_INITIALIZATION_FAILED instead of a null dereference or Metal assertion. Repro: steamac
-repro/vertex_input.c. No upstream fix found.
+(2026-10-05) Original authorship is unverified; preserve the upstream source
+attribution. Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038.
+Upstream: no fix in KhronosGroup/MoltenVK 5189f8de, KhronosGroup/SPIRV-Cross 300681bb,
+utmapp/MoltenVK geometry-shaders 0790efd5 or utmapp/SPIRV-Cross geometry-shaders
+939b40b3.
 
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
 index 9ec7d88..6329175 100644

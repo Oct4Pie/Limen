@@ -1,3 +1,20 @@
+Subject: [PATCH] kk: compile MSC stages in an isolated worker process
+
+Run DXIL conversion and Metal Shader Converter compilation in a helper
+process, bin/limen-msc-compile-worker beside the driver's lib directory,
+one per compiling thread, connected by pipes. The parent sends the stage,
+multisample state, descriptor set layouts, push-constant ranges and
+serialized NIR. The worker returns an encoded cache record or the
+rejection reason and diagnostic, and the parent stores successful results
+in its MSC cache. A lost worker, a timeout or a malformed response retires
+the worker and the stage falls back to MSL.
+
+Push-constant loads take their range from the stage's push-constant
+layout. A missing layout or a load outside it is rejected with "invalid or
+missing push constant layout".
+
+LIMEN_KK_MSC_WORKER_TEST_CRASH=1 and LIMEN_KK_MSC_WORKER_TEST_PUSH_RANGE
+are test hooks.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 --- a/src/kosmickrisp/vulkan/kk_msc.m

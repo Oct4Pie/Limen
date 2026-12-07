@@ -1,5 +1,7 @@
 #!/bin/sh
 # Verify a sealed guest image exactly as the guest probe will consume it.
+# It checks the image itself: a hash of the host staging directory doesn't
+# show that the same bytes and links reached ext4.
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)

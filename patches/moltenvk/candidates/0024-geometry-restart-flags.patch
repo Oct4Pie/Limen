@@ -1,13 +1,19 @@
-Subject: [LOCAL CANDIDATE] Respect disabled restart in geometry index reads
+Subject: [LOCAL EXPERIMENT] Respect disabled restart in geometry index reads
 
-Apply after canonical patches and 0023. Keep the DrawInfo ABI unchanged:
-indexed bit 0 selects index reads, bit 1 enables restart, bit 2 retains UINT8
-identity after the bind-time widening. Disabled restart must preserve maximum
-index values as vertices, including UINT8 widened to 0xffff. Invalidate
-previous generated geometry code with cache UUID tag 4c4d0002. Local only;
-user rewrites/submits. No MoltenVK AI rule found; SPIRV-Cross allows reviewed
-AI assistance. This does not implement geometry strip restart segmentation,
-first/base vertex or indirect geometry drawing.
+With restart disabled, maximum index values stay vertices, including UINT8
+indices widened to 0xffff. The DrawInfo ABI is unchanged: indexed bit 0
+selects index reads, bit 1 enables restart and bit 2 keeps the UINT8
+identity after bind-time widening. Cache UUID tag 4c4d0002 invalidates
+previously generated geometry code.
+
+Geometry strip restart segmentation, first/base vertex and indirect
+geometry draws are not implemented. Opt-in; apply after the patches in
+patches/moltenvk and 0023.
+
+Upstream: checked UTM main
+8961682137e3db280100bb7b2b2645153610e560; Khronos main
+fae55a18779ee59da2cc5373a367a0282779c171 lacks this
+mesh path.
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 index ea656405..8087982b 100644

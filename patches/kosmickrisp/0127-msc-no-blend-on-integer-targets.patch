@@ -1,21 +1,17 @@
 Subject: [PATCH] kk: do not enable Metal blending on non-blendable MSC targets
 
 The MSC graphics path programs Metal fixed-function blending straight from
-the Vulkan colour blend state. Metal.framework rejects a render pipeline
+the Vulkan colour blend state. Metal.framework aborts on a render pipeline
 descriptor that enables blending on a pixel format without blend support
-(MTLPixelFormatR32Uint and the other integer formats) with an abort, also in
-release builds without the API validation layer.
+(MTLPixelFormatR32Uint and the other integer formats), also in release
+builds without the API validation layer.
 
 Vulkan does not define blending for integer attachments, and the MSL path
-already writes them unblended (nir_lower_blend). Disable Metal blending when
-the attachment format lacks Metal blend support or is pure integer.
+already writes them unblended (nir_lower_blend). Disable Metal blending
+when the attachment format lacks Metal blend support or is pure integer.
 
-Reproducer: Detroit: Become Human demo Fossilize pipeline 0x0f5e046574f1cf2e
-(R32_UINT + R8_UNORM render pass, blendEnable=1 ONE/ZERO/ADD on RT0); 24
-Detroit pipelines share that render pass.
-
-
-
+Reproducer: a pipeline with an R32_UINT + R8_UNORM render pass and
+blendEnable=1 ONE/ZERO/ADD on RT0.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

@@ -14,8 +14,8 @@
  		}
  
 +		// A dock must anchor to the monitor, not its own reserved work area.
-+		// Debian's resize patch also shadowed the member with a local variable;
-+		// update_dimensions then continued using the startup geometry forever.
++		// Debian's resize patch shadows the member with a local variable, which
++		// would leave update_dimensions on the startup geometry.
 +		void update_monitor_geometry (Gdk.Screen screen)
 +		{
 +			int monitor = find_monitor_number (screen, controller.prefs.Monitor);

@@ -1,10 +1,10 @@
 #!/bin/sh
 # Compile synthetic or caller-supplied geometry SPIR-V through the built
 # converter and MoltenVK. `--draw` additionally checks three distinct XFB
-# records; it is a native point-geometry diagnostic, not a complete XFB
-# qualification.
+# records. It is a native point-geometry diagnostic and doesn't cover XFB as
+# a whole.
 # --four-buffers adds separate-output fixtures; --probe-unadvertised bypasses
-# the capability gate for implementation research only. --pause-resume and
+# the capability gate for driver development only. --pause-resume and
 # --append-draw also work as legal single-buffer regressions.
 #
 # Usage: check-moltenvk-geometry [GEOMETRY_SPIRV] [--draw] [--triangles] [--separate-inputs] [--counter] [--separate-counters] [--capacity] [--indirect-byte-count] [--builtin-input] [--geometry-only]

@@ -1,3 +1,8 @@
+Subject: [PATCH] kk: compute vertex buffer clamps in 64 bits
+
+kk_calculate_vbo_clamp() takes the buffer size as uint64_t and computes the
+offset plus element size in 64 bits, so ranges above 4 GiB are not
+truncated. The resulting element count saturates at UINT32_MAX.
 
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c

@@ -1,5 +1,13 @@
-Subject: msc failure capture
+Subject: kk: capture failed MSC compilations
 
+When LIMEN_KK_MSC_DUMP_DIR names an absolute directory under a
+limen-diagnostics/ path, vk_nir keeps each shader's SPIR-V, entry point
+and specialization data with the NIR, and the MSC path records every stage
+it compiles. A record (failure.json, shader.spv, source.bin) holds the
+cache key, stage, push-constant ranges, descriptor set layouts, converter
+SHA-256 and failure reason. It is written before compiling and removed on
+success, so a compile that never returns leaves an incomplete record.
+Directories are created with mode 0700. Other directories are refused.
 
 diff --git a/src/compiler/nir/nir.h b/src/compiler/nir/nir.h
 --- a/src/compiler/nir/nir.h

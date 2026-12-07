@@ -1,13 +1,12 @@
 From: Yiwei Zhang <zzyiwei@chromium.org>
 Subject: [PATCH] venus: backport selected fixes from Mesa !45503
 
+Backport selected commits from Mesa !45503 onto Mesa 26.2.4, keeping the
+synchronous host-error handling from 0013, 0017 and 0018.
+
+Base: Mesa 26.2.4 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b
 Upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45503
-Reviewed head: 9b4f7a6ae8ae51b5f80b872c0b3cbb31168a045e
-Reviewed state: open, acknowledged; not merged
-Guest base: Mesa 26.2.4, 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b
-Local integration: preserve 0013/0017/0018 synchronous host-error handling.
-
-
+Upstream-head: 9b4f7a6ae8ae51b5f80b872c0b3cbb31168a045e (open, acknowledged)
 
 Selected upstream commits (original author: Yiwei Zhang <zzyiwei@chromium.org>):
   7f693f1e16a602323525eb6dd8b0c470dfde7f97 venus: fix pWaitDstStageMask when dropping imported semaphores
@@ -34,7 +33,6 @@ Selected upstream commits (original author: Yiwei Zhang <zzyiwei@chromium.org>):
     Authored: 2026-10-21T16:33:52.000-07:00
   9b4f7a6ae8ae51b5f80b872c0b3cbb31168a045e venus: be conservative about maxImageDimension2D for wsi purpose
     Authored: 2026-10-22T13:24:20.000-07:00
-
 ---
 diff --git a/src/virtio/vulkan/vn_buffer.c b/src/virtio/vulkan/vn_buffer.c
 index ff9a5a94bb22373142358d4657cc6179c09c9b13..b784b3f08f2d27049503bc47e058c73ceb522b9f 100644

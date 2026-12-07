@@ -1,21 +1,20 @@
-From: Limen build integration <limen@example.invalid>
+From: Limen contributors
 Subject: [PATCH] neptune: make LLVM-mingw ARM64EC builds target-aware
 
-LLVM-mingw's ARM64EC target deliberately retains the x86-64 compatibility
-predefines expected by Windows headers, but identifies its native execution
-architecture with `__arm64ec__`. Mesa's architecture detector consequently
-selected SSE helpers and tried to compile x86 intrinsics for ARM64EC.
+LLVM-mingw's ARM64EC target keeps the x86-64 compatibility predefines that
+Windows headers expect, and identifies its native execution architecture
+with `__arm64ec__`. Mesa's architecture detector therefore selects SSE
+helpers and tries to compile x86 intrinsics for ARM64EC.
 
 Keep the compiler's compatibility macros intact for system headers; teach
 Mesa's own detector and Neptune's x86-specific ring checks that
-`__arm64ec__` is AArch64 and not x86-64. Also include the standard definition
-of `NULL` where its inline helper uses it. The ring head stays const during
-normal use but receives its required one-time initialization through an
-explicit mutable view of the newly allocated shared mapping.
+`__arm64ec__` is AArch64 and not x86-64. Also include the standard
+definition of `NULL` where its inline helper uses it. The ring head stays
+const during normal use but receives its required one-time initialization
+through an explicit mutable view of the newly allocated shared mapping.
 
-The Limen DXMT lane is D3D10/11-only. Make the unused Neptune D3D12
-module optional so this build does not pull unrelated D3D12 code into the
-artifact set.
+Limen's DXMT path is D3D10/11 only. Make the Neptune D3D12 module optional
+so the build does not pull unrelated D3D12 code into the artifact set.
 
 ---
 meson.options                 |  6 ++++++
@@ -25,7 +24,6 @@ meson.options                 |  6 ++++++
  src/virtio/neptune/nptunix/nptunix_pe.c | 2 +-
  src/virtio/neptune/npt_ring.c |  8 ++++----
  6 files changed, 29 insertions(+), 22 deletions(-)
-
 
 diff --git a/meson.options b/meson.options
 --- a/meson.options

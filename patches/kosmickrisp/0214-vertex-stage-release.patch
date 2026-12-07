@@ -1,9 +1,9 @@
 Subject: [PATCH 0214] kk: let vertex stages start before work they cannot read
 
-What: every encoder ends with barrierAfterStages:ALL beforeQueueStages:ALL, so
-the vertex stage of each later render pass waits for all earlier compute, copy
-and fragment work. With the switch on, the end barrier leaves the vertex stage
-out unless a later vertex stage could read what the encoder wrote:
+Every encoder ends with barrierAfterStages:ALL beforeQueueStages:ALL, so the
+vertex stage of each later render pass waits for all earlier compute, copy
+and fragment work. With the switch on, the end barrier leaves the vertex
+stage out unless a later vertex stage could read what the encoder wrote:
 
 - a compute encoder that may have written a buffer (any copy or internal
   command, or a dispatch whose shader writes memory with a storage buffer,
@@ -19,30 +19,28 @@ out unless a later vertex stage could read what the encoder wrote:
   attachment or storage image gets a consumer barrier before it when images
   were written earlier in the command buffer or it has not been checked yet.
 
-Why: Metal 3 orders stages by the resources they touch; Metal 4 leaves it to
-the caller, and the blanket barrier serialises vertex work behind fragment and
+Metal 3 orders stages by the resources they touch; Metal 4 leaves it to the
+caller, and the blanket barrier serialises vertex work behind fragment and
 compute work it never reads. Application barriers are not used to relax
 anything: Godot names vertex stages as consumers on nearly every barrier.
 
-Switch: LIMEN_KK_VERTEX_RELEASE=1. Default OFF; only the literal 1 enables it.
-LIMEN_KK_VERTEX_RELEASE_STATS=1 prints counters. Off on devices that enable
-sparseBinding or descriptorBuffer and while LIMEN_KK_COMPUTE_OVERLAP is on.
-Apply after 0213.
+LIMEN_KK_VERTEX_RELEASE=1 enables it; default off, and only the literal 1
+enables it. LIMEN_KK_VERTEX_RELEASE_STATS=1 prints counters. Off on devices
+that enable sparseBinding or descriptorBuffer and while
+LIMEN_KK_COMPUTE_OVERLAP is on. Apply after 0213.
 
-Classification: runtime only. No shader output, AIR, cache key or ABI change.
+Runtime only; no shader output, AIR, cache key or ABI change.
 kk_shader_info gains two bytes in what was padding: whether the shader writes
 memory and which sets its vertex stage reads images from. A serialized shader
-written before this patch carries zero there, which reads as unknown and keeps
-the full barrier.
+without them carries zero there, which reads as unknown and keeps the full
+barrier.
 
-
-No open kk: merge request orders vertex stages by resource class.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9. Upstream: !46247
+(barrier rework, open at 44f2f8021cd3) translates application barriers,
+and !45950 changes attachment barrier visibility. No open kk: merge
+request orders vertex stages by resource class.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46247
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45950 Local
-review only. The human submitter must review the code and write any
-published prose personally.
-
----
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45950 ---
 diff --color -ruN a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c

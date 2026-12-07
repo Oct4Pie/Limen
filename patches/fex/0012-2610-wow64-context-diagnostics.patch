@@ -1,13 +1,9 @@
-Reference-commit: 5285020de0b30dbdae7b44d0d83541af2d13d002
-
 Subject: [LOCAL ONLY] FEX 2610: opt-in WoW64 context diagnostics
 
-Based on FEX-2610 14c92681f4d62cf84d901460e0358de09c8847a7.
-Diagnostic only; no CPU or exception semantics change.
-Enabled by LIMEN_FEX_CONTEXT_TRACE.
+Log WoW64 context changes when LIMEN_FEX_CONTEXT_TRACE is set.
+Diagnostic only; CPU and exception semantics are unchanged.
 
-
-
+Base: FEX-2610 14c92681f4d62cf84d901460e0358de09c8847a7.
 
 diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
 index 8c6b7f7..403bd28 100644

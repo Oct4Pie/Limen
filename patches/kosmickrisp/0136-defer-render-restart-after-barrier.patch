@@ -1,16 +1,17 @@
 From: Limen contributors
 Subject: [PATCH] kk: defer render-encoder restart after a splitting barrier
 
-A splitting barrier must finish the current encoder and store its attachments,
-but it does not itself issue render work. Restart lazily through the existing
-need_to_start_render_pass path, as compute transitions and dynamic render-pass
-changes already do. This avoids empty replacement encoders for consecutive
-barriers and for a barrier followed by compute work or EndRendering.
+A splitting barrier must finish the current encoder and store its
+attachments, but it does not itself issue render work. Restart lazily
+through the existing need_to_start_render_pass path, as compute
+transitions and dynamic render-pass changes already do. This avoids empty
+replacement encoders for consecutive barriers and for a barrier followed
+by compute work or EndRendering.
 
-Keep the initial BeginRendering eager: attachment load clears are work even
-when there is no draw. Keep forced attachment stores and the existing
-end-encoder ALL-to-ALL barrier unchanged. This does not remove a required
-dependency or coalesce encoders containing draws.
+Keep the initial BeginRendering eager: attachment load clears are work
+even when there is no draw. Forced attachment stores and the end-encoder
+ALL-to-ALL barrier are unchanged. No required dependency is removed and
+encoders containing draws are not coalesced.
 
 ---
  src/kosmickrisp/vulkan/kk_cmd_buffer.c | 7 ++++++-

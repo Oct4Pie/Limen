@@ -1,8 +1,14 @@
-Reject a null pipeline at the Venus command boundary before the native call.
-Nonzero failed/unknown IDs already fail decoder validation (local 0025).
-Synchronous creation returns a literal zero ID, which lookup allows for nullable
-Vulkan arguments; vkCmdBindPipeline has no such allowance. Mark this context
-fatal instead of passing NULL to vk_common_CmdBindPipeline. Local only.
+Venus: reject a null pipeline at the command boundary before the native call
+
+Synchronous creation returns a literal zero ID for a failed pipeline,
+and lookup allows zero for nullable Vulkan arguments; vkCmdBindPipeline
+has no such allowance. Mark the context fatal instead of passing NULL to
+vk_common_CmdBindPipeline. Nonzero failed or unknown IDs already fail
+decoder validation (0025).
+
+Upstream: main 07a5bc398dfffdc36ad20a3476348753aa10a322
+vkr_command_buffer.c still forwards it; !568, !890 and !1045 reviewed,
+and pipeline/object MR searches show no replacement.
 
 --- a/src/venus/vkr_command_buffer.c
 +++ b/src/venus/vkr_command_buffer.c

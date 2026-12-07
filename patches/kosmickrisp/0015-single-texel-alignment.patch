@@ -1,4 +1,16 @@
-Limen local candidate; Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Subject: kk: single texel alignment for texel buffer views
+
+Metal requires buffer-backed textures at 16-byte offsets. Create the view's
+texture at the aligned offset below it and store the texel offset and count
+in the descriptor. Descriptor lowering adds the offset to buffer image and
+texel fetch coordinates, maps out-of-range coordinates out of bounds, and
+answers size queries from the count. Advertise
+storageTexelBufferOffsetSingleTexelAlignment and
+uniformTexelBufferOffsetSingleTexelAlignment.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 Upstream: no matching work
+in Mesa kk: MRs or issue #14209.
+https://gitlab.freedesktop.org/mesa/mesa/-/issues/14209
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
 index 3a0aa03..83c2419 100644

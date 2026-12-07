@@ -1,22 +1,30 @@
-Limen local fix: upgrade lean shaders before recording late emulation use. Base: Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9 plus local patches through 0141.
+kk: upgrade lean shaders before recording late emulation use.
 
-Retain serialized stage NIR, descriptor layouts, robustness, push ranges and
-final graphics state. Decode NIR only for the one-time complete upgrade; do not
-keep full NIR trees alive for every application pipeline. A late custom-border/min-max sampler or minLOD view upgrades the original
-pipeline's retained, mutex-protected variant to complete emulation before a new
-draw or dispatch. Keep the original PSO alive for already recorded work. GPL
-clones share recipe ownership; destruction releases both complete variants and
-retained inputs. Update-after-bind layouts compile complete emulation upfront,
-since legal descriptor updates after recording cannot change an encoded PSO.
-Normal descriptor updates which would affect existing recorded uses invalidate
-those command buffers; no replay or unbounded command retention is introduced.
+Keep serialized stage NIR, descriptor layouts, robustness, push ranges and
+final graphics state. Decode NIR only for the one-time complete upgrade;
+full NIR trees are not kept alive for every application pipeline. A late
+custom-border/min-max sampler or minLOD view upgrades the original
+pipeline's retained, mutex-protected variant to complete emulation before
+a new draw or dispatch. The original PSO stays alive for already recorded
+work. GPL clones share recipe ownership; destruction releases both
+complete variants and retained inputs. Update-after-bind layouts compile
+complete emulation upfront, since legal descriptor updates after
+recording cannot change an encoded PSO. Normal descriptor updates that
+would affect existing recorded uses invalidate those command buffers; no
+replay or unbounded command retention is added.
 
-Capture the emulation mask once for the cache key, worker request and diagnostic
-dump, fixing the object-creation race between key construction and serialization.
-Lean remains opt-in pending final integrated CTS and default-route qualification.
-The full-emulation override LIMEN_KK_MSC_LEAN=0 remains available.
+Capture the emulation mask once for the cache key, worker request and
+diagnostic dump, which closes the object-creation race between key
+construction and serialization. Lean stays opt-in; LIMEN_KK_MSC_LEAN=0
+selects full emulation.
 
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0141. Upstream:
+no MSC path upstream. Vulkan descriptor lifetime rules require complete emulation for
+update-after-bind layouts.
+https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html
+https://docs.vulkan.org/refpages/latest/refpages/source/VkDescriptorBindingFlagBits.html
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/21967#note_1833535
 --- a/src/kosmickrisp/vulkan/kk_msc.h
 +++ b/src/kosmickrisp/vulkan/kk_msc.h
 @@ -48,7 +48,7 @@

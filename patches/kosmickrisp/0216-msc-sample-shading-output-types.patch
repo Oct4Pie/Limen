@@ -1,5 +1,12 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: Admit more MSC sample-shaded and integer-target fragment shaders
+
+Retype fragment outputs whose base type differs from their colour
+attachment's (float, uint or sint) and convert the stored values, so those
+shaders can use the converter. The retype mask joins the converter key and
+the worker request. Sample-shaded fragment shaders are also admitted with
+pipelineStatisticsQuery enabled and with dynamic topology when topology is
+restricted; those that export stencil stay on MSL.
 
 Tracks-upstream: none
 

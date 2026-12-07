@@ -71,7 +71,7 @@ git -C "$source_dir" apply "$staging_patch"
 neutral_identity=$({
     printf '%s\n' "$revision" "$llvm_version"
     xcrun --sdk macosx --show-sdk-version
-    shasum -a 256 "$0" "$staging_patch" "$project_dir/scripts/lib/public-build-env" \
+    python3 "$project_dir/tools/patch_identity.py" "$0" "$staging_patch" "$project_dir/scripts/lib/public-build-env" \
         "$project_dir/scripts/lib/neutral-native-workspace" | awk '{print $1}'
 } | shasum -a 256 | awk '{print $1}')
 trap limen_remove_neutral_workspace EXIT
@@ -121,17 +121,19 @@ printf '%s\n' "DXMT revision: $actual_revision"
 printf '%s\n' "LLVM version: $llvm_version"
 file "$artifact"
 shasum -a 256 "$artifact"
-python3 - "$install_dir/build.lock" "$revision" "$staging_patch" "$artifact" "$llvm_version" <<'PY'
+python3 - "$install_dir/build.lock" "$revision" "$staging_patch" "$artifact" "$llvm_version" "$project_dir/tools" <<'PY'
 import hashlib
 import json
 from pathlib import Path
 import sys
-output, revision, patch, artifact, llvm = sys.argv[1:]
+output, revision, patch, artifact, llvm, tools = sys.argv[1:]
+sys.path.insert(0, tools)
+import patch_identity
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 Path(output).write_text(json.dumps({
     'source': 'https://github.com/utmapp/dxmt', 'revision': revision,
-    'patch': Path(patch).name, 'patch_sha256': sha(patch),
+    'patch': Path(patch).name, 'patch_sha256': patch_identity.sha256(patch),
     'architecture': 'arm64', 'llvm': llvm,
     'artifact_sha256': sha(artifact),
 }, indent=2) + '\n')

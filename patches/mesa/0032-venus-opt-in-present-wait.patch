@@ -1,11 +1,14 @@
 From: Limen contributors
-Subject: [PATCH] venus: permit process-local present-wait qualification
+Subject: [PATCH] venus: permit a process-local present-wait opt-in
 
-Keep 0003's default extension policy. LIMEN_VENUS_PRESENT_WAIT=true opts
-one process into the upstream WSI contract for Xwayland/labwc testing.
-The app's catalogue owns per-title selection; a host shell cannot set it.
-This changes no host shader generation or signed KK bytes.
+Keep the default extension policy from 0003. LIMEN_VENUS_PRESENT_WAIT=true
+opts one process into the upstream WSI present-wait contract on
+Xwayland/labwc. The app's catalogue selects it per title; a host shell
+cannot set it. This changes no host shader generation or signed
+KosmicKrisp bytes.
 
+Upstream: related Mesa !45227, !45575 and !45915. This is local policy
+and not proposed upstream.
 
 # codegen-class: runtime-only
 

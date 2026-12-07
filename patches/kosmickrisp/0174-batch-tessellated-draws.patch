@@ -1,21 +1,18 @@
 From: Limen contributors
 Subject: [PATCH] kk: batch tessellated multi-draws so one render pass serves several
 
-Each draw of a tessellated multi-draw ran its tessellation compute and then
-its draw, so every draw ended the render encoder and stored and reloaded the
-attachments (upstream !43697 accepts this split). RE4 issues about 270
-tessellated multi-draws per 5 s with about 100 draws each, about 36,000
-render pass breaks per 5 s.
+Each draw of a tessellated multi-draw runs its tessellation compute and then
+its draw, so every draw ends the render encoder and stores and reloads the
+attachments (upstream !43697 accepts this split).
 
 Run the tessellation compute of up to LIMEN_KK_TESS_BATCH draws (default 8,
-1 restores the old order, at most 64) first, then draw them in one render
+1 restores per-draw order, at most 64) first, then draw them in one render
 encoder. Poly heap allocations already accumulate between resets and each
 draw gets its own grids, draw arguments and per-draw data, so only the heap
 has to hold the batch: it grows from 128 to 512 MB while batching. GS,
-polygon-point and MSC vertex paths keep the per-draw order. Counts batches,
+polygon-point and MSC vertex paths keep the per-draw order. Count batches,
 batched draws and the heap high-water mark (read at each heap reset) through
 0172. No shader codegen change.
-
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 index 4740131..3c80ffc 100644

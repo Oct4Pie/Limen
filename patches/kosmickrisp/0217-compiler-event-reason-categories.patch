@@ -1,5 +1,10 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: Report specific MSC fallback categories in compile events
+
+Map each converter fallback reason in LIMEN_SHADER_COMPILE events to a
+category (sample shading, resource emulation, vertex input, descriptor
+layout, conversion, Metal pipeline and others) instead of only worker,
+transform feedback, unsupported and other.
 
 Tracks-upstream: none
 

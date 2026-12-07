@@ -1,31 +1,32 @@
 From: Limen contributors
 Subject: [PATCH] kk: unroll direct draws' indices in a raster-disabled vertex draw
 
-Local patch. Applies after 0184.
+Apply after 0184.
 
 Last-vertex provoking draws with flat fragment inputs, triangle fans and
 promoted indices go through kk_unroll_geometry(), a compute dispatch that
-ends the render encoder. Guest Chromium (GL through Zink) hit this ~1,400
-times a second in MotionMark: 8,479 unroll_flatshade compute interrupts per
-6 s, each reloading the pass. For direct single draws whose only unroll
-reasons are vertex order, fans or index promotion, write the uint32 list
-indices from a raster-disabled vertex draw inside the same render encoder,
-then a vertex-to-vertex barrier, following 0181's in-pass pattern, and
-rebind only the vertex pipeline. Small non-indexed draws (up to 4,096
-indices) have a fixed vertex order, so the CPU writes their indices while
-recording with no GPU work. Indexed outputs are reused for identical
+ends the render encoder and reloads the pass. For direct single draws whose
+only unroll reasons are vertex order, fans or index promotion, write the
+uint32 list indices from a raster-disabled vertex draw inside the same
+render encoder, then a vertex-to-vertex barrier, following 0181's in-pass
+pattern, and rebind only the vertex pipeline. Small non-indexed draws (up to
+4,096 indices) have a fixed vertex order, so the CPU writes their indices
+while recording with no GPU work. Indexed outputs are reused for identical
 inputs within one render encoder until the next barrier: Vulkan requires a
 barrier before index data written in the command buffer is read, and a new
-encoder needs its own synchronization. The index
-mapping is poly_unroll_geometry()'s (poly/prim.h) without restart.
+encoder needs its own synchronization. The index mapping is
+poly_unroll_geometry()'s (poly/prim.h) without restart.
+
 Robustness, restart, indirect, multi-draw, tessellation, geometry, polygon
 point, multiview and pipeline-statistics draws keep the compute unroll.
 Points never need provoking-vertex unroll. No game shader code, ABI or
 cache identity changes. LIMEN_KK_UNROLL_VERTEX=0 and
-LIMEN_KK_UNROLL_VERTEX_APPS=<hash>=0|1 select the old path.
+LIMEN_KK_UNROLL_VERTEX_APPS=<hash>=0|1 select the compute path.
 
-
----
+Upstream: Mesa main f2ccbe6bf47 unrolls flat-shaded last-vertex draws with
+compute (requires_unroll_flatshade); !43697 points unroll and tessellation
+toward in-pass vertex/mesh stages.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697 ---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index 296a062..11c3c6a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c

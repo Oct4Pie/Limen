@@ -46,15 +46,15 @@ test "$display_height" -ge 240 && test "$display_height" -le 4320 || {
 }
 kernel="$project_dir/build/boot/linux-6.18.52-4k/Image"
 initrd="$project_dir/build/boot/alpine-3.24.2/initramfs-limen"
-# Deliberately the player disk: this smoke test exists to prove the desktop
-# people actually get still boots. Running it on the dev disk would validate
-# an image no user ever sees.
+# Boot the player disk, the desktop people actually get, not the dev disk.
 source_disk=${LIMEN_LINUX_SHELL_SOURCE_DISK:-"$project_dir/build/guest/runtime-root.ext4"}
 binary="$CARGO_TARGET_DIR/release/limen-vmm"
 renderer_dir="$project_dir/build/upstream/virglrenderer/build-limen"
 server="$renderer_dir/server/virgl_render_server"
 lib_dir="$renderer_dir/src"
-# Keep each run's disposable disk, logs and captures separate.
+# Keep each run's disposable disk, logs and captures separate.  A caller may
+# select a fresh result directory, but it must remain under the project
+# results root so this harness can never clean an arbitrary path.
 if test "$desktop_backend" = x11; then
     default_log_dir="$project_dir/build/results/linux-shell-smoke-$graphics_profile"
 else

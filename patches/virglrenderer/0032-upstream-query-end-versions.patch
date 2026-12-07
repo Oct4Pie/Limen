@@ -1,6 +1,8 @@
 Subject: neptune: adopt upstream End-based query versions
 
-Carry the paired host/guest commits together.
+Carry the paired host and guest commits together.
+
+Upstream: https://github.com/utmapp/virglrenderer/commit/211dd05199cae9ba073a7e325d0f3796e300d235
 
 diff --git a/src/neptune/npt_feedback.c b/src/neptune/npt_feedback.c
 --- a/src/neptune/npt_feedback.c

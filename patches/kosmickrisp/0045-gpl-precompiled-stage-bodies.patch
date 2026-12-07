@@ -1,6 +1,15 @@
-Reference-commit: 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a
+Subject: kk: compile graphics library stages as Metal binary functions
 
+Teach the MSL backend to emit a vertex or fragment stage as a body function
+that exchanges inputs and outputs through arrays, plus a wrapper that calls
+the bodies through visible function tables. Fragment interpolation runs
+through helper callbacks, and implicit-LOD samples in fragment bodies use
+explicit gradients. Add load_gpl_output_kk for reading body outputs.
 
+The bridge compiles bodies into pipeline-independent MTL4 binary functions,
+links them into a render pipeline with dynamic linking, and caches wrapper
+libraries per compiler (256 entries, 16 MiB). Wrapper and body requests
+and failures log LIMEN_GPL lines to stderr.
 
 diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c
 index ee14c084..803a2789 100644

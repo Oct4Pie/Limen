@@ -1,13 +1,14 @@
-From: Limen local patches
+From: Limen contributors
 Subject: [PATCH] neptune: index feedback entries by host object
 
-Avoid walking every registered query on End/Signal. Resolve host objects at
-registration, retry only unresolved creates, and keep pointer reuse safe.
-Add a backend-independent regression with 10,000 queries and lifecycle cases.
+Avoid walking every registered query on End/Signal. Resolve host objects
+at registration, retry only unresolved creates, and keep pointer reuse
+safe. Add a backend-independent regression test with 10,000 queries and
+lifecycle cases.
 
-No matching upstream fix found.
+Upstream: no matching fix in virglrenderer !1627 or its public
+discussion; utmapp macos-next still scans.
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1627
-
 ---
 diff --git a/src/neptune/npt_feedback.c b/src/neptune/npt_feedback.c
 --- a/src/neptune/npt_feedback.c

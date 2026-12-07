@@ -1,15 +1,20 @@
-From: Limen local patch
+From: Limen contributors
 Subject: [PATCH] venus: clamp memory heaps to the Mac's graphics memory budget
 
 On Apple silicon the guest's RAM and the host GPU's memory are one pool.
-The host app passes the player's budget as the kernel argument
+KosmicKrisp reports Metal's recommendedMaxWorkingSetSize (5.33 GiB on an
+8 GB Mac) as the device heap, so DXVK, VKD3D-Proton and Zink size texture
+and streaming budgets as if that memory were free on top of the guest's own
+RAM, which can push an 8 GB Mac into several GB of swap. The host app
+passes the player's budget as the kernel argument
 limen.graphics_memory_mib=N; heaps above it are reduced and
 VK_EXT_memory_budget budgets stay within the reduced heap. Absent or
 malformed values leave the heaps unchanged.
 
-Limen-specific (kernel argument), not proposed.
-
----
+Upstream: Mesa main (f5cb8ee0) and Venus/KosmicKrisp merge requests have no
+heap-size override; Venus exposes EXT_memory_budget only with
+VN_DEBUG=mem_budget. Limen-specific (kernel argument) and not proposed
+upstream. ---
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
 index 17d1e1b..708fe32 100644
 --- a/src/virtio/vulkan/vn_physical_device.c

@@ -23,7 +23,7 @@ test "$actual" = "$expected" || {
 }
 
 input_hash=$(
-    { shasum -a 256 \
+    { python3 "$project_dir/tools/patch_identity.py" \
         "$archive" \
         "$project_dir/tools/linux-kernel-builder/Dockerfile" \
         "$project_dir/tools/linux-kernel-builder/debian.sources" \

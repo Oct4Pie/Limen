@@ -1,13 +1,15 @@
-Limen local fix: back MSC descriptor-set tables with one device arena. Base: Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9 plus builder patches through 0137.
+kk: back MSC descriptor-set tables with one device arena.
 
-kk_msc_set_init allocated a Metal buffer per descriptor set for a table of a few
-dozen bytes. DXVK allocates tens of thousands of sets per second; each buffer
-cost a heap creation and a residency-set update under a device mutex. In
-Warframe the Venus ring thread spent 77% of its time there and the guest waited
-for ring space. Sets now take a range of one resident 64 MiB buffer through a
-VMA heap under the existing MSC lock, falling back to a buffer when it is full.
-The 360-case custom-border GPU matrix passes; Warframe start screen 100 -> 160 fps.
+kk_msc_set_init allocates a Metal buffer per descriptor set for a table of
+a few dozen bytes. DXVK allocates tens of thousands of sets per second,
+and each buffer costs a heap creation and a residency-set update under a
+device mutex, which can stall the Venus ring thread.
+
+Sets take a range of one resident 64 MiB buffer through a VMA heap under
+the existing MSC lock, and fall back to a separate buffer when it is full.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0137.
+Upstream: MSC descriptor tables exist only in this series.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.h
 +++ b/src/kosmickrisp/vulkan/kk_msc.h
@@ -41,7 +43,7 @@ The 360-case custom-border GPU matrix passes; Warframe start screen 100 -> 160 f
  
 +/* DXVK allocates tens of thousands of descriptor sets per second. A Metal
 + * buffer per set costs a heap creation and a residency-set update each, which
-+ * saturated the Venus ring thread in Warframe. Sets take a range of one
++ * can saturate the Venus ring thread. Sets take a range of one
 + * device-wide resident buffer instead; a full arena falls back to a buffer.
 + */
 +#define MSC_TABLE_ARENA_SIZE (64ull << 20)

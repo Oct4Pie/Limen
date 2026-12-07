@@ -1,4 +1,6 @@
-Open review, opt-in capture probe only. Diff-sha256:
+Subject: [PATCH] image-copy-capture: defer DMA-BUF completion Upstream:
+https://gitlab.freedesktop.org/wlroots/wlroots/-/merge_requests/5480
+Upstream-head: 6eebf078ba37f21c72fded8eda4c58b7b719747a Diff-sha256:
 fbd95600c2bba7a2831a907dc233ac5b8543b52e18e0bee0ea7c905f192efb9f
 
 diff --git a/include/wlr/render/drm_syncobj.h b/include/wlr/render/drm_syncobj.h

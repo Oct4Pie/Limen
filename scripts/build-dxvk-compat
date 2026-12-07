@@ -20,7 +20,7 @@ status=experimental-upstream-candidate-shared-clear-fix
 arm64x_flags=
 exp11=0
 deadline_patch="$project_dir/patches/dxvk/0005-legacy-limiter-deadline-wait.patch"
-deadline_patch_sha256=33005e1c0d179d74e0c88c772be8ca49cff6aa63a91998c171af20a25addf3b8
+deadline_patch_sha256=1937c229850ab283ab6a464f3e2d56f4269c5f67778aca779ae3373fc92963c7
 case "$profile" in
     compat) extra_patches= ;;
     proton-stable|proton-stable-low-spin)
@@ -42,24 +42,24 @@ case "$profile" in
         sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:3a8199ffdd54c51f47e1b0d059e6fe583745214043f1f8c2e2e18377e72a3776
         arm64x_flags="-marm64x -march=armv8.2-a -mtune=cortex-x3 -fwrapv -fno-strict-aliasing -fno-omit-frame-pointer"
         deadline_patch="$project_dir/patches/dxvk/0004-presenter-deadline-wait.patch"
-        deadline_patch_sha256=a206ccf1fb6dfe6d53d1d16c7dbc5af5b5404542eba92fbc20fff6eee715b65d
+        deadline_patch_sha256=70779e333d8b80ee768a4ac5ec3c6924f29ce5b2b0a6da554b9bbef080c3680a
         extra_patches="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch $project_dir/patches/proton-exp11/0024-dxvk-drain-partial-cache-batch.patch"
         status=exp11-product-pin
         if test "$profile" = proton-exp11-dxgi-trace; then
             dxgi_trace_patch="$project_dir/patches/dxvk/candidates/0004-dxgi-call-trace.patch"
-            test "$(shasum -a 256 "$dxgi_trace_patch" | awk '{print $1}')" = ef8551723a1c81b152978d06f16ea6b41ca29e940efc4ca31c2409593106457e
+            test "$(python3 "$project_dir/tools/patch_identity.py" "$dxgi_trace_patch" | awk '{print $1}')" = bbe3ece56457a05178c5ccf2616ee03d3d196bcef400b252134cda97884aa354
             extra_patches="$extra_patches $dxgi_trace_patch"
             status=experimental-exp11-dxgi-call-trace
         elif test "$profile" != proton-exp11; then
             frame_wait_patch="$project_dir/patches/dxvk/candidates/0003-presenter-frame-wait-diagnostics.patch"
-            test "$(shasum -a 256 "$frame_wait_patch" | awk '{print $1}')" = 2485dbfe6bd720893dd19e4a2cfe929ce9dbd0e50152276e5595a02c227c7a0a
+            test "$(python3 "$project_dir/tools/patch_identity.py" "$frame_wait_patch" | awk '{print $1}')" = 8024db474ce162a447afbae1fae130e1dba4c4f1ab2c20b55c4a438cdc605ee6
             status=experimental-exp11-frame-wait-diagnostics
         fi
         ;;
     *) echo 'invalid LIMEN_DXVK_PROFILE' >&2; exit 2 ;;
 esac
 if test -n "$deadline_patch"; then
-    test "$(shasum -a 256 "$deadline_patch" | awk '{print $1}')" = "$deadline_patch_sha256"
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$deadline_patch" | awk '{print $1}')" = "$deadline_patch_sha256"
     extra_patches="$extra_patches $deadline_patch ${frame_wait_patch:-}"
 fi
 results_override() {
@@ -106,10 +106,10 @@ else
 fi
 test -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)"
 source_date_epoch=$(git -C "$source_dir" show -s --format=%ct "$revision")
-shared_clear_patch_sha256=$(shasum -a 256 "$shared_clear_patch" | awk '{print $1}')
-compute_patch_sha256=$(shasum -a 256 "$compute_patch" | awk '{print $1}')
-test "$compute_patch_sha256" = 1f9d19f4029dc4d799faf5a32c5aa6bb66f76134976e06ae4c8bbc383a18022f || exit 1
-extra_patch_hashes=$(for file in $extra_patches; do shasum -a 256 "$file"; done)
+shared_clear_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$shared_clear_patch" | awk '{print $1}')
+compute_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$compute_patch" | awk '{print $1}')
+test "$compute_patch_sha256" = 96f0fec20e29f37b159543a309e96635e21879ae728b7b631603f51cab35ff30 || exit 1
+extra_patch_hashes=$(for file in $extra_patches; do python3 "$project_dir/tools/patch_identity.py" "$file"; done)
 cross_file_sha256=$(shasum -a 256 "$cross_file" | awk '{print $1}')
 builder_sha256=$(shasum -a 256 "$0" | awk '{print $1}')
 build_inputs=$(

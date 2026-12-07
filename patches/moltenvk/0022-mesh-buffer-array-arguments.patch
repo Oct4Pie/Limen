@@ -1,10 +1,14 @@
-Local UTM geometry wrapper correction for discrete buffer descriptor arrays.
-SPIRV-Cross PR 2654 and MoltenVK PR 2812 remain open; discussions read.
-https://github.com/KhronosGroup/SPIRV-Cross/pull/2654 The entry-point
-declaration expands each fixed buffer descriptor array into one pointer
-parameter per element. Forward those same elements when calling the translated
-entry point, in both object and mesh wrappers. No robustness or feature
-changes. Native mesh_uniform_array.cpp isolates this regression.
+Forward discrete buffer descriptor array elements in UTM geometry wrappers.
+
+The entry-point declaration expands each fixed buffer descriptor array into
+one pointer parameter per element. Forward those same elements when calling
+the translated entry point, in both object and mesh wrappers. No robustness
+or feature changes.
+
+Upstream: UTM main 8961682137e3db280100bb7b2b2645153610e560; KhronosGroup
+main fae55a18779ee59da2cc5373a367a0282779c171 has no geometry wrapper.
+SPIRV-Cross PR 2654 and MoltenVK PR 2812 are open.
+https://github.com/KhronosGroup/SPIRV-Cross/pull/2654
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp

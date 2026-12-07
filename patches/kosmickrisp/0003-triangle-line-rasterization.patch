@@ -1,7 +1,8 @@
-Subject: triangle line rasterization
+Subject: kk: support VK_POLYGON_MODE_LINE
 
-
-
+Set the Metal triangle fill mode from the dynamic polygon mode: FILL maps to
+MTLTriangleFillModeFill and LINE to MTLTriangleFillModeLines.
+VK_POLYGON_MODE_POINT stays unsupported here.
 
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.h b/src/kosmickrisp/bridge/mtl_encoder.h
 index 02fe86f4..f82a4d75 100644

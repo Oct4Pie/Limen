@@ -1,10 +1,11 @@
 Subject: [LOCAL ONLY] FEX 2610: present ARM64X FF25 export thunks as 48 FF25
 
 Imported unchanged from tarikbc/ageofempires-android
-patches/fex/0007-rewrite-ff25-export-thunks.patch at
-d7749d907c394d200ec376f423cb41086712b59a (MIT License, Copyright (c) 2026
-Tarik Caramanico). Written for FEX 7d3090f; its author checked it against
-FEX-2610 (14c92681f). Applied after Limen 0002/0003.
+patches/fex/0007-rewrite-ff25-export-thunks.patch at d7749d907c394d200ec376f423cb41086712b59a (MIT License,
+Copyright (c) 2026 Tarik Caramanico). Written for FEX 7d3090f; its author
+checked it against FEX-2610 (14c92681f). Applied after Limen 0002/0003.
+Upstream: Wine bug 60463 (open)
+Not authored by Limen.
 
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp

@@ -4,7 +4,7 @@
 # with Metal API validation in assert mode, and checks dyld loaded that driver.
 #   check-moltenvk-steamac-repros DRIVER_DIR NEW_RESULT_DIR
 # Expected on the patched driver (0039-0048): every listed case passes, except
-# known pre-existing gaps the script accepts by name (see report
+# known pre-existing gaps the script accepts by name.
 
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -39,7 +39,7 @@ for shader in "$repro"/shaders/*.spvasm; do
 done
 spirv-as --target-env vulkan1.3 "$repro/shaders/heap/dh_loop_header.spvasm" -o "$out/spv/dh_loop_header.spv"
 # Limen variant: the SSBO-array arrayLength word hits a pre-existing robust2
-# descriptor-array MSL error (patches/moltenvk/candidates/0025); keep the rest.
+# descriptor-array MSL error; keep the rest.
 glslangValidator -V --quiet --target-env vulkan1.3 "$root/tools/tests/moltenvk_tb_read_nosb.comp" -o "$out/spv/tb_read_nosb.comp.spv"
 mkdir -p "$out/multi-entry" "$out/wgsize"
 for env in vulkan1.0 vulkan1.3; do

@@ -1,16 +1,11 @@
-Reference-commit: 73a62223796ae3231e662436ae53083f529a9c6b
-
 Subject: [PATCH] kosmickrisp: apply image-view min LOD after sampler clamps
 
 Apply after 0100-msc-image-view-min-lod.patch. Preserve the sampler's
-pre-view min/mag selection and original footprint when a view minimum exceeds
-its LOD interval. Shared NIR uses unclamped sampler companions for affected
-taps, clamps aggregate bias for original and affected samples, and preserves
-the selected mip and filter for sparse residency queries. The public converter
-and descriptor ABI remain unchanged.
-
-
-
+pre-view min/mag selection and original footprint when a view minimum
+exceeds its LOD interval. Shared NIR uses unclamped sampler companions for
+affected taps, clamps aggregate bias for original and affected samples,
+and preserves the selected mip and filter for sparse residency queries.
+The public converter and descriptor ABI are unchanged.
 
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c

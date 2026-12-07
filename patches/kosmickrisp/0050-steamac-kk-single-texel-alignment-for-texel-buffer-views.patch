@@ -19,11 +19,9 @@ descriptors, templates and copies carry the offset with the descriptor.
 Reports single texel alignment for both texel buffer types. As MoltenVK
 does with its texture buffer offsets (steamac MoltenVK patch 0029).
 
-Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
-host/kosmickrisp/patches/0024-kk-single-texel-alignment-for-texel-buffer-views.patch,
-Apache-2.0/MIT Licence: modified Mesa files retain MIT; steamac
-distribution Apache-2.0. Rebased for Limen Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02 host/kosmickrisp/patches/0024-kk-single-texel-alignment-for-texel-buffer-views.patch, Apache-2.0/MIT
+Licence: modified Mesa files retain MIT; steamac distribution Apache-2.0.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
 index 83c24197..857aae3b 100644

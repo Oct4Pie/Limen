@@ -2,7 +2,7 @@ kk: keep portable AIR cache identity independent of the host GPU and OS
 
 The exact converter, codegen identity and enabled-device feature mask still
 bind every record. Device-specific Metal archives keep their independent
-GPU/OS validation. Required by curated portable AIR packages, local only.
+GPU/OS validation. Portable AIR packages depend on this.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

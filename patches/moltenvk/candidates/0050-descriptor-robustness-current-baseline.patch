@@ -1,13 +1,16 @@
-Descriptor-aware robustness2 lowering from candidate 0025, rebased on the current
-canonical builder. Original:
-patches/moltenvk/candidates/0025-descriptor-array-robustness.patch. Base: ef1c5461
-+ SPIRV-Cross 939b40b3 and canonical patches through 0048. The only conflict is
-0038's reformatted struct-zero select. Retain that fix and remove the single-use
-pointer-provenance erase as 0025 intended. Same deliberately rejected
-aggregate/multidimensional cases as 0025. UTM PR 1 only fixes struct zero.
-https://github.com/utmapp/SPIRV-Cross/pull/1
-https://github.com/KhronosGroup/SPIRV-Cross/pull/2654 Local review copy only.
-Opt-in pending qualification.
+Descriptor-aware robustness2 lowering from 0025, rebased on the current MoltenVK patch set.
+
+Base: ef1c5461 + SPIRV-Cross 939b40b3 and patches/moltenvk through 0048.
+The only conflict is 0038's reformatted struct-zero select. Keep that fix
+and remove the single-use pointer-provenance erase as 0025 does. The same
+aggregate and multidimensional cases as 0025 fail compilation on purpose.
+
+Opt-in; not applied by default.
+
+Upstream: Khronos SPIRV-Cross 300681bb and UTM main 998146d7 have no
+matching descriptor-size/stride implementation. UTM PR 1 only fixes
+struct zero. https://github.com/utmapp/SPIRV-Cross/pull/1
+https://github.com/KhronosGroup/SPIRV-Cross/pull/2654
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 index 0950e7a..5985c0c 100644

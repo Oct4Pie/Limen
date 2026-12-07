@@ -1,8 +1,10 @@
-Report the effective x86-TSO strategy from the ARM64EC/WoW64 FEX context
-itself. This runs after the Windows bridge asks its Unix library to enable the
-Linux hardware TSO memory model, so the marker distinguishes actual hardware
-TSO from FEX's software emulation instead of reusing standalone FEXGetConfig
-telemetry.
+Report the effective x86-TSO strategy from the ARM64EC/WoW64 FEX context.
+
+After the Windows bridge asks its Unix library to enable the Linux
+hardware TSO memory model, log "FEX: Effective GPR TSO mode:" with
+hardware, software or disabled. The marker comes from the context itself,
+so it tells actual hardware TSO apart from FEX's software emulation, and
+does not reuse standalone FEXGetConfig telemetry.
 
 diff --git a/Source/Windows/Common/TSOHandlerConfig.h b/Source/Windows/Common/TSOHandlerConfig.h
 --- a/Source/Windows/Common/TSOHandlerConfig.h

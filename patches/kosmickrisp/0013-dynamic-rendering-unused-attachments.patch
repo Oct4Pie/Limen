@@ -1,5 +1,17 @@
-Tracks-upstream: none Related-upstream: Mesa !38250 (unused color outputs), !37550 (common D/S state), !25813 (NVK),
-!23294 (ANV)
+Subject: kk: implement VK_EXT_dynamic_rendering_unused_attachments
+
+Metal compacts render-target slots that have no pixel format, which moves
+later fragment outputs to the wrong locations. Give VK_FORMAT_UNDEFINED
+pipeline slots a discard-only RGBA8 format and record them in
+unused_rt_mask. When the pipeline marks a slot unused or the render pass
+leaves it empty, bind a transient private render target with don't-care
+load and store actions, restarting the Metal render pass when needed.
+
+The residency helpers take any mtl_allocation so these textures can join the
+device residency set.
+
+Tracks-upstream: none Related-upstream: Mesa !38250 (unused color outputs), !37550 (common D/S state), !25813
+(NVK), !23294 (ANV)
 
 diff --git a/src/kosmickrisp/bridge/mtl_device.h b/src/kosmickrisp/bridge/mtl_device.h
 index 26365c1..3e34975 100644

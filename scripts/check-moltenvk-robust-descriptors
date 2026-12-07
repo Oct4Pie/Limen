@@ -1,6 +1,6 @@
 #!/bin/sh
-# Focused offscreen compiler/GPU regression. This does not qualify robustness2
-# or a Zink desktop; wider CTS and real desktop checks remain separate gates.
+# Focused offscreen compiler/GPU regression. It covers neither robustness2 as
+# a whole nor a Zink desktop; CTS and desktop checks are separate.
 set -eu
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 component=${LIMEN_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}

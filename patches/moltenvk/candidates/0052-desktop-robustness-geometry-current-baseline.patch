@@ -1,11 +1,13 @@
 Upstream-reference: https://github.com/KhronosGroup/MoltenVK/pull/2812
 Upstream-reference: https://github.com/KhronosGroup/SPIRV-Cross/pull/2654
 
-Opt-in desktop compiler cohort, rebased over canonical MoltenVK through 0048.
+Opt-in desktop compiler set, rebased over patches/moltenvk through 0048.
 
-No feature advertisement is raised. Archive UUID 4c4d0021 separates this
-cohort from both canonical 4c4d0003 and robustness-only 4c4d0020 caches.
-
+Keeps 0051 (descriptor/aggregate robustness, including 0038's struct-zero
+correction), then adds 0026, 0027 and 0028: indirect geometry, top-level
+Position and effective vertex stride transport. No feature advertisement
+is raised. Archive UUID 4c4d0021 separates this set from the default
+4c4d0003 and robustness-only 4c4d0020 caches. Not applied by default.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 index 0950e7a..25692c5 100644

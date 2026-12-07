@@ -1,6 +1,13 @@
-Reference-commit: 3923c34547dc1fe0d46ed01fe6234833b40c56b7
+Subject: kk: opt-in graphics pipeline libraries with retained state
 
+Advertise VK_EXT_graphics_pipeline_library, VK_KHR_pipeline_library and
+graphicsPipelineLibrary when LIMEN_KK_GPL=1 is set. Fast linking is not
+advertised, and neither is independent interpolation decoration.
 
+Add a graphics_requires_complete_state shader op to the common Vulkan
+runtime. With it, libraries keep their precompiled NIR and a deep copy of
+their graphics state, and the final pipeline is compiled in full with
+link-time optimization.
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
 index b6ff8ecf..235bf1d1 100644

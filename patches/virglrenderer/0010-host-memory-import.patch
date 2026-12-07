@@ -1,9 +1,13 @@
-Tracks-upstream:
+vkr: add host-memory import
+
+Back exportable allocations with POSIX shared memory imported through
+VK_EXT_external_memory_host, and keep explicit device-local exports.
+Cross-context SHM import is not implemented here.
+
+Base: UTM a2c0dbada964 plus patches 0001-0009. Tracks-upstream:
 https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1685
-Upstream-head: 99697d77c56bbf2fedbdb974e7cbc0a4f88a941c Base: UTM
-a2c0dbada964 + Limen patches 0001-0009. Adds host-memory import while
-preserving explicit device-local exports. Cross-context SHM import is
-not implemented or qualified.
+Upstream-head: 99697d77c56bbf2fedbdb974e7cbc0a4f88a941c; review asks for
+the addition and the cleanup as separate changes.
 
 diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
 index 1d099111..e6238308 100644

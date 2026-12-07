@@ -1,3 +1,8 @@
+Subject: [PATCH] kk: reject live MSC clip and cull distance varyings
+
+Remove dead vertex outputs or fragment inputs first, then reject graphics
+stages that still declare CLIP_DIST0, CLIP_DIST1 or CULL_DIST0, logging the
+stage and location. These pipelines keep the MSL fallback.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 --- a/src/kosmickrisp/vulkan/kk_msc.m

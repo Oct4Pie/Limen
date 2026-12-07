@@ -1,8 +1,10 @@
-From: Limen local experiment
+From: Limen contributors
 Subject: [PATCH] kk: back MSC descriptors with zero-on-demand storage
 
-Local review only. Generated code and cache identity unchanged.
-
+Allocate the MSC descriptor heap from anonymous mmap memory wrapped in a
+no-copy Metal buffer instead of a BO cleared with memset, so pages read as
+zero and take memory only once touched. Generated code and cache identity
+unchanged.
 ---
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

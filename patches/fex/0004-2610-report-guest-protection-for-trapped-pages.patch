@@ -1,10 +1,11 @@
 Subject: [LOCAL ONLY] FEX 2610: report the guest's own protection for SMC-trapped pages
 
 Imported unchanged from tarikbc/ageofempires-android
-patches/fex/0004-report-guest-protection-for-trapped-pages.patch at
-d7749d907c394d200ec376f423cb41086712b59a (MIT License, Copyright (c) 2026
-Tarik Caramanico). Written for FEX 7d3090f; its author checked it against
-FEX-2610 (14c92681f). Applied after Limen 0002/0003.
+patches/fex/0004-report-guest-protection-for-trapped-pages.patch at d7749d907c394d200ec376f423cb41086712b59a (MIT License,
+Copyright (c) 2026 Tarik Caramanico). Written for FEX 7d3090f; its author
+checked it against FEX-2610 (14c92681f). Applied after Limen 0002/0003.
+Upstream: FEX issue 6023 (open)
+Not authored by Limen.
 
 diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
 index 2489e653c..187b8a416 100644

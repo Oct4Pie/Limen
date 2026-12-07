@@ -1,10 +1,12 @@
 Subject: [PATCH] kk: advertise experimental GPL only for an opted-in title
 
-Keep the existing explicit diagnostic override. The product policy is a
-small data file refreshed by per-title Settings. Match the actual Vulkan
-application name so enabling Warframe does not change another title's route.
+LIMEN_KK_GPL keeps its explicit diagnostic override. Without it, GPL is
+advertised only to the application named Warframe.x64.exe, and only when
+the title policy file (LIMEN_KK_GPL_POLICY_FILE), written from per-title
+settings, names that application with "on". Other titles keep their route.
 
 DXVK configuration enables GPL but cannot advertise KK extensions itself.
+---
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -29,6 +29,7 @@

@@ -1,6 +1,9 @@
-Backport: MoltenVK f92b64c3a5084c6cfa78f581e0b863b40d2d16fa. Only warn
-when blending was requested. No serialized state changes; retain Limen
-archive marker 4c4d0002.
+Warn about a non-blendable attachment format only when blending was requested.
+
+No serialized state change; the Limen archive marker stays 4c4d0002.
+
+Backport: MoltenVK f92b64c3a5084c6cfa78f581e0b863b40d2d16fa.
+Upstream: https://github.com/KhronosGroup/MoltenVK/commit/f92b64c3a5084c6cfa78f581e0b863b40d2d16fa
 
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm

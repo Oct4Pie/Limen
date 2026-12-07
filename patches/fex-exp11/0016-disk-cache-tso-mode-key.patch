@@ -3,19 +3,20 @@ Subject: [LOCAL ONLY] FEX exp11: key the disk cache by the effective GPR TSO mod
 The disk cache key is the format version, HostFeatures and the process
 byte plus codegen config. TSOEnabled is 1 in both TSO modes, and the
 bridges enable hardware TSO after the context (and its cache) exists, so
-software- and hardware-TSO processes opened the same RWCacheDB pair.
+software- and hardware-TSO processes open the same RWCacheDB pair.
 Hardware-mode blocks use plain loads and stores; reused without hardware
 TSO they lose x86 ordering.
 
 Enable hardware TSO before CreateNewContext (ARM64EC, WOW64, Linux
 interpreter) and store the result in the spare ProcessFeaturesHash bit,
 so each mode gets its own pair. The later TSOHandlerConfig and
-SetupTSOEmulation requests find the model already TSO and set the
-context flag as before (Linux needs patches/fex/0001). Lookup and Store
-also refuse a pair whose bit differs from the context's mode.
-
-No PR or issue adds the TSO mode to the key. Apply after 0015 (Proton
+SetupTSOEmulation requests find the model already TSO and still set the
+context flag (Linux needs fex/0001). Lookup and Store also refuse a pair
+whose bit differs from the context's mode. Apply after 0015 (Proton
 bridges) or 0014 (Linux interpreter).
+
+Upstream: no PR or issue adds the TSO mode to the key in FEX main
+18f5d5233950; DiskCache.cpp last changed in 36aec0d54dc6 (#6105).
 
 --- a/FEXCore/Source/Interface/Context/Context.h	2026-12-04 15:56:04
 +++ b/FEXCore/Source/Interface/Context/Context.h	2026-12-04 15:56:04

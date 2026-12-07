@@ -1,7 +1,14 @@
-Opt-in GPU-derived fixed-pool ordered XFB pages. No CPU draw-argument readback.
-Archive 4c4d0012 for page-aware DrawInfo and local scratch indices. Fixed
-encoder command pool is intentional first integration; GPU-created ICB commands
-remain separate research.
+Opt-in GPU-derived fixed-pool ordered XFB pages.
+
+No CPU draw-argument readback. Archive 4c4d0012 for page-aware DrawInfo
+and local scratch indices. The encoder uses a fixed command pool;
+GPU-created ICB commands are separate (0043). LIMEN_MOLTENVK_XFB_SCRATCH_BYTES
+overrides the 64 MiB scratch budget.
+
+Applied only when the experimental Zink MoltenVK build sets
+LIMEN_MOLTENVK_XFB4=1.
+
+Upstream: MoltenVK 1943/2775 and Mesa kk !44928.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp

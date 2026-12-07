@@ -1,9 +1,11 @@
-Subject: [PATCH] kk: allow explicit Warframe-only occlusion draw omission
+Subject: [PATCH] kk: allow explicit per-title occlusion draw omission
 
-The Part 12 ship diagnostic attributed all 23 graphics waits (1818.979 ms)
-to precise occlusion. Queries cover 1-8 draws, not whole passes. Preserve
-statistics/XFB guards; omit an occlusion contribution only under a separate
-Warframe-only off-by-default policy. Native controls cover missing samples.
+Occlusion queries cover individual draws, not whole passes. Keep the
+pipeline-statistics and XFB guards; omit an occlusion contribution only
+under a separate per-title, off-by-default policy.
+
+Upstream: no equivalent opt-in in Mesa main 34d9ed80fc65 or DXVK
+cbd2206d. ---
 --- a/src/kosmickrisp/vulkan/kk_msc.h
 +++ b/src/kosmickrisp/vulkan/kk_msc.h
 @@ -21,6 +21,7 @@

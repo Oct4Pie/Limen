@@ -1,4 +1,10 @@
-Tracks-upstream: none (Limen local integration patch)
+vkr: exit the process worker on a fatal ring
+
+A process worker cannot recover a fatal command stream. Returning only
+stops the ring thread and leaves the guest on a dead ring, so log the
+error and exit the worker. Thread workers are unchanged.
+
+Tracks-upstream: none
 
 diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
 --- a/src/venus/vkr_ring.c

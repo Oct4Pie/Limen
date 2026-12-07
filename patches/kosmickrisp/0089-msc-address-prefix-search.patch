@@ -1,3 +1,9 @@
+Subject: [PATCH] kk: find MSC buffer addresses with one prefix-end search
+
+Binary-search the buffer-address directory for the first record whose
+prefix_end reaches the end of the access, then test only that record.
+This replaces the search by base address followed by a backwards walk
+over earlier records.
 
 --- a/src/kosmickrisp/vulkan/kk_msc_address_nir.h
 +++ b/src/kosmickrisp/vulkan/kk_msc_address_nir.h

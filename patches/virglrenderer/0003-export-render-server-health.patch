@@ -1,4 +1,11 @@
-Tracks-upstream: none (Limen local integration patch)
+proxy: export render server health
+
+Add virgl_renderer_is_render_server_alive(). It returns false only when
+the proxy has lost its connection to the render server, and true when
+the proxy is not in use. A failed process worker stays isolated to its
+guest context and is reported through that context.
+
+Tracks-upstream: none
 
 diff --git a/src/proxy/proxy_renderer.c b/src/proxy/proxy_renderer.c
 --- a/src/proxy/proxy_renderer.c

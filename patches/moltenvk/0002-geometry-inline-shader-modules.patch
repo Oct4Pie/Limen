@@ -1,3 +1,14 @@
+Use the resolved shader modules when reflecting geometry pipeline outputs.
+
+The geometry pipeline path resolves an inline VkShaderModuleCreateInfo into
+_vertexModule and _geometryModule, but reads shader outputs through
+pVertexSS->module and pGeometrySS->module. Those handles are VK_NULL_HANDLE
+for inline modules, so output reflection dereferences null. Read the outputs
+from the resolved modules.
+
+Base: utmapp/MoltenVK ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384 (geometry fork).
+KhronosGroup/MoltenVK main has no geometry path.
+
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm

@@ -1,8 +1,10 @@
 From: Courtney Andrew Richardson
 Subject: Backport symmetric dynamic-buffer and discrete-set cache matching
+
+The code diff is unchanged; the release-note hunk is omitted on the fork pin.
+
 Upstream-commit: cbe497918d1d24772de4753eaa199be74fa62d07
 Upstream-PR: https://github.com/KhronosGroup/MoltenVK/pull/2861
-The code diff is unchanged; the release-note hunk is omitted on the fork pin.
 
 diff --git a/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp b/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
 index 18347df34..7a6272ca2 100644

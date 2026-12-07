@@ -1,28 +1,28 @@
 Limen performance change: batch asynchronous descriptor updates on the
-primary ring instead of taking the ring mutex for each call. Base: Mesa 26.2
-stable 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus Venus patches 0011-0033.
-Upstream's direction for D3D12-style descriptor traffic is
-VK_EXT_descriptor_heap (!39762, default since !40085), which needs the host
-driver to expose it; KosmicKrisp does not. !26179 moved pipeline creation to
-per-thread rings; descriptor updates stay on the primary ring.
+primary ring instead of taking the ring mutex for each call.
 
-Shadow of the Tomb Raider (DX12, vkd3d-proton) records command lists on eight
-job threads. Each D3D12 descriptor copy becomes one vkUpdateDescriptorSets,
-and each one took the primary ring mutex to write the ring, retire submits
-and sometimes send a NotifyRing through virtio-gpu. The job threads and the
-submission thread spent about a quarter of their time asleep on that mutex,
-with ~25,000 voluntary context switches per second each, while the host ring
-thread was idle half the time.
+vkd3d-proton records D3D12 command lists on several job threads, and each
+D3D12 descriptor copy becomes one vkUpdateDescriptorSets. Each call takes
+the primary ring mutex to write the ring, retire submits and sometimes send
+a NotifyRing through virtio-gpu, so the job threads and the submission
+thread contend on that mutex while the host ring thread idles.
 
-Updates are now encoded on the caller's stack and appended to a batch of up
-to 32 KiB (a quarter of the ring) under an adaptive lock that covers only the
-memcpy. A full batch is written straight into the ring. Every
-other submission to the primary ring flushes the batch first while holding
-the ring mutex, so the renderer sees the same total order as before: any call
-that returned before another ring command started is decoded before it.
-Copies, overwrites from other threads and destruction of referenced objects
-keep their order. VN_PERF=no_deferred_descriptors restores the old path.
+Updates are encoded on the caller's stack and appended to a batch of up to
+32 KiB (a quarter of the ring) under an adaptive lock that covers only the
+memcpy. A full batch is written straight into the ring. Every other
+submission to the primary ring flushes the batch first while holding the
+ring mutex, so the renderer sees the same total order: any call that
+returned before another ring command started is decoded before it. Copies,
+overwrites from other threads and destruction of referenced objects keep
+their order. VN_PERF=no_deferred_descriptors disables the batching.
 
+Base: Mesa 26.2 stable 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b plus Venus
+patches 0011-0033. Upstream: no Venus MR batches vkUpdateDescriptorSets or
+splits the primary-ring lock. Upstream's direction for D3D12-style
+descriptor traffic is VK_EXT_descriptor_heap (!39762, default since
+!40085), which needs the host driver to expose it; KosmicKrisp does not.
+!26179 moved pipeline creation to per-thread rings; descriptor updates
+stay on the primary ring.
 
 diff --git a/src/virtio/vulkan/vn_common.c b/src/virtio/vulkan/vn_common.c
 index fe9c375..b6e77b7 100644

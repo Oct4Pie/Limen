@@ -1,10 +1,13 @@
+Serialize every SPIRV-Cross MSL option in the pipeline cache archive.
 
-Khronos main fae55a1 serializes depth-clip options, but the pinned UTM
-geometry fork ef1c546 and our backport omitted these plus two fork options.
-Serialize every Options field, account for actual native padding (5 bytes),
-and update result-info padding after needsDepthClipStateBuffer. Use the
-final UUID word as a local schema tag so older incomplete archives are
-rejected before Cereal parses the new layout.
+KhronosGroup/MoltenVK main fae55a1 serializes the depth-clip options, but the
+UTM geometry fork ef1c546 and the 0001 backport omit them and two fork
+options. Serialize every Options field, account for the actual native padding
+(5 bytes), and update the result-info padding after
+needsDepthClipStateBuffer. The final pipeline cache UUID word is a local
+schema tag, so older incomplete archives are rejected before Cereal parses the
+new layout.
+https://github.com/KhronosGroup/MoltenVK/pull/2712
 
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm

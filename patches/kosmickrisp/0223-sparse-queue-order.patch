@@ -1,6 +1,6 @@
 Subject: [PATCH 0223] kk: order sparse mapping updates once per bind, not once per encoder
 
-What: on a device with sparseBinding enabled every encoder starts with
+On a device with sparseBinding enabled every encoder starts with
 barrierAfterQueueStages:RESOURCE_STATE beforeQueueStages:ALL, so it waits for
 all earlier work on the queue, and 0214's vertex release is off. DXVK and
 VKD3D-Proton enable sparseBinding whenever Venus offers it, also when a title
@@ -9,23 +9,22 @@ never binds anything.
 LIMEN_KK_SPARSE_QUEUE_ORDER=1: after a submission's mapping updates,
 vkQueueBindSparse signals the queue's sparse separator event and makes the
 queue wait for it (the ordering kk_sparse_update_texture already relies on
-between updates); encoders no longer carry the barrier.
+between updates); encoders do not carry the barrier.
 LIMEN_KK_SPARSE_QUEUE_ORDER=vertex also lets 0214 run on sparse devices.
-Default OFF; other values are off.
+Default off; other values are off.
 
-LIMEN_KK_ENCODERS gains sparse_encoders (encoders on a sparse device),
+LIMEN_KK_ENCODERS reports sparse_encoders (encoders on a sparse device),
 sparse_encoder_barriers (those that got the barrier) and sparse_binds
 (vkQueueBindSparse submissions with binds).
 
-Classification: runtime only. No shader output, AIR, cache key or ABI change.
-Apply after 0222. From candidates/sparse-queue-order.patch.
+Runtime only; no shader output, AIR, cache key or ABI change.
+Apply after 0222.
 
-Valley 6.77-6.89 to 5.84-5.86. CTS 1.4.6.2 sparse_resources buffer,
-image_sparse_binding, image_rebind, image_sparse_residency.2d: same pass
-counts with and without, 0 fail.
-
-
----
+Base: Mesa f5cb8ee032ad. Upstream: KosmicKrisp has no sparse binding
+upstream; this path comes from steamac (0052). !46247 (merged 2026-11-28)
+replaces the per-encoder ALL->ALL end barrier with barriers that follow the
+application; it is not in the pin.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46247 ---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index a23cd25..af7b432 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c

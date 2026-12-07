@@ -1,8 +1,12 @@
 Subject: [PATCH] local: batch descriptor object lookups during decode
 
-No equivalent batching found. Keep the object-table lock through decode only,
-release before the Vulkan driver call and on malformed-command exits. Opt-in
-timeline diagnostics aggregate 1024 updates per row; disabled by default.
+Keep the object-table lock through decode only, and release it before
+the Vulkan driver call and on malformed-command exits. With the frame
+timeline enabled, diagnostics aggregate 1024 updates per row; they are
+off by default.
+
+Upstream: no equivalent batching in virglrenderer object/submit/fence MR
+searches.
 
 --- a/src/venus/vkr_cs.h
 +++ b/src/venus/vkr_cs.h

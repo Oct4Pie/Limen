@@ -1,7 +1,13 @@
-Subject: polygon point general production
+Subject: kk: draw VK_POLYGON_MODE_POINT for indirect draws
 
-
-
+Extend polygon POINT mode to indirect draws. A setup kernel writes the
+compute dispatch sizes and the final draw, which run with 1x1x1
+threadgroups. Each logical point is drawn as six triangle vertices in one
+non-indexed indirect draw, and the triangle winding carries the source
+polygon's facing. Metal then applies Vulkan's front and back stencil state
+and references directly, so the folded per-face depth/stencil states from
+0005 are removed. gl_PointCoord is rebuilt in the fragment shader from the
+point center and FragCoord.
 
 diff --git a/src/kosmickrisp/compiler/msl_iomap.c b/src/kosmickrisp/compiler/msl_iomap.c
 index f0134a41..ce94f816 100644

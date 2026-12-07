@@ -28,11 +28,9 @@ Approximations: anisotropy is ignored for min/max (allowed); cube maps
 sample face interiors exactly, reproject seam texels onto the neighboring
 face and use the nearest texels at corners.
 
-Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
-host/kosmickrisp/patches/0029-kk-emulate-sampler-min-max-reduction-before-Apple10.patch,
-Apache-2.0/MIT Licence: modified Mesa files retain MIT; steamac
-distribution Apache-2.0. Rebased for Limen Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02 host/kosmickrisp/patches/0029-kk-emulate-sampler-min-max-reduction-before-Apple10.patch, Apache-2.0/MIT
+Licence: modified Mesa files retain MIT; steamac distribution Apache-2.0.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9
 
 diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
 index 12ac96ce..e7fab53d 100644

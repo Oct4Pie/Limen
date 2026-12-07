@@ -1,6 +1,12 @@
-From: Limen local review <local@limen>
+From: Limen contributors
 Subject: kk: keep long vertex SSBO loops off the MSC watchdog path
 
+Vertex shaders that store to a storage buffer inside a loop with a known
+trip count above 8192 are refused by the converter and compile through MSL.
+The check runs in preflight and again before conversion.
+
+Upstream: the MSC path is local to Limen; Mesa a9b55f4a7794, !45954,
+!45798, !44565 and #14209 have no equivalent.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

@@ -1,12 +1,16 @@
-Venus: keep pipeline replies independent of cache persistence.
+Venus: keep pipeline replies independent of cache persistence
 
-Replace the unconditional per-pipeline write lock with atomic dirty accounting
-and snapshot-based background persistence. Device teardown joins the store and
-performs a final flush; failures retain dirty state. Optional detailed timing
-keeps the existing activity wire records unchanged. Storage implementation and
-regressions live in Limen's tools/limen_pipeline_cache.h.
+Replace the unconditional per-pipeline write lock with atomic dirty
+accounting and snapshot-based background persistence. Device teardown
+joins the store and performs a final flush; failures keep the dirty
+state. LIMEN_PIPELINE_TIMING=1 adds detailed timing and leaves the
+existing activity records unchanged. The storage implementation and its
+regression tests live in tools/limen_pipeline_cache.h. Local cache
+policy only; no guest wire or Vulkan driver change.
 
-Apply after 0032.
+Apply after 0032. Upstream: utmapp/virglrenderer macos-next vkr pipeline
+history through a5c02158a54e and the freedesktop virglrenderer open
+pipeline MRs have no renderer-owned cache or checkpoint equivalent.
 
 diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
 --- a/src/venus/vkr_device.h

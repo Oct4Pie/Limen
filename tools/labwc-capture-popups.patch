@@ -1,9 +1,10 @@
-From: Limen local patches
-Subject: [LOCAL, UNQUALIFIED] report and capture X11 popups
+From: Limen contributors
+Subject: [LOCAL] report and capture X11 popups
 
-Only for the labwc 6ab9d3fe464b capture lane, after the identity patch.
 Override-redirect surfaces (menus, tooltips, lists) get their own capture
 scene so Home can show them as child windows of their parent's Mac window.
+
+Base: labwc 6ab9d3fe464b, after labwc-capture-identity.patch.
 
 --- a/src/xwayland-unmanaged.c
 +++ b/src/xwayland-unmanaged.c

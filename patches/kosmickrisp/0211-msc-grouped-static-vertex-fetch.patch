@@ -1,37 +1,30 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH 0211] kk: reuse a chunk descriptor across a static vertex attribute
 
-Private local experiment. Applies after 0209; compatible with 0208 binding caches.
-Default is off.
+Apply after 0209; compatible with 0208 binding caches.
+LIMEN_KK_MSC_VERTEX_GROUPED=1 enables it. Default is off.
 
-Current MSC pulling repeats the chunk descriptor selection for each channel.
-Port the earlier grouped-fetch experiment to the current source: fetch each used
-static attribute once, share its bounds check and chunk descriptor, then unpack
-its used words. Nonconstant locations and unsupported static formats keep the
-ordinary path. Each chunk descriptor may cover at most 16 bytes of the following
-chunk when enabled, limited by the original padded allocation extent. The
-whole-attribute logical range check remains before every physical fetch.
+MSC pulling repeats the chunk descriptor selection for each channel. Fetch
+each used static attribute once, share its bounds check and chunk
+descriptor, then unpack its used words. Nonconstant locations and
+unsupported static formats keep the ordinary path. Each chunk descriptor may
+cover at most 16 bytes of the following chunk when enabled, limited by the
+original padded allocation extent. The whole-attribute logical range check
+remains before every physical fetch.
 
-This changes shader lowering and the vertex-descriptor coverage ABI; classify
-as codegen in tools/kk_codegen_identity.py, not runtime/diagnostic. The MSC key
-includes the selected layout mode. Enabled mode also changes both Vulkan cache
-UUIDs. Compiler workers inherit the process-start switch. Off uses the original
-chunk extent and ordinary lowering. The build must replace driver and worker
-from the same source and record the new global codegen identity.
+Codegen-class: this changes shader lowering and the vertex-descriptor
+coverage ABI. The MSC key includes the selected layout mode. Enabled mode
+also changes both Vulkan cache UUIDs. Compiler workers inherit the
+process-start switch. Off uses the original chunk extent and ordinary
+lowering. Driver and compiler worker must come from the same build.
 
-Upstream kk_nir_lower_vbo.c is byte-identical between these revisions; upstream
-has no Limen MSC integration. Open/recently merged vertex MRs and issue 14209
-were queried. Draft !45831 remains ee5b365450704bec35cba4b1aa71f5fe1a2cc6c8. The
-public discussion rejects runtime format decoding in favor of specialized
-prologues. No upstream activity was posted.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9. Upstream:
+kk_nir_lower_vbo.c is identical in Mesa main afcfe21a2b90 and upstream has
+no MSC integration. Draft !45831 (ee5b365450704bec35cba4b1aa71f5fe1a2cc6c8)
+review rejects runtime format decoding in favour of specialized prologues;
+this patch keeps static format specialization and does not expose dynamic
+vertex input. See also #14209.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45831
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45831/discussions.json
-https://gitlab.freedesktop.org/mesa/mesa/-/issues/14209
-https://gitlab.freedesktop.org/mesa/mesa/-/commit/afcfe21a2b90a78192e944777e0c9d3797d0af31
-
-Current rebase: source/application reviewed only. New binary and game results
-must be recorded separately; old measurements do not qualify this build.
-
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.h b/src/kosmickrisp/vulkan/kk_msc.h
 --- a/src/kosmickrisp/vulkan/kk_msc.h

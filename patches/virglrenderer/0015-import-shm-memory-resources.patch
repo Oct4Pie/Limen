@@ -1,9 +1,18 @@
-Limen local patch: import shared-memory resources across Venus contexts. Base:
-a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus builder patches through 0014. Keep
-mapping and fd alive until VkDeviceMemory destruction, including after resource
-detach. Validate file length, alignment and memory-type compatibility; never copy
-the buffer. Also answer SHM resource memory-type/size queries through the same
-host API. No upstream submissions or comments were made.
+vkr: import shared-memory resources across Venus contexts
+
+Retain an fd for SHM resources, create an aligned independent shared
+mapping, and import it with EXT_external_memory_host. Keep the mapping
+and fd alive until VkDeviceMemory destruction, including after resource
+detach. Validate file length, alignment and memory-type compatibility;
+the buffer is never copied. SHM resource memory-type and size queries
+are answered through the same host API.
+
+Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches through 0014.
+Upstream: main aafa9bd234a43c31004ec768ce000b21cf7b99ca has no
+implementation. The !1685 review (head
+99697d77c56bbf2fedbdb974e7cbc0a4f88a941c) scopes cross-context SHM import
+as follow-up work.
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1685
 
 diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
 index 2ea58988..749a0b97 100644

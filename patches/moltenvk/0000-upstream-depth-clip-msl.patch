@@ -1,9 +1,13 @@
+MSL: backport SPIRV-Cross depth clip and reversed-depth viewport emulation.
+
+The shader implementation and its viewport prerequisite come from upstream,
+rebased onto the UTM geometry fork 939b40 with its transform feedback code
+kept. The CLI and regression fixture hunks are left out. Drop when UTM's
+SPIRV-Cross pin includes this series.
+
 Upstream-backport: SPIRV-Cross 35f52882aa15fc6bbd64d5cd86572b4592e2234d (PR 2640)
-and 0706157ef54d37a653681d6a0ce6af05350b0e3f (PR 2666). Shader implementation and
-viewport prerequisite from upstream; mechanically rebased onto the UTM geometry
-fork 939b40, preserving its XFB. No CLI or regression fixture hunks (native
-depth-clip CTS validates the library). Drop when UTM's SPIRV-Cross pin includes
-this series.
+and 0706157ef54d37a653681d6a0ce6af05350b0e3f (PR 2666).
+Upstream: https://github.com/KhronosGroup/SPIRV-Cross/pull/2666
 
 diff --git a/External/SPIRV-Cross/spirv_cross_c.cpp b/External/SPIRV-Cross/spirv_cross_c.cpp
 index e1b7b1d1..26cac09e 100644

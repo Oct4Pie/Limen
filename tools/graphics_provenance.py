@@ -3,8 +3,10 @@
 
 Existing component locks are build records, not proof that today's patch stack
 was used. Compare their digests with the selected recipe, then verify the actual
-artifacts. Paths in old locks may name another checkout; patch identity is its
-repository-relative name and SHA-256, never its mtime or absolute directory.
+artifacts. Paths in old locks may name another checkout; a patch is identified
+by its repository-relative name and diff-body SHA-256 (tools/patch_identity.py),
+never its mtime, absolute directory or header text. Locks written before patch
+identities recorded whole-file hashes and read as stale.
 """
 from __future__ import annotations
 
@@ -20,9 +22,10 @@ import tomllib
 
 try:
     from tools.runtime_requirement import read_package_manifest
-    from tools import shader_runtime
+    from tools import patch_identity, shader_runtime
 except ImportError:
     from runtime_requirement import read_package_manifest
+    import patch_identity
     import shader_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +50,11 @@ def sha(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             h.update(block)
     return h.hexdigest()
+
+
+def pid(path: Path) -> str:
+    """Identity of a recipe input: a patch's diff body, any other file whole."""
+    return patch_identity.sha256(path)
 
 
 def tracked_patches(untracked: bool = False) -> list[Path]:
@@ -78,10 +86,10 @@ def recipe_patches(builder: str, exclude: tuple[str, ...] = ()) -> list[Path]:
 def check_lock(name: str, lock: Path, required: list[Path]) -> dict:
     text = lock.read_text()
     hashes = set(HEX.findall(text))
-    missing = [str(p.relative_to(ROOT)) for p in required if sha(p) not in hashes]
+    missing = [str(p.relative_to(ROOT)) for p in required if pid(p) not in hashes]
     if missing:
         raise ValueError(f'{name}: stale build {lock}; rebuild with current patches: {", ".join(missing)}')
-    patches = {str(p.relative_to(ROOT)): sha(p) for p in tracked_patches() if sha(p) in hashes}
+    patches = {str(p.relative_to(ROOT)): pid(p) for p in tracked_patches() if pid(p) in hashes}
     return {'lock_sha256': sha(lock), 'lock_text': text, 'patches': patches,
             'patch_set_sha256': hashlib.sha256(json.dumps(patches, sort_keys=True).encode()).hexdigest()}
 
@@ -245,13 +253,13 @@ def check_guest_record(record: dict) -> None:
                                 (ROOT / 'scripts/build-dxvk-compat').read_text(), re.MULTILINE)[1]
             if component.get('source_revision') != current:
                 raise ValueError('guest compatibility DXVK: stale source pin')
-        missing = [str(p.relative_to(ROOT)) for p in required if sha(p) not in hashes]
+        missing = [str(p.relative_to(ROOT)) for p in required if pid(p) not in hashes]
         if missing:
             raise ValueError(f'guest {name}: stale seed; missing current patches: {missing}')
         for patch in component.get('patches', []):
             # Proton bundles carry their own series, so a file name can repeat
             # across patches/proton*/; the name and hash together identify it.
-            if not any(p.name == patch['id'] and sha(p) == patch['sha256'] for p in known):
+            if not any(p.name == patch['id'] and pid(p) == patch['sha256'] for p in known):
                 raise ValueError(f'guest {name}: unknown or changed patch: {patch}')
     proton = components.get('proton', {})
     links = proton.get('submodules_lock_text', '')
@@ -396,7 +404,7 @@ def guest_seed(seed: Path) -> dict:
                 if sha(local) != digest:
                     raise ValueError(f'guest compatibility DXVK differs from current build: {guest}')
                 entries.append({'path': guest, 'sha256': digest})
-            patches = {p.name: sha(p) for p in required}
+            patches = {p.name: pid(p) for p in required}
             record['components']['dxvk-compat'] = {
                 'source_repository': 'https://github.com/doitsujin/dxvk',
                 'source_revision': revision, 'build_lock_sha256': lock['lock_sha256'],

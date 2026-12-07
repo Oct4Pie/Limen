@@ -1,19 +1,18 @@
 Subject: [LOCAL] Distinguish failed proxy fence retirement from GPU completion
 
-Base: UTM virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e, after
-the isolated gfxstream bridge and image-layout patches.
-
 An opt-in version-5 callback reports cancellation instead of successful
-retirement on worker disconnect or context destruction. Version-4 callers
-retain their existing ABI and behaviour. Register callbacks before creating
-contexts; callbacks can execute on the proxy sync thread. Cancellation does
-not assert GPU completion or release external presenter backing storage.
-This is a prerequisite, not a complete image-acquire protocol.
-For opt-in callers the sync thread also checks peer health every 50 ms:
-Darwin stream EOF need not raise POLLHUP when readability wasn't requested.
-Normal fence eventfd wakeups remain immediate; submission threads never wait
-for this polling interval. Legacy callers retain their original poll path.
+retirement when a worker disconnects or a context is destroyed.
+Version-4 callers keep their ABI and behaviour. Register callbacks before
+creating contexts; they can run on the proxy sync thread. Cancellation
+does not assert GPU completion or release external presenter storage.
 
+For opt-in callers the sync thread also checks peer health every 50 ms,
+because Darwin stream EOF need not raise POLLHUP when readability wasn't
+requested. Fence eventfd wakeups stay immediate and submission threads
+never wait for the poll interval. Legacy callers keep their poll path.
+
+Base: UTM virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e, after
+the gfxstream bridge and image-layout patches.
 
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h

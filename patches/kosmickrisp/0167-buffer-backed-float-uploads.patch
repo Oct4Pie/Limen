@@ -1,23 +1,23 @@
 Subject: kk: back single-level sampled RGBA32F uploads with buffer textures
-Base: Mesa f5cb8ee032ad plus Limen local patches (apply after 0166). No
-matching upstream backing-layout fix found. Upstream:
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44221 Upstream:
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44929 Upstream:
-https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1692
 
-Experimental, off by default. Set KK_BUFFER_BACKED_FLOAT_UPLOADS=1 for
-the diagnostic candidate only. Valid 2D-array views of single-layer images
-need separate lowering/qualification before this can become a default.
+Experimental and off by default; KK_BUFFER_BACKED_FLOAT_UPLOADS=1 enables
+it. Valid 2D-array views of single-layer images need separate lowering
+before this can become a default.
 
-Do not remove the tiled-image memory guard. Imported pointers have an MTLBuffer,
-not an MTLHeap. Select a genuinely buffer-backed layout for the qualified upload
-shape so its existing linear binding path can expose both memory types. External
+Keep the tiled-image memory guard. Imported pointers have an MTLBuffer,
+not an MTLHeap. Select a buffer-backed layout for the supported upload
+shape so its linear binding path can expose both memory types. External
 queries constrain this optimal-tiling import to one level/layer/sample. Other
-formats, image flags/usages and tiled shapes keep their old requirements.
+formats, image flags/usages and tiled shapes keep their requirements.
 
-The input-view guard backports the relevant part of merged Mesa !45325:
+The input-view guard backports the relevant part of merged Mesa !45325.
+
+Base: Mesa f5cb8ee032ad plus the local patches through 0166. Upstream:
+no matching backing-layout fix. Related:
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44221
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44929
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1692
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45325
-
 
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c

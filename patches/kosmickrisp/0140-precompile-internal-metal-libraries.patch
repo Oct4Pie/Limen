@@ -1,22 +1,18 @@
-Reference-commit: 9b8e8c73516369b2ad929a153c8e71d26ef49838
-
 Subject: [PATCH] kk: precompile fixed internal Metal libraries at build time
 
-A warm Metal 4 PSO archive still needs a real library/function descriptor.
-Compile every generated libkk program into embedded Metal 4.0 IR during a
-Darwin build, then use public newLibraryWithData before the existing complete
-compute descriptor lookup. Cold archive misses still create the PSO normally.
-There is no runtime source fallback for missing or invalid embedded libraries.
+A warm Metal 4 PSO archive still needs a real library/function
+descriptor. Compile every generated libkk program into embedded Metal 4.0
+IR during a Darwin build, then use public newLibraryWithData before the
+existing complete compute descriptor lookup. Cold archive misses still
+create the PSO normally. There is no runtime source fallback for missing
+or invalid embedded libraries.
 
-Validate the complete generated enum/table/blob mapping before compilation.
-Include source, binary, entry point, workgroup state and explicit build options
-in each library identity; Metal remains responsible for complete PSO validation.
-Non-Darwin compiler/stub builds retain their existing source-only path.
-Apply after common patch 0077, before optional MSC patches; no MSC SDK is
-needed for this internal library path.
-
-
-
+Validate the complete generated enum/table/blob mapping before
+compilation. Include source, binary, entry point, workgroup state and
+explicit build options in each library identity; Metal remains
+responsible for complete PSO validation. Non-Darwin compiler/stub builds
+keep their source-only path. Apply after common patch 0077, before
+optional MSC patches; this internal library path needs no MSC SDK.
 
 --- a/src/kosmickrisp/bridge/mtl_compiler.h
 +++ b/src/kosmickrisp/bridge/mtl_compiler.h

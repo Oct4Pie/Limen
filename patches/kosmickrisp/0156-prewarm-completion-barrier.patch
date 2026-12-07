@@ -4,11 +4,13 @@ A private prewarm context uses an ordinary binary semaphore creation as its
 completion barrier. Limen's versioned guest/host policy selects that role;
 games never select it. Venus acknowledges creation synchronously after the
 prewarm pipeline creates on the same ring. No device feature is required.
-Retain the old timeline marker for explicitly paired legacy replay builds.
-Ordinary idle/destroy paths remain async.
-The marker is not a Vulkan extension or an upstream protocol proposal.
+The timeline marker stays for explicitly paired replay builds
+(LIMEN_KK_PREWARM_REPLAY). Ordinary idle and destroy paths remain async.
+The marker is not a Vulkan extension or a protocol proposal; only Limen's
+whole-pipeline futures use it.
 
-Local integration for Limen's whole-pipeline futures only. ---
+Upstream: no corresponding barrier in Mesa c04631b06dae or Fossilize
+556da9ff. ---
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
 @@ -642,9 +642,24 @@

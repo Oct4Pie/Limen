@@ -1,7 +1,12 @@
-Subject: pe32 wow64 unixlib
+Subject: neptune: add a WoW64 unixlib call table for PE32 clients
 
-
-
+Export __wine_unix_call_wow64_funcs so PE32 Neptune clients can call the
+AArch64 unixlib. Wine passes PE32 argument blocks verbatim, so each entry
+converts the explicit PE32 layout to its native structure, calls the
+normal implementation and writes the results back. A returned native
+pointer that does not fit in 32 bits fails with STATUS_INVALID_PARAMETER
+and its mapping or reference is released. A static assert keeps the table
+in step with enum npt_unix_funcs.
 
 diff --git a/src/virtio/neptune/nptunix/meson.build b/src/virtio/neptune/nptunix/meson.build
 index 8d5a8ae22af..acf62f321bb 100644

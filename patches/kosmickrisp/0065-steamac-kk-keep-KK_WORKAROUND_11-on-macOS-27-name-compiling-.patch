@@ -32,13 +32,12 @@ each at the same moment and compile 16 compute pipelines each at the same
 time; 0001-0046 on macOS 27: 8 MTL4Compilers, compiles on up to 8 at once;
 now one, compiles still overlapping on it.
 
-Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
-host/kosmickrisp/patches/0047-kk-keep-KK_WORKAROUND_11-on-macOS-27-name-compiling-.patch,
-Apache-2.0/MIT Licence: modified Mesa files retain MIT; steamac
-distribution Apache-2.0. Limen subset: retain KK_WORKAROUND_11; optional
-compile-thread logging and thread names are omitted to preserve our
-compiler/cache integration. Rebased for Limen Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02 host/kosmickrisp/patches/0047-kk-keep-KK_WORKAROUND_11-on-macOS-27-name-compiling-.patch, Apache-2.0/MIT
+Licence: modified Mesa files retain MIT; steamac distribution Apache-2.0.
+Only the KK_WORKAROUND_11 change is carried here. The compile-thread names
+and MESA_KK_DEBUG=compiles logging described above are omitted to keep the
+local compiler and cache integration intact.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
 index a7f16fac..d1ddcf21 100644

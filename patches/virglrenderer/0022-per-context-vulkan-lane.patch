@@ -1,4 +1,14 @@
-Tracks-upstream: none
+vkr: select the host Vulkan driver per context
+
+A guest names a context "limen-lane=<lane>:<process>" to choose its host
+Vulkan driver; each context has its own worker process. The context
+loads the library named by VIRGL_VULKAN_LIBRARY_<LANE> (the lane in
+upper case). If that variable is unset, context creation fails instead
+of falling back to VIRGL_VULKAN_LIBRARY. Contexts without a lane keep
+the existing behaviour.
+
+Apply after 0002. Tracks-upstream: none; no upstream MR selects the
+driver per context.
 
 --- a/src/venus/vkr_context.c
 +++ b/src/venus/vkr_context.c

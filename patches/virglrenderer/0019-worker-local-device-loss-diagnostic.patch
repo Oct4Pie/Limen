@@ -1,9 +1,15 @@
-See report. Scope: process-mode Venus workers only. Returns
-VK_ERROR_DEVICE_LOST at submit/fence dispatch without calling the host driver
-or resetting hardware. Destruction still drains the real device through the
-existing teardown. Opt-in idle queue checks latch asynchronous loss while a
-presenter read remains pending; future wrapped API calls return device loss as
-well.
+vkr: opt-in worker-local device-loss diagnostic
+
+Diagnostic fault injection, not a driver fix, for process-mode Venus
+workers only. It returns VK_ERROR_DEVICE_LOST at submit and fence
+dispatch without calling the host driver or resetting hardware.
+Destruction still drains the real device through the existing teardown.
+With LIMEN_RENDERER_DEVICE_LOSS_DIR set, idle queue threads also check
+periodically, so an asynchronous loss is latched while a presenter read
+is still pending; later wrapped API calls return device loss as well.
+
+Tracks-upstream: none. No matching fault injection in virglrenderer or
+Mesa device-loss MRs.
 
 --- a/src/venus/vkr_device.h
 +++ b/src/venus/vkr_device.h

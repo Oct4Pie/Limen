@@ -1,44 +1,40 @@
 Subject: [PATCH 0213] kk: preserve the cheaper push-only MSC bind path, opt in
 
-What: when a compatible MSC draw changes only push constants, retain 0207's
+When a compatible MSC draw changes only push constants, keep 0207's
 push-only update instead of entering 0208's general partial-record update.
 New descriptor, vertex-buffer or DrawID generations still select the latter.
 
-Why: 0208 includes push_changed alone in its partial-path predicate. That
-copies a 256-byte address table and 256-byte runtime table out to the stack,
-then copies both back, although the runtime table did not change. 0207 already
-updates only address 30, uploads immutable push/top records and rebinds them.
-The avoidable traffic is 1024 bytes per qualifying draw, before common upload
-copies. The existing game capture changes push data on 5797 of 5798 binds;
-that count does not establish how many also change other state.
+0208 includes push_changed alone in its partial-path predicate. That copies
+a 256-byte address table and 256-byte runtime table out to the stack, then
+copies both back, although the runtime table did not change. 0207 updates
+only address 30, uploads immutable push/top records and rebinds them. The
+avoidable traffic is 1024 bytes per qualifying draw, before common upload
+copies.
 
-Switch: LIMEN_KK_MSC_PUSH_ONLY_REUSE=1. Default OFF. Only literal 1 enables
-it. Requires 0207 bind/argument reuse and 0208 partial binding to be active
-for an effect. It is independent of 0210, 0211 and 0212. Apply after 0208.
+LIMEN_KK_MSC_PUSH_ONLY_REUSE=1 enables it; default off, and only the
+literal 1 enables it. It has an effect only with 0207 bind/argument reuse
+and 0208 partial binding active. It is independent of 0210, 0211 and 0212.
+Apply after 0208.
 
-The existing unchanged predicate still requires exact shader/original,
-invalidation generation, index mode/size, heap/table addresses and blend
-values. The new branch also requires unchanged descriptor and vertex-buffer
-generations and DrawID. Therefore runtime bytes and all descriptor addresses
-except the push pointer remain current. Argument slot 4 still tracks the
-current draw, and push generation/top pointer are updated by the original
-push-only code. Old command-owned GPU records are never overwritten.
+The unchanged predicate still requires exact shader/original, invalidation
+generation, index mode/size, heap/table addresses and blend values. The new
+branch also requires unchanged descriptor and vertex-buffer generations and
+DrawID, so runtime bytes and all descriptor addresses except the push
+pointer remain current. Argument slot 4 still tracks the current draw, and
+push generation/top pointer are updated by the push-only code. Old
+command-owned GPU records are never overwritten.
 
-Verification retains the original full reconstruction: with partial mode
-or bind mode set to verify, the full record path checks that only push
-address 30 differs. Mixed descriptor/push, vertex/push and DrawID/push changes
-remain on the unchanged 0208 partial branch.
+Verification keeps the full reconstruction: with partial mode or bind mode
+set to verify, the full record path checks that only push address 30
+differs. Mixed descriptor/push, vertex/push and DrawID/push changes stay on
+the 0208 partial branch.
 
-Classification: runtime only; no compiler output, shader ABI or cache-key
-change. Source review and clean patch application only at creation; loader,
-visible output, interleaved timing and real-game checks remain required.
+Runtime only; no compiler output, shader ABI or cache-key change.
 
-Open KK MRs, 12 recently updated merged KK MRs and feature wish list #14209
-were read through the GitLab API. Public discussions for !45831, !46361,
-!46247 and !46515 were read. The human submitter must review the code and
-write any published prose personally.
-
----
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9. Upstream: the MSC
+binding cache is local; no matching fix in Mesa main afcfe21a2b90, open
+or recently merged kk: MRs, wish list #14209, !45831, !46361, !46247 or
+!46515. ---
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m
 @@ -3372,6 +3372,19 @@

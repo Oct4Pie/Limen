@@ -1,12 +1,18 @@
+From: Limen contributors
+Subject: [LOCAL EXPERIMENT] Match PRIME exports to the receiver's linear pitch
 
 The macOS renderer translates LINEAR DRM modifiers to native linear images
-without honoring explicit plane pitch. PRIME exports independently align to
-256 bytes; at 3024 pixels Firefox exports 12288-byte rows but the receiver
-creates 12096-byte rows. Preserve the native linear pitch when creating our
-own PRIME export. This is opt-in with the existing developer WSI switch,
-uses GPU buffer blits, and doesn't alter feature bits or handle arbitrary
-foreign layouts. That general import limitation remains open.
+without honoring an explicit plane pitch, while PRIME exports align rows to
+256 bytes on their own. At 3024 pixels wide the export has 12288-byte rows
+and the receiver creates 12096-byte rows. Keep the native linear pitch when
+creating our own PRIME export. This uses GPU buffer blits, is enabled by
+LIMEN_VENUS_WSI_RENDERABLE_MODIFIERS=1 like 0007, and does not change
+feature bits. Arbitrary foreign layouts are still not handled on import.
 
+Base: Mesa 26.2.3 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2, after 0007
+Upstream: virglrenderer !1586 open. Its review NAKs renderer-side
+extension emulation and requires guest-side consistency.
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1586
 ---
 diff --git a/src/vulkan/wsi/wsi_common_drm.c b/src/vulkan/wsi/wsi_common_drm.c
 --- a/src/vulkan/wsi/wsi_common_drm.c

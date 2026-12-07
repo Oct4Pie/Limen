@@ -1,40 +1,53 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: Preserve layer semantics and reject native-address MSC input
 
-Use Dozen's existing runtime view-index lowering for single-view pipelines. This
-backend rejects multiview pipelines and supplies view_index=0 in its runtime CBV.
-Preserve Layer as SV_RenderTargetArrayIndex through DXIL/MSC: Mesa's internal clear
-vertex shader writes it, and lowered input attachments read it. Dozen already
-removes unused IO, so declaration-only cleanup does not repair these active system
-values. Force sample-rate shading when Vulkan requests it; one invocation per
-sample meets every minSampleShading value. MSC does not implement
-renderTargetGetSamplePosition. Reconstruct sample-shaded FragCoord.xy with Mesa's
-canonical sample table and actual SampleIndex; preserve Z/W. Admit only static
-filled triangle topology and static standard 1/2/4/8 sample locations. Reject
-dynamic polygon mode, custom/dynamic locations, memory side effects, pipeline
-statistics, and no live FragCoord.xy before AIR lookup. The FS cache key includes
-sample count; VS identity remains independent of FS-only state. Hash sample
-admission state in the outer Vulkan shader-object cache too, and include
-sparse/statistics device features and the physical GPU's derived software-reduction
-requirement so cached objects cannot skip guards. Emit Metal vertex layouts only
-for bindings used by reflected active attributes; unused Vulkan bindings with
-dynamic stride otherwise assert in Metal serialization. Derive stepRate from the
-selected step function: constant fetch requires zero, including static zero strides
-and instance divisor zero. For static zero strides, supply Metal a nonzero aligned
-stride covering every active attribute; constant fetch prevents address
-advancement. Dynamic attribute strides remain supplied by the Metal 4 argument
-table.
+Use Dozen's existing runtime view-index lowering for single-view pipelines.
+This backend rejects multiview pipelines and supplies view_index=0 in its
+runtime CBV. Preserve Layer as SV_RenderTargetArrayIndex through DXIL/MSC:
+Mesa's internal clear vertex shader writes it, and lowered input attachments
+read it. Dozen already removes unused IO, so declaration-only cleanup does
+not repair these active system values.
 
-Reject original PhysicalStorageBuffer pointer types, including forward types,
-before Dozen lowers encoded addresses. Real Warframe fragment 539714eb8b4fb702
-uses OpBitcast from uvec2 instead of ConvertUToPtr and bypassed the original
-opcode guard. Generated descriptor pointers are introduced after this scan
-and are unaffected. Retain whole-pipeline fallback for unsupported inputs.
+Force sample-rate shading when Vulkan requests it; one invocation per sample
+meets every minSampleShading value. MSC does not implement
+renderTargetGetSamplePosition, so reconstruct sample-shaded FragCoord.xy
+with Mesa's canonical sample table and the actual SampleIndex, and preserve
+Z/W. Admit only static filled triangle topology and static standard
+1/2/4/8 sample locations. Reject dynamic polygon mode, custom or dynamic
+locations, memory side effects, pipeline statistics and no live
+FragCoord.xy before AIR lookup. The FS cache key includes the sample count;
+VS identity stays independent of FS-only state. Hash sample admission state
+in the outer Vulkan shader-object cache too, and include the
+sparse/statistics device features and the physical GPU's derived
+software-reduction requirement so cached objects cannot skip guards.
 
-No upstream MSC backend exists in the queried work; this is a local optional
-backend repair. Apply after 0078/0079/0080; 0080 also calls the sample admission
-helper before AIR lookup.
+Emit Metal vertex layouts only for bindings used by reflected active
+attributes; unused Vulkan bindings with dynamic stride otherwise assert in
+Metal serialization. Derive stepRate from the selected step function:
+constant fetch requires zero, including static zero strides and instance
+divisor zero. For static zero strides, give Metal a nonzero aligned stride
+covering every active attribute; constant fetch prevents address
+advancement. Dynamic attribute strides still come from the Metal 4
+argument table.
 
+Reject original PhysicalStorageBuffer pointer types, including forward
+types, before Dozen lowers encoded addresses. A fragment shader can build
+such a pointer with OpBitcast from a uvec2 instead of ConvertUToPtr, which
+an opcode-only guard misses. Generated descriptor pointers are introduced
+after this scan and are unaffected. Unsupported inputs keep the
+whole-pipeline fallback.
+
+Apply after 0078, 0079 and 0080; the 0080 cache path also calls the sample
+admission helper before AIR lookup.
+
+Upstream: no MSC backend in Mesa main 3783de33313330bccb245eb27957aaeae73e0f4d
+or in open kk: work.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests?scope=all&search=kk%3A
+https://gitlab.freedesktop.org/mesa/mesa/-/issues/14209 References:
+https://developer.apple.com/documentation/metal/mtlvertexbufferlayoutdescriptor/stepfunction
+https://developer.apple.com/documentation/metal/mtlbufferlayoutstridedynamic
+MoltenVK uses the same constant-fetch and active-attribute-extent mapping:
+https://github.com/KhronosGroup/MoltenVK/blob/5189f8de86ec365860f63bf1da736815cfaea5cd/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 
 diff --git a/src/compiler/spirv/spirv_to_nir.c b/src/compiler/spirv/spirv_to_nir.c
 --- a/src/compiler/spirv/spirv_to_nir.c

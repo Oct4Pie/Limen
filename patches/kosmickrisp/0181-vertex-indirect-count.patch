@@ -1,12 +1,12 @@
 From: Limen contributors
 Subject: [PATCH] kk: predicate indirect counts in a raster-disabled vertex draw
 
-Local experiment following Mesa !43697 in-pass vertex-stage direction.
 Keep source reads at the Vulkan draw, write private indirect arguments, then
 use an intra-encoder vertex barrier before consuming them. No game shader
 code, ABI, compiler flags or cache identity change. Emulation, extra
-predicates, pipeline-statistics and unroll draws retain compute predication.
+predicates, pipeline-statistics and unroll draws keep compute predication.
 
+Follows the in-pass vertex-stage direction of Mesa !43697.
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 index ae6b7ca..683bbe0 100644

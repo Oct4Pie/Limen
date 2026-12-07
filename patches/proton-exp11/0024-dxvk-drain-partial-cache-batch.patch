@@ -1,12 +1,16 @@
 DXVK: write a partial shader-cache batch when the writer's queue empties.
 
-Upstream has since replaced the singleton release with freeInstance() and
-a version counter, which deletes the cache on its last reference; the
-inverted use-count test from 0008/0009 is gone, so that hunk is dropped.
-Upstream still waits for a full batch before writing, so a game that keeps
-its device alive at exit can lose fewer than one batch of shaders. This
-writes the batch when the input queue becomes empty. No periodic timer is
-added (upstream 788b37e1 removed that approach).
+DXVK waits for a full batch before writing, so a game that keeps its
+device alive at exit can lose fewer than one batch of shaders. Write the
+batch when the input queue becomes empty. No periodic timer is added
+(upstream 788b37e1 removed that approach).
+
+Upstream freeInstance() and its version counter delete the cache on its
+last reference, so the use-count fix from proton/0008 and 0009 is not
+part of this port.
+
+Base: Proton experimental_11.0 7d2df865ff88 (DXVK 9e57fa0).
+Upstream: still waits for a full batch.
 
 --- a/src/dxvk/dxvk_shader_cache.cpp
 +++ b/src/dxvk/dxvk_shader_cache.cpp

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+import patch_identity
 from trim_runtime import image_identity
 
 
@@ -102,8 +103,18 @@ def verify(image: Path, built: Path, debugfs: Path) -> None:
         path = f"{directory}/source.sha256"
         recorded = checksums(read(path))
         for name in inputs:
-            if recorded.get(Path(name).name) != sha((PROJECT / "tools" / name).read_bytes()):
-                raise ValueError(f"{path} differs from current {name}")
+            base = Path(name).name
+            current = PROJECT / "tools" / name
+            if not patch_identity.is_patch(base):
+                if recorded.get(base) != sha(current.read_bytes()):
+                    raise ValueError(f"{path} differs from current {name}")
+                continue
+            # A shipped patch matches when its diff body does; header text may differ.
+            shipped = read(f"{directory}/{base}")
+            if recorded.get(base) != sha(shipped):
+                raise ValueError(f"{directory}/{base} differs from {path}")
+            if patch_identity.digest(base, shipped) != patch_identity.sha256(current):
+                raise ValueError(f"{directory}/{base} differs from current {name}")
 
     print("Verified three launcher-watch copies, the guest frame limiter and five patched guest build records")
 

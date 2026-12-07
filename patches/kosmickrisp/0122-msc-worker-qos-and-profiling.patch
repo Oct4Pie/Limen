@@ -1,20 +1,20 @@
-Reference-commit: 73a62223796ae3231e662436ae53083f529a9c6b
-
-From: Limen Contributors <limen@local>
+From: Limen contributors
 Subject: [PATCH] kosmickrisp: set utility compiler process QoS and opt-in phase traces
 
 Set the public Darwin spawn QoS attribute before helper initialization.
 Keep one reusable helper per calling thread and fail the existing worker
 acquisition path if the requested policy cannot be installed.
 
-Optional phase records separate serialization, worker acquisition, transport,
-child work and renderer finalization without changing the version-2 protocol.
-The existing absolute deadline still starts before serialization. This adds
-observability for an approved Quiet benchmark; it does not tune pool size or
-claim performance results.
+With LIMEN_KK_MSC_WORKER_PROFILE=1, phase records separate serialization,
+worker acquisition, transport, child work and renderer finalization
+without changing the version-2 protocol. The existing absolute deadline still starts before
+serialization. Pool size is unchanged.
 
-
-
+Apple's pthread/spawn.h at libpthread
+42d026df5b07825070f60134b980a1ec2552dfee documents Utility process QoS and
+the initial main-thread request. qos_class_self reports requested QoS, not
+effective scheduling or the priority of opaque converter threads.
+https://github.com/apple-oss-distributions/libpthread/blob/42d026df5b07825070f60134b980a1ec2552dfee/include/pthread/spawn.h
 
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_msc_worker.h b/src/kosmickrisp/vulkan/kk_msc_worker.h

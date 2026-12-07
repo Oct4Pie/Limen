@@ -1,16 +1,19 @@
-Limen local patch: show R8G8B8A8 Neptune presents correctly through Xwayland.
+neptune: show R8G8B8A8 presents correctly through Xwayland
+
+DXMT exports the swapchain's R8G8B8A8 present images. Xwayland reads
+every DRI3 pixmap as BGRX, so on the Zink desktop red and blue are
+swapped. With LIMEN_NPT_EXPORT_BGRA=1 (set by the VMM for the Zink
+desktop only), an R8G8B8A8 export is advertised as B8G8R8A8. A
+CopyResource into it marks it; the next ID3D11DeviceContext4::Signal
+waits for the GPU with an EVENT query and swaps the channels in the
+shared memory before the guest's fence can signal. The wait costs
+CPU/GPU overlap on the ring thread; a GPU-side conversion would avoid
+it.
+
 Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches 0001-0022.
-
-DXMT exports the swapchain's R8G8B8A8 present images. Xwayland reads every
-DRI3 pixmap as BGRX, so on Limen's Zink desktop red and blue were swapped.
-With LIMEN_NPT_EXPORT_BGRA=1 (set by the VMM for the Zink desktop only), an
-R8G8B8A8 export is advertised as B8G8R8A8. A CopyResource into it marks it;
-the next ID3D11DeviceContext4::Signal waits for the GPU with an EVENT query
-and swaps the channels in the shared memory before the guest's fence can
-signal. The wait costs CPU/GPU overlap on the ring thread; a GPU-side
-conversion is the follow-up.
-
-No upstream submissions or comments were made.
+Upstream: utmapp/virglrenderer Neptune exports carry the DXGI format as
+a virgl format, which vrend honors; nothing helps a Venus importer, and
+DRI3 pixmaps carry no channel order.
 
 --- a/src/neptune/npt_shared.h
 +++ b/src/neptune/npt_shared.h

@@ -1,4 +1,13 @@
-Tracks-upstream: none (Limen local integration patch)
+neptune: bound the life of parked fences
+
+A fence that arrives before its ARM is parked until that ARM pairs it, a
+ring drains or the context is destroyed. If the ARM never decodes, the
+guest waits forever. Give each parked fence a 30-second deadline,
+matching NPT_QUEUE_DEVICE_LOST_SEC, and retire expired fences as
+device-lost. The sweep runs after each dispatched command and costs one
+empty-list check when nothing is parked.
+
+Tracks-upstream: none
 
 diff --git a/src/neptune/npt_context.c b/src/neptune/npt_context.c
 index 90dbb6e9..4881c388 100644

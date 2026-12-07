@@ -1,7 +1,13 @@
-Subject: [PATCH] local opt-in frame timeline instrumentation
+Subject: [PATCH] opt-in frame timeline instrumentation
 
-Ring offsets join transport without changing the wire ABI. No synchronization
-policy changes. One isolated synchronous clock probe per second when enabled.
+When the frame timeline is enabled, emit Metal submit and completion events
+(with GPU start and end times from commit feedback) and Vulkan queue
+enqueue and driver-submit events through a weak hook in vk_queue. No wire
+ABI or synchronization policy change. One isolated synchronous clock probe
+per second when enabled.
+
+Upstream: checked against Mesa 77452b9092cc and virglrenderer
+e0a1caf3b147.
 
 --- a/src/kosmickrisp/bridge/mtl_command_queue.m
 +++ b/src/kosmickrisp/bridge/mtl_command_queue.m

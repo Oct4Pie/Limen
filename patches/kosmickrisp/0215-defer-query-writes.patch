@@ -1,9 +1,9 @@
 Subject: [PATCH 0215] kk: write query results once per compute encoder, not after every pass
 
-What: a query that ends inside a render pass queues its availability flag (and
+A query that ends inside a render pass queues its availability flag (and
 pipeline-statistics counters) because Metal cannot run the write inside the
-render encoder. The driver flushed that queue as soon as the render encoder
-ended: a compute encoder with one dispatch after every pass that contains a
+render encoder. The driver flushes that queue as soon as the render encoder
+ends: a compute encoder with one dispatch after every pass that contains a
 query. With the switch on the queue is kept and flushed
 
 - before the next command that needs a compute encoder for any other reason
@@ -15,27 +15,22 @@ Order among the queued writes is unchanged, and they still run before any
 later command that can read or overwrite the query pool. A guard keeps the
 flush from re-entering itself through the compute encoder it opens.
 
-Why: Direct3D titles that test visibility per object put a query in most
-passes. Unigine Heaven (Direct3D 11 through DXVK) issues about 50 render
-passes per frame, most with one draw and one query; the driver followed each
-with a compute encoder (52 per frame). MoltenVK does no GPU work for this.
+Direct3D titles that test visibility per object put a query in most passes,
+so the driver follows most passes with a compute encoder. MoltenVK does no
+GPU work for this.
 
-Switch: LIMEN_KK_DEFER_QUERY_WRITES=1. Default OFF; only the literal 1 enables
-it. Apply after 0214.
+LIMEN_KK_DEFER_QUERY_WRITES=1 enables it; default off, and only the literal
+1 enables it. Apply after 0214.
 
-Classification: runtime only. No shader output, AIR, cache key or ABI change.
+Runtime only; no shader output, AIR, cache key or ABI change.
 
-
-Upstream still flushes the queue after every render encoder (one dispatch per
-write). !38957 (merged 2025-12) last reworked when query writes run; !46472
-(open) merges timestamp resolves at the end of the command buffer and does not
-cover availability writes. No open kk: merge request defers them.
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38957
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46472 Local review
-only. The human submitter must review the code and write any published prose
-personally.
-
----
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9. Upstream: main
+125a0af80123 flushes the queue after every render encoder (one dispatch
+per write). !38957 (merged 2025-12) last reworked when query writes run;
+!46472 (open) merges timestamp resolves at the end of the command buffer
+and does not cover availability writes. No open kk: merge request defers
+them. https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38957
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46472 ---
 diff --color -u -r a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c

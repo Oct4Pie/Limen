@@ -9,18 +9,14 @@ compiles NIR that spirv_to_nir built with kk_nir_options, which keeps
 vector derivatives for MSL. Swapping nir->options to the DXIL options
 afterwards does not split derivatives that already exist.
 
-A vec3 OpDPdx/OpDPdy (Wolfenstein II fragment shaders) therefore
-reached nir_to_dxil as "32x3 %a = @ddx %p", and the first use of %a.y or
-%a.z read an unset DXIL value: assert(ctx->defs[ssa->index].chans[chan])
-in get_src_ssa() with assertions enabled, a NULL dereference in
+A vec3 OpDPdx/OpDPdy therefore reaches nir_to_dxil as
+"32x3 %a = @ddx %p", and the first use of %a.y or %a.z reads an unset
+DXIL value: assert(ctx->defs[ssa->index].chans[chan]) in get_src_ssa()
+with assertions enabled, a NULL dereference in
 dxil_value_type_equal_to() in release builds.
 
 Split any multi-component derivative into per-channel derivatives plus a
 vec right before nir_to_dxil, preserving the intrinsic and fp_math_ctrl.
-
-
-
-
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

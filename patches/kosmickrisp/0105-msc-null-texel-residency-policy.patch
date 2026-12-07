@@ -1,23 +1,18 @@
 Subject: [PATCH] kk: distinguish null and dense sparse-texel metadata
 
-Apply after frozen 0104, before 0120. The corrected descriptor control
-observed correct data, query sizes and mapped/unmapped status, but four
-null Boolean results differed from MSL. The earlier helper used resident=1
-for both a valid dense view and a null view. MSL's later null-image pass
-zeros the sparse result, so its sparse_texels_resident result is false.
+Apply after 0104, before 0120. The 0104 helper reports resident=1 for both
+a valid dense view and a null view. MSL's null-image pass zeros the sparse
+result, so its sparse_texels_resident result is false for a null view.
 
-Retain zero metadata for null/unsupported Metal views and use a reserved
-slot-zero shift1 marker for valid dense views. Actual sparse shifts remain
-12..16 and a real sparse mirror slot is nonzero. The existing eight-byte
-table, copies, push snapshots, clears and sparse mapping lifecycle are
-unchanged. The fallback uses the existing loaded low word; no additional
-memory/texture read, allocation or control-flow branch is introduced.
-
-
+Keep zero metadata for null or unsupported Metal views and use a reserved
+slot-zero shift-1 marker for valid dense views. Real sparse shifts stay
+12..16 and a real sparse mirror slot is nonzero. The eight-byte table,
+copies, push snapshots, clears and sparse mapping lifecycle are unchanged.
+The fallback uses the low word already loaded; it adds no memory or
+texture read, allocation or control-flow branch.
 
 Bump the MSC cache ABI suffix so old synthesized dense/null code is not
-reused. Generic image consumed-status admission remains unchanged.
-
+reused. Generic image consumed-status admission is unchanged.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 --- a/src/kosmickrisp/vulkan/kk_msc.m

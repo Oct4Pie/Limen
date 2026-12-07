@@ -1,3 +1,15 @@
+Subject: [PATCH] kk: drop unused sparse status on the MSC path
+
+The converter does not support native sparse residency status. Lower
+sparse texture operations and sparse image loads whose status component
+is never read to ordinary operations before nir_to_dxil, and reject
+shaders that read the status with "native sparse residency status
+unsupported by converter" so they keep the MSL fallback. Bump the MSC
+cache ABI to v6 (sparsestatusv1).
+
+In the MSL path, give the residency-code intrinsic the same component
+count as its result, and reset the component of cloned texture
+instructions in descriptor lowering.
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
 --- a/src/kosmickrisp/compiler/nir_to_msl.c

@@ -1,3 +1,12 @@
+Subject: [PATCH] kk: log Metal source and GPL wrapper requests only on request
+
+Print the source-library, GPL wrapper hit/source and GPL body-binary
+request lines only when LIMEN_KK_CACHE_LOG is set to a value other than 0.
+A failed body-binary request is always logged. Source library creation
+reports its timing through limen_metal4_begin() and limen_metal4_end().
+
+Drop the 16 MiB cost and 256-entry count limits on the per-compiler GPL
+wrapper library cache.
 
 --- a/src/kosmickrisp/bridge/mtl_compiler.m
 +++ b/src/kosmickrisp/bridge/mtl_compiler.m

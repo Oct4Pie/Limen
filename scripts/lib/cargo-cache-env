@@ -39,3 +39,10 @@ if test "${LIMEN_RUST_PATHS_REMAPPED:-0}" != 1; then
     # Do not export a guard: child recipes may use another checkout/root.
     LIMEN_RUST_PATHS_REMAPPED=1
 fi
+
+# macOS binaries target the app's minimum system version.
+if test -z "${MACOSX_DEPLOYMENT_TARGET:-}" && test "$(uname -s)" = Darwin; then
+    MACOSX_DEPLOYMENT_TARGET=$(/usr/bin/plutil -extract LSMinimumSystemVersion raw \
+        "$project_dir/config/macos/Limen-Info.plist")
+    export MACOSX_DEPLOYMENT_TARGET
+fi

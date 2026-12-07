@@ -39,11 +39,9 @@ earlier sample of the same query, which hid it (vkd3d-proton's
 test_query_timestamp_write_after_read passed); with entries reused across
 command buffers it is 0 or another query's sample.
 
-Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
-host/kosmickrisp/patches/0045-kk-query-pools-without-per-device-occlusion-and-per-.patch,
-Apache-2.0/MIT Licence: modified Mesa files retain MIT; steamac
-distribution Apache-2.0. Rebased for Limen Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02 host/kosmickrisp/patches/0045-kk-query-pools-without-per-device-occlusion-and-per-.patch, Apache-2.0/MIT
+Licence: modified Mesa files retain MIT; steamac distribution Apache-2.0.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9
 
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
 index 9a13f2d8..3babeef6 100644

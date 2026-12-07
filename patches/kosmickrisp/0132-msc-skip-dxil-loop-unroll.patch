@@ -1,19 +1,13 @@
 Subject: [PATCH] kk: skip nir_to_dxil loop unrolling on the MSC path
 
 nir_to_dxil's fixed-point optimisation loop unrolls loops before DXIL
-emission. On the MSC path Apple's converter and Metal's backend optimise and
-unroll again, so early unrolling only enlarges the code that every later
-stage must process. A worker profile on Warframe's corpus attributed ~7% of
-compile time to nir_opt_loop_unroll alone; skipping it cut total compile time
-on a 300-pipeline slice by ~21% (10.0 s to 7.9 s).
+emission. On the MSC path Apple's converter and Metal's backend optimise
+and unroll again, so early unrolling only enlarges the code that every
+later stage must process.
 
-Add nir_to_dxil_options::skip_loop_unroll and set it for MSC. All other passes
-in the loop stay: some are required lowering (capping the loop rounds left
-pack_64_2x32_split unlowered and crashed workers). All eleven corpora replay
-with identical pipeline creation and no worker loss.
-
-
-
+Add nir_to_dxil_options::skip_loop_unroll and set it for MSC. All other
+passes in the loop stay, because some are required lowering: capping the
+loop rounds leaves pack_64_2x32_split unlowered and crashes workers.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 index 981fd47..8a0d9e6 100644

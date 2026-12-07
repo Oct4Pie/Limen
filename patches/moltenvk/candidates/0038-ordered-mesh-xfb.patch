@@ -1,11 +1,16 @@
-Opt-in direct ordered XFB capture, following 0036, built only with
-LIMEN_MOLTENVK_XFB4=1. Counted scratch records, instance-major prefix/scatter,
-strip expansion, block-member offsets and whole-primitive capacity. Resource-free
-passthrough GS for vertex-only capture. Four buffers in this opt-in build only.
-GPU indirect draws retain the preceding fixed-output research path; tessellation
-and general indirect capture are not qualified. No default qualification claim.
-Archive schema 4c4d0010; canonical and ordinary candidate schemas unchanged.
+Opt-in direct ordered XFB capture, following 0036.
 
+Counted scratch records, instance-major prefix/scatter, strip expansion,
+block-member offsets and whole-primitive capacity. Vertex-only capture
+uses a resource-free passthrough GS. Four buffers in this opt-in build
+only. GPU indirect draws keep the preceding fixed-output path;
+tessellation and general indirect capture are not covered. Archive schema
+4c4d0010; schemas of builds without LIMEN_MOLTENVK_XFB4 are unchanged.
+
+Applied only when the experimental Zink MoltenVK build sets
+LIMEN_MOLTENVK_XFB4=1.
+
+Upstream: MoltenVK 1943/2786, SPIRV-Cross 2169/2654/1573 and KK !44928.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 index 0569aeb..63df0ae 100644
@@ -707,7 +712,7 @@ index 251ac3f..3af0564 100644
  	assert(missingBytes == 0 && "Cereal Archive definitions incomplete. See previous logged errors.");
  }
 +
-+// Candidate-only direct ordered capture; four buffers in this opt-in build.
++// Opt-in direct ordered capture; four buffers in this build only.
 +bool MVKGraphicsPipeline::getOrderedXfbLayout(uint32_t* strides, uint32_t* masks, uint32_t& maxVertices, uint32_t& verticesPerPrimitive) {
 +    if (!_geometryModule || !_isGeometryPipeline) return false;
 +    Compiler compiler(_geometryModule->getSPIRV());

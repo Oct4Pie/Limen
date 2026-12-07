@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build the separately distributed, immutable Linux runtime package.
 #
-# This artifact is intentionally NOT placed inside Limen.app. The app pins
+# This artifact is not placed inside Limen.app. The app pins
 # its URL, size and SHA-256 in a tiny signed requirement record, downloads it to
 # Library/Caches, then atomically installs it under Library/Application Support.
 set -eu
@@ -56,9 +56,6 @@ python3 "$project_dir/tools/verify_desktop_seed.py" "$seed"
     python3 "$project_dir/tools/verify_guest_binaries.py" "$seed" \
         "$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release"
 )
-# Scan the final package below: its recursive scan covers these exact inputs,
-# staged metadata, allocated files and raw ext4 bytes. Re-scanning the same
-# 32 GiB disk before and after compression adds no final-artifact coverage.
 
 mkdir -p "$(dirname -- "$output")"
 temporary=$(mktemp -d "$(dirname -- "$output")/.limen-runtime.XXXXXX")

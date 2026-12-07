@@ -2,25 +2,20 @@ From: Limen contributors
 Subject: [PATCH] venus: block guest-implemented WSI extensions without swapchain
 
 vn_device_fix_create_info() removes the WSI extensions Venus implements in
-the guest from the device creation it forwards to the renderer, but it did
-so only inside `if (app_exts->KHR_swapchain)`. An application may enable one
-of those extensions on its own.
+the guest from the device creation it forwards to the renderer, but only
+inside `if (app_exts->KHR_swapchain)`. An application may enable one of
+those extensions on its own.
 
 ANGLE's Vulkan backend does exactly that: it enables
 VK_KHR_incremental_present whenever the physical device advertises it, and
 it does not enable VK_KHR_swapchain, so neither the has_wsi condition nor
-the swapchain condition held and the name was forwarded. The renderer's
+the swapchain condition holds and the name is forwarded. The renderer's
 physical device does not implement VK_KHR_incremental_present, so
-vkCreateDevice returned VK_ERROR_EXTENSION_NOT_PRESENT.
-
-On Limen this stopped Chromium 153 from using ANGLE's Vulkan backend at all:
-EGL initialization failed in createDeviceAndQueue() and the browser fell
-back to software rendering. Zink is unaffected because it enables
-VK_KHR_swapchain alongside incremental present, which is why the bug went
-unnoticed. Measured on a pinned KosmicKrisp host: a synthetic device
-creation asking only for VK_KHR_incremental_present returns -7, the same
-request with no device extensions returns VK_SUCCESS, and the guest
-advertises all 41 extensions ANGLE asked for.
+vkCreateDevice returns VK_ERROR_EXTENSION_NOT_PRESENT. Chromium then
+cannot use ANGLE's Vulkan backend at all: EGL initialization fails in
+createDeviceAndQueue() and the browser falls back to software rendering.
+Zink is unaffected because it enables VK_KHR_swapchain alongside
+incremental present.
 
 Block each of those extensions when the application enabled it, in the same
 style as the guest-native extensions handled further down the function, and
@@ -28,23 +23,14 @@ independently of VK_KHR_swapchain. Blocking is a no-op for an extension the
 application did not enable, and the early-out above merge_extension_names()
 is left intact because block_count still only grows for enabled extensions.
 
-Upstream: Mesa head 4b0f64ceac6a86af38c1e69cd38cf29f84ba611d still has the
-swapchain-dependent filtering; our guest pin is
-7b5c29eef7a7508d368153b5cc187ac9f73e5f7b (26.2.4). Merged MR !42528 fixes
-rectangle copying during presentation, not extension enablement, and no
-open MR or issue covers the no-swapchain case. ANGLE at Chromium's pin
-ed04c8113c6538f3e1264042da8cb4afd100369b enables supportsIncrementalPresent
-from advertised presence alone and current ANGLE main keeps that logic.
-
-
-
-Written against the guest pin this bundle ships,
-the stable Mesa source at 7b5c29eef7a7 (26.2.4), where it
-applies at --fuzz=0 and the virtio Vulkan driver compiles clean. Not yet
-wired into tools/runtime-arm64.Dockerfile or scripts/build-venus-guest, and
-no guest has run with it.
-
----
+Base: Mesa 26.2.4 7b5c29eef7a7508d368153b5cc187ac9f73e5f7b Upstream: Mesa
+head 4b0f64ceac6a86af38c1e69cd38cf29f84ba611d has the swapchain-dependent
+filtering, and no open MR or issue covers the no-swapchain case. Merged MR
+!42528 fixes rectangle copying during presentation, not extension
+enablement. ANGLE at Chromium's pin
+ed04c8113c6538f3e1264042da8cb4afd100369b enables
+supportsIncrementalPresent from advertised presence alone, and ANGLE main
+keeps that logic. ---
 --- a/src/virtio/vulkan/vn_device.c
 +++ b/src/virtio/vulkan/vn_device.c
 @@ -275,25 +275,6 @@

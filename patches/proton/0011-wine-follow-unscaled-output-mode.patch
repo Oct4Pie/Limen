@@ -7,8 +7,9 @@ unscaled Wine desktop into an unintended fullscreen-hack scaling ratio.
 Follow the new physical mode only if the previous virtual size matched
 the previous physical size. Keep deliberately scaled virtual modes intact.
 
-
----
+Upstream: Valve wine c53678ab22a8 retains this logic; Wine !12378
+concerns status propagation, not mode selection.
+https://gitlab.winehq.org/wine/wine/-/merge_requests/12378 ---
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c

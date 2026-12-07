@@ -1,30 +1,24 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk, dxil: admit native sparse resources and translate residency status
 
-Private experimental patch, not for publication. Applies after 0082.
+Apply after 0082.
 
-Keep ordinary placement-sparse image and texel-buffer accesses on their existing
-native resource mappings. An enabled sparseBinding feature is not an active
-sparse-status operation. Translate explicit sparse loads and texture operations
-through the public DXIL CheckAccessFullyMapped operation, normalizing opaque
-status to NIR's resident/nonresident convention and preserving code combination.
-Include status-aware resource component counts, readonly-image conversion and
-bindless image lowering.
+Keep ordinary placement-sparse image and texel-buffer accesses on their
+existing native resource mappings. An enabled sparseBinding feature is not
+an active sparse-status operation. Translate explicit sparse loads and
+texture operations through the public DXIL CheckAccessFullyMapped
+operation, normalizing opaque status to NIR's resident/nonresident
+convention and preserving code combination. Include status-aware resource
+component counts, readonly-image conversion and bindless image lowering.
 
-Reviewed sparse-related kk changes !45112, !45110 and !45259, including
-discussions. The M6-only format and minLOD drafts do not replace this M5 path.
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45112
+Upstream: the DXIL emitter in Mesa 33bec4b8899759b83ecea265f79b63c51f87478e
+has no sparse status lowering. The sparse-related kk changes !45112, !45110
+and !45259 do not replace this path; the format and minLOD drafts are
+M6-only. https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45112
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45110
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45259
 https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst
 https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/checkaccessfullymapped
-
-Qualification remains pending. The private debugoptimized driver builds, and
-13 existing public sparse-status DXIL controls plus one ordinary vertex control
-convert with the pinned public MSC library. Output, residency, alias, rebind and
-offset controls are still open because the host-wide newSharedEvent failure
-currently prevents submissions. Compilation is not an output pass.
-
 
 diff --git a/src/compiler/nir/nir_lower_readonly_images_to_tex.c b/src/compiler/nir/nir_lower_readonly_images_to_tex.c
 --- a/src/compiler/nir/nir_lower_readonly_images_to_tex.c

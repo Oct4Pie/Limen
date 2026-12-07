@@ -14,10 +14,12 @@ appeared, the same id on both launches, then an endless loading screen with
 the GPU idle.  Nothing named the refused pool: KosmicKrisp's vk_errorf reasons
 are not printed in release builds.
 
-vkCreateQueryPool now logs a refused pool with the driver's VkResult, its id
+vkCreateQueryPool logs a refused pool with the driver's VkResult, its id
 (the one the CS error later names) and its create info (query type, count,
 pipeline statistics, flags, whether a pNext chain was given).
 
+Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02 host/virglrenderer/patches/0017-vkr-log-query-pools-the-host-driver-refuses.patch, Apache-2.0/MIT
+Licence: vkr_query_pool.c retains MIT.
 
 ---
 --- a/src/venus/vkr_query_pool.c

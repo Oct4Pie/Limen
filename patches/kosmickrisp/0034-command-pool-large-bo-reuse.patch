@@ -1,11 +1,18 @@
-Subject: command pool large bo reuse
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus builder patches through 0033.
+Subject: kk: reuse large command-buffer BOs in the command pool
+
+Command buffers allocate a dedicated BO for each upload larger than
+KK_CMD_BO_SIZE and destroy it on reset. With KK_LARGE_BO_CACHE=1 the
+command pool keeps released large BOs, up to 128 BOs and 64 MiB, and hands
+one back when its size is at most twice the request and its alignment fits.
+On allocation failure the pool drops its cached BOs and retries.
+KK_LARGE_BO_CACHE_STATS=1 prints hit, miss and discard counts when the pool
+is destroyed. The cache is off by default.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0001-0033.
 Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697
 Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44786
 Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41480
 Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/37969
-Reference-commit: ee29d6c94cdb461a1cd9b62fe6ac74e14810b5bd
-
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index 0fdefb1..a5d83db 100644

@@ -1,3 +1,8 @@
+Subject: [PATCH] kk: extract full-width MSC vertex channels
+
+Use nir_ubitfield_extract/nir_ibitfield_extract when decoding pulled
+vertex channels. ubfe/ibfe take the width modulo 32, so a 32-bit channel would
+extract as width 0. Bump the MSC cache ABI to v5 (pullv2).
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc_vertex.h b/src/kosmickrisp/vulkan/kk_msc_vertex.h
 --- a/src/kosmickrisp/vulkan/kk_msc_vertex.h

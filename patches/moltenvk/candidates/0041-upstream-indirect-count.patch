@@ -1,7 +1,14 @@
-Opt-in count-buffer masking rebased from upstream MoltenVK PR 2775, commit
-3a6d21f9b8d64ab1e6de3443d2aa80705b5a29b7 (merge 92a43810bfebb1b8ebcfa7cb715cfd32ee26e7c8).
-Count-specific subset; zero-divisor changes are separate upstream work. Retains effective
-topology and routes all encoded branches through GPU-masked arguments.
+Opt-in count-buffer masking rebased from upstream MoltenVK PR 2775.
+
+Count-specific subset; zero-divisor changes are separate upstream work.
+Keeps effective topology and routes all encoded branches through
+GPU-masked arguments.
+
+Applied only when the experimental Zink MoltenVK build sets
+LIMEN_MOLTENVK_XFB4=1.
+
+Upstream: PR 2775 commit 3a6d21f9b8d64ab1e6de3443d2aa80705b5a29b7
+(merge 92a43810bfebb1b8ebcfa7cb715cfd32ee26e7c8).
 
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
 +++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h

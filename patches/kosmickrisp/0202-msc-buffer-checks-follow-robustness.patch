@@ -1,26 +1,26 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: MSC buffer bounds checks follow the pipeline's robustness
 
-Private local patch, not for publication. Applies after 0200.
+Apply after 0200.
 
-Converted shaders bounds-checked every buffer access whether or not the
+Converted shaders bounds-check every buffer access whether or not the
 application asked for robust buffer access: the converter's own check on
 every load, and a compare and a branch around each component of each
-storage-buffer access (a mat4 load was 16 branches). Vulkan requires neither
+storage-buffer access (a mat4 load is 16 branches). Vulkan requires neither
 without robustBufferAccess, robustBufferAccess2, pipeline robustness or
 nullDescriptor.
 
 1. LIMEN_KK_MSC_BOUNDS_CHECK=auto (default) keeps the converter's check only
    in shaders whose pipeline has robust uniform- or storage-buffer access or
-   null buffer descriptors. "always" is the old behaviour, "never" a
+   null buffer descriptors. "always" checks every shader, "never" is a
    diagnostic.
 2. LIMEN_KK_MSC_SSBO_BOUNDS=auto (default) drops the storage-buffer check in
    shaders without robust storage-buffer access or null descriptors, and uses
    "select" in the others: a load that is not wholly inside its buffer reads
    offset 0 of the same buffer and yields zero, with no branch. Stores and
    atomics branch once per access and fall back to per-component checks only
-   when that test fails. "component" is the old behaviour, "never" a
-   diagnostic. A vector load that straddles the end of a buffer now reads all
+   when that test fails. "component" checks each component, "never" is a
+   diagnostic. A vector load that straddles the end of a buffer reads all
    zero instead of its in-range components; Vulkan allows either.
 3. "select" needs offset 0 of every buffer a shader can name to be readable
    for 32 bytes. Buffers report 32 bytes (KK_BUFFER_TAIL_PAD) more memory than
@@ -31,13 +31,15 @@ nullDescriptor.
    table with size 0. LIMEN_KK_BUFFER_TAIL_PAD=0 restores exact sizes, and
    "select" then means "component".
 4. Vertex pulling already range-checks its loads; they are marked in bounds
-   and no longer checked twice.
+   and not checked twice.
 
 Both modes join the converter key and the worker request (protocol 8).
 LIMEN_KK_MSC_BOUNDS_LOG=1 prints the modes chosen for each shader.
 
-
-
+Upstream: Mesa main's MSL path bounds-checks only under robust access.
+!46466 (open) skips provably passing UBO checks in compute dispatches on
+that path; nothing covers the converter path, which is local.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46466
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
 index 6d1625a..936c241 100644

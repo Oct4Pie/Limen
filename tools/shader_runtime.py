@@ -9,7 +9,7 @@ driver. The rest of the runtime package (desktop, agent, media, FEX) doesn't,
 so a runtime rebuild with the same graphics components keeps this identity.
 
 One identity per route, from the guest graphics provenance record: source pins
-and patch hashes, never build outputs. A patch counts for a route when any
+and patch identities (tools/patch_identity.py), never build outputs. A patch counts for a route when any
 file it touches can affect that route. A patch whose file can't be found by
 name and hash, or that touches an unknown path, counts for every route.
 """
@@ -23,8 +23,14 @@ import re
 import subprocess
 import sys
 
+try:
+    from tools import patch_identity
+except ImportError:
+    import patch_identity
+
 ROOT = Path(__file__).resolve().parents[1]
-RULE = "limen-shader-runtime-1"
+# 2: patch records hold the patch's diff-body identity, not the file's SHA-256.
+RULE = "limen-shader-runtime-2"
 ROUTES = ("dxvk-kosmickrisp", "vkd3d-proton-kosmickrisp", "venus-kosmickrisp")
 TRANSLATOR = {"dxvk-kosmickrisp": "dxvk", "vkd3d-proton-kosmickrisp": "vkd3d-proton"}
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -73,7 +79,7 @@ def patch_files(root: Path) -> dict[tuple[str, str], Path]:
     for name in names:
         path = root / name
         if path.is_file():
-            files[(path.name, hashlib.sha256(path.read_bytes()).hexdigest())] = path
+            files[(path.name, patch_identity.sha256(path))] = path
     return files
 
 

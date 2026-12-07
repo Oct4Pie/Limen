@@ -1,5 +1,9 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: Bypass cached MSL objects for MSC integer-target admission
+
+Hash the mask of integer colour attachments into the graphics state hash,
+so pipelines with integer targets do not reuse MSL objects cached before
+the converter admitted them.
 
 Tracks-upstream: none
 

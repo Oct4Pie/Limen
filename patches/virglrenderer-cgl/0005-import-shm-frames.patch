@@ -1,6 +1,15 @@
-Tracks-upstream: none. ADR 0006 phase 4: import Venus/Neptune shared-memory
-frames into the CGL desktop. virglrenderer !1618 covers ANGLE through Metal
-heaps; CGL has no Metal-texture import, so mirror through an IOSurface.
+CGL: import shared-memory frames
+
+Venus and Neptune export frames as POSIX shared memory. Map that memory,
+wrap it as a Metal buffer without copying, and blit it into the
+IOSurface behind the CGL rectangle texture. Draws and copies that read
+an imported resource refresh it, at most once every 2 ms. Only BGRA and
+BGRX frames are imported, because the copy keeps byte order.
+
+virglrenderer !1618 covers ANGLE through Metal heaps. CGL has no
+Metal-texture import, so the frame is mirrored through an IOSurface.
+
+Tracks-upstream: none.
 
 --- a/src/vrend/vrend_cgl.h
 +++ b/src/vrend/vrend_cgl.h
@@ -33,7 +42,7 @@ heaps; CGL has no Metal-texture import, so mirror through an IOSurface.
     if (surface) CFRelease(surface);
 +}
 +
-+/* ADR 0006 phase 4: Venus and Neptune export frames as POSIX shared memory.
++/* Venus and Neptune export frames as POSIX shared memory.
 + * Wrap that memory as a Metal buffer without copying and blit it into the
 + * IOSurface the CGL texture samples. */
 +struct cgl_import {
@@ -193,7 +202,7 @@ heaps; CGL has no Metal-texture import, so mirror through an IOSurface.
        {
  #endif /* HAVE_EPOXY_EGL_H */
 +#ifdef ENABLE_CGL
-+         /* ADR 0006 phase 4: a Venus or Neptune frame arrives as shared
++         /* A Venus or Neptune frame arrives as shared
 +          * memory. Mirror it into an IOSurface-backed rectangle texture. */
 +         if (res->fd_type == VIRGL_RESOURCE_FD_SHM) {
 +            gr->target = GL_TEXTURE_RECTANGLE;

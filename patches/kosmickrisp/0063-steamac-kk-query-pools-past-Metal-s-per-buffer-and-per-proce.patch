@@ -27,11 +27,9 @@ Timestamp pools take chunks of 32 entries of counter heaps of 4096 created
 once for the process and shared by all devices (up to 32 heaps, 131072
 entries), instead of heaps of their own.
 
-Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
-host/kosmickrisp/patches/0037-kk-query-pools-past-Metal-s-per-buffer-and-per-proce.patch,
-Apache-2.0/MIT Licence: modified Mesa files retain MIT; steamac
-distribution Apache-2.0. Rebased for Limen Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9.
+Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02 host/kosmickrisp/patches/0037-kk-query-pools-past-Metal-s-per-buffer-and-per-proce.patch, Apache-2.0/MIT
+Licence: modified Mesa files retain MIT; steamac distribution Apache-2.0.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9
 
 diff --git a/src/kosmickrisp/libkk/kk_query.cl b/src/kosmickrisp/libkk/kk_query.cl
 index 9af1fe2f..1b802df9 100644

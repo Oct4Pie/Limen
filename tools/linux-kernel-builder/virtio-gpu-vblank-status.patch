@@ -1,8 +1,8 @@
 Subject: [LOCAL] virtio-gpu: expose read-only upstream vblank timer identity
 
 Applies after upstream a036f5fceedb. This is a getter-only status marker,
-not a timer implementation or a command-line toggle. The guest agent also
-checks that the experimental source-release event override is disabled.
+with no timer implementation or command-line toggle. The guest agent also
+checks that the source-release event override is disabled.
 
 --- a/drivers/gpu/drm/virtio/virtgpu_display.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_display.c

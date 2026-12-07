@@ -1,9 +1,11 @@
 Subject: [PATCH] Backport PR 2851 effective Vulkan primitive topology
 
-Rebased onto UTM ef1c546: unchanged render-state design and four ordinary
-fan decisions; omit the release-note hunk and retain the fork's pipeline
-accessor for source compatibility. No generated MSL/DrawInfo ABI changes.
-Geometry call sites consume this same encoder getter in 0019/candidates.
+Rebased onto UTM ef1c546 with the render-state design and the four ordinary
+fan decisions unchanged. The release-note hunk is omitted and the fork's
+pipeline accessor is kept for source compatibility. No generated MSL or
+DrawInfo ABI change. The geometry call sites in 0019 use the same encoder
+getter.
+
 
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm

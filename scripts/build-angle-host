@@ -43,7 +43,7 @@ test -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)" || {
     echo "modified ANGLE source: $source_dir" >&2
     exit 1
 }
-stride_patch_sha256=$(shasum -a 256 "$stride_patch" | awk '{print $1}')
+stride_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$stride_patch" | awk '{print $1}')
 
 inputs=$(
     {

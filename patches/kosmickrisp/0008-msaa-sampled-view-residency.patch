@@ -1,7 +1,9 @@
-Subject: msaa sampled view residency
+Subject: kk: add multisampled sampled views to the residency set
 
-
-
+Multisampled image views have their own bindless resource IDs, so making
+only the backing heap resident does not cover them. Add the sampled view
+texture to the device residency set when it is created and remove it before
+release.
 
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
 index 90eb6f63..1a935579 100644

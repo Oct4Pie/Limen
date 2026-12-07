@@ -1,8 +1,10 @@
-From: Limen local patches
-Subject: [LOCAL, UNQUALIFIED] report interactive moves to the capture manager
+From: Limen contributors
+Subject: [LOCAL] report interactive moves to the capture manager
 
-Only for the labwc 6ab9d3fe464b capture lane, after the popups patch. Home
-uses move begin/end to drag a guest window out to its own Mac window.
+Home uses move begin and end to drag a guest window out to its own Mac
+window.
+
+Base: labwc 6ab9d3fe464b, after labwc-capture-popups.patch.
 
 --- a/src/interactive.c
 +++ b/src/interactive.c

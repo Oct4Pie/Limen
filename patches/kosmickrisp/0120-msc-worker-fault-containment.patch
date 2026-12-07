@@ -1,3 +1,16 @@
+Subject: [PATCH] kk: contain MSC compile worker faults
+
+Bound each worker request by one absolute deadline (120 s) covering worker
+start, send and receive, with poll-based framed I/O and a frame size
+limit. Report a failure as a timeout, an invalid frame or a lost worker,
+with the pid and errno in the diagnostic. Validate responses strictly: no
+trailing bytes, a known rejection code, either a payload or a failure
+string, and an AIR cache record. A failed request retires the worker. The
+request protocol moves to version 2, which carries a test fault code.
+
+LIMEN_KK_MSC_WORKER_TEST_FAULT (abort, timeout, bad-frame, bad-cache,
+bad-air, bad-dxil, nir-error, converter-error) and
+LIMEN_KK_MSC_WORKER_TEST_TIMEOUT_MS (100 to 120000) are test hooks.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 --- a/src/kosmickrisp/vulkan/kk_msc.m

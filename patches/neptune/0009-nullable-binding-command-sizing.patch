@@ -1,17 +1,15 @@
 Subject: [PATCH] neptune: size nullable OM binding arrays by encoded elements
 
-Backport only four sizeof expressions from upstream commit
-a633d70be63518f2f3f44ade161dd4db20e268ba:
-https://github.com/osy/virtio-win-mesa/commit/a633d70be63518f2f3f44ade161dd4db20e268ba
-
 The encoder writes zero handles for a NULL binding array. D3D11 KEEP
 sentinels may supply UINT_MAX with NULL arrays; counting those elements
 requests 32 GiB and wraps the uint32 command size below the encoded bytes.
 Match the existing encoder. No wire-version, header or host change.
 
-The wider upstream commit migrates to wire version 2; this backport does
-not. Full method context is retained for the extracted encoder regression.
-
+Backport only four sizeof expressions from upstream commit
+a633d70be63518f2f3f44ade161dd4db20e268ba. The wider upstream commit
+migrates to wire version 2; this backport does not. Full method context is
+retained for the extracted encoder regression.
+https://github.com/osy/virtio-win-mesa/commit/a633d70be63518f2f3f44ade161dd4db20e268ba
 
 --- a/src/virtio/neptune/neptune-protocol/npt_protocol_guest_id3d11devicecontext.h
 +++ b/src/virtio/neptune/neptune-protocol/npt_protocol_guest_id3d11devicecontext.h

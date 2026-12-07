@@ -1,14 +1,18 @@
 From: Limen contributors
 Subject: [PATCH] dxvk: allow opt-in compute precompile independently of GPL
 
-Based on DXVK 3.1.1 b1a1c99 and applies to Proton a676404 as well.
-A compute-only library is an ordinary pipeline, so GPL admission need not
-exclude it. Retain the existing metadata checks, especially specialization.
-Auto preserves previous behaviour. True precompiles eligible compute shaders.
-DXVK_LIMEN_COMPUTE_TRACE=1 logs guest-clock shader registration, load compile,
-and first use with pipeline handles. It does not claim host readiness.
+A compute-only pipeline library is an ordinary compute pipeline, so GPL
+support need not gate it. The existing metadata checks, especially
+specialization, still apply. The dxvk.enableComputePipelineLibrary option
+defaults to Auto, which keeps the GPL-dependent behaviour. True precompiles
+eligible compute shaders and False disables compute precompile.
 
-Local integration; a human reviews and writes any upstream submission.
+DXVK_LIMEN_COMPUTE_TRACE=1 logs shader registration, load compile and first
+use with guest-clock timestamps and pipeline handles. It does not show when
+the host pipeline is ready.
+
+Base: DXVK 3.1.1 b1a1c99; also applies to Proton a676404. Upstream: no matching
+compute/GPL PR in DXVK master cbd2206.
 
 --- a/dxvk.conf
 +++ b/dxvk.conf

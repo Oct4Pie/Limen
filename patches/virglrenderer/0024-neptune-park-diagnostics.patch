@@ -1,9 +1,8 @@
 Subject: neptune: make the idle park bound tunable and count doorbell wakes
 
 Diagnostic only. NPT_RING_PARK_US (default 1000, unchanged behaviour)
-sets the bounded idle park; NPT_DEBUG=profile now reports how many
-parks a guest doorbell ended (idle_notified).
-
+sets the bounded idle park, and NPT_DEBUG=profile reports how many parks
+a guest doorbell ended (idle_notified).
 
 diff --git a/src/neptune/npt_common.c b/src/neptune/npt_common.c
 index f8f0c8a1..66c16577 100644

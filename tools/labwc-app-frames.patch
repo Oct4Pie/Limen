@@ -1,12 +1,14 @@
-From: Limen local patches
+From: Limen contributors
 Subject: [LOCAL] labwc: report focused root-surface buffers and output mode
 
-Pinned labwc 0.9.8 / wlroots 0.19.0. Foreign-toplevel protocols identify
-focus but expose no frame count. Count new root-surface buffers at commit,
-not desktop damage or frame callbacks. This covers XDG and managed Xwayland
-windows; sub-surface-only updates and X11 Presents coalesced before the
-Wayland surface are not counted as frames. The timer header ships beside
-this patch with its hash in source.sha256.
+Foreign-toplevel protocols identify focus but expose no frame count.
+Count new root-surface buffers at commit rather than desktop damage or
+frame callbacks. This covers XDG and managed Xwayland windows;
+sub-surface-only updates and X11 Presents coalesced before the Wayland
+surface are not counted. The timer header ships beside this patch with
+its hash in source.sha256.
+
+Base: labwc 0.9.8 with wlroots 0.19.0.
 
 --- a/include/view.h
 +++ b/include/view.h

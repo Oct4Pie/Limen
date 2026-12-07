@@ -6,7 +6,7 @@ unchanged on devices without that feature. Carry the bit through the existing
 compile-feature identity and isolated worker snapshot so those devices cannot
 share converted stages with Zink's clip-control device.
 
-Local MSC maintenance; no upstream MSC backend exists to adopt.
+There is no upstream MSC backend to adopt.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

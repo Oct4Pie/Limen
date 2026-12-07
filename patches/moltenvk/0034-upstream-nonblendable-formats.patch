@@ -1,7 +1,12 @@
-Backport: MoltenVK fb9f6c70d03e9fbd9860d87115d24a6c64ee43cb
-(2026-06-02), PR 2748. Exact upstream implementation, rebased by
-context onto the UTM fork. No serialized state changes; retain Limen
-archive marker 4c4d0002.
+Skip blending on color formats that cannot blend (MoltenVK PR 2748).
+
+Metal asserts when blending is enabled for a format that does not support it.
+Leave blending off for that attachment and log a warning. This is the exact
+upstream implementation, rebased by context onto the UTM fork. No serialized
+state change; the Limen archive marker stays 4c4d0002.
+
+Backport: MoltenVK fb9f6c70d03e9fbd9860d87115d24a6c64ee43cb, PR 2748.
+Upstream: https://github.com/KhronosGroup/MoltenVK/pull/2748
 
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm

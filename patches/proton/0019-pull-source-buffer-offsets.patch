@@ -4,6 +4,8 @@ MPEG-TS duration scanning stores GST_BUFFER_OFFSET as its seek start. Wine's
 pull adapter returned NONE for both cached and direct reads, so playback
 continued at EOF after the scan. Set offsets using the actual returned size.
 
+Upstream: Valve experimental_11.0 wg_parser.c is unchanged, and no Proton
+tsdemux issue has a matching fix.
 
 diff --git a/dlls/winegstreamer/wg_parser.c b/dlls/winegstreamer/wg_parser.c
 index 074f3f1..30d2b66 100644

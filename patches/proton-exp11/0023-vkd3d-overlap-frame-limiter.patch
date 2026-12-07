@@ -1,12 +1,12 @@
 From: Limen contributors
 Subject: [PATCH] vkd3d: run the frame limiter on GPU completion without present wait
 
-Port of proton/0023 to vkd3d-proton 30b0eb9. Upstream 26961518 already
-completes frames on GPU completion without present wait but skips
-delay_next_frame(); Venus has no present wait. LIMEN_VKD3D_OVERLAP=1 runs
-the limiter there. LIMEN_VKD3D_PRESENT_TRACE=1 logs present timings.
+Upstream 26961518 completes frames on GPU completion without present wait
+but skips delay_next_frame(); Venus has no present wait.
+LIMEN_VKD3D_OVERLAP=1 runs the limiter there. LIMEN_VKD3D_PRESENT_TRACE=1
+logs present timings. Runtime only; no shader or codegen change.
 
-# codegen-class: runtime-only
+Base: vkd3d-proton 30b0eb9. Port of proton/0023.
 
 diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
 index 2c6e9c7..1dad9e3 100644

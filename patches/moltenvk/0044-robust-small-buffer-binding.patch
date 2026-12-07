@@ -1,15 +1,18 @@
 Bind real buffers under 64 KiB with robustBufferAccess2 instead of a lost temporary copy.
 
+UTM's robustness2 path replaces buffers bound without argument buffers (push
+descriptors, discrete sets) with a CPU copy made at encode time, so shader
+writes are lost and GPU-written data is not seen (private buffers read zero).
+Bind the buffer itself. Null descriptors keep the zeroed temporary buffer.
+Reproducers: steamac texel_buffer.c push-descriptor case and queries.c result
+copies.
+
 From fxgl/steamac 6ef3992, Apache-2.0, author line "steamac <steamac@localhost>":
 https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0030-Bind-small-buffers-themselves-with-robustBufferAcces.patch
-(2026-10-05) Original authorship is unverified; preserve the upstream source attribution.
-Rebased onto Limen UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038. UTM's robustness2
-path replaced buffers bound without argument buffers (push descriptors, discrete sets) by a
-CPU copy made at encode time: shader writes were lost and GPU-written data was not seen
-(private buffers read zero). Null descriptors keep the zeroed temporary buffer. Repros:
-steamac texel_buffer.c push-descriptor case (output untouched before at aligned and unaligned
-offsets) and queries.c result copies (5 failures before, 0 after). utmapp/MoltenVK
-geometry-shaders 0790efd5 still has the copy.
+(2026-10-05) Original authorship is unverified; preserve the upstream source
+attribution. Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches
+0000-0038. Upstream: utmapp/MoltenVK geometry-shaders 0790efd5 still has the
+copy.
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
 index f671fde..3af6871 100644

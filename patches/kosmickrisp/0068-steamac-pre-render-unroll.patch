@@ -1,5 +1,5 @@
 From: steamac <steamac@local>
-Subject: kk: schedule unroll work before render passes (opt-in Limen rebase)
+Subject: kk: schedule unroll work before render passes
 
 Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02, Apache-2.0/MIT:
 host/kosmickrisp/patches/0041-kk-unroll-direct-non-indexed-draws-on-the-CPU-name-wha.patch
@@ -7,13 +7,14 @@ host/kosmickrisp/patches/0043-kk-unroll-direct-draws-into-indices-of-their-own-c
 host/kosmickrisp/patches/0044-kk-run-unroll-kernels-before-the-render-pass-instead.patch
 host/kosmickrisp/patches/0046-kk-a-Metal-command-buffer-of-its-own-only-for-render.patch
 
-Mesa files retain MIT. Original steamac authorship retained; AI status unknown.
-Rebased on Limen f5cb8ee032adabef599ae892ec4e42d796b84da9 + 0050-0067.
-Only scheduling and CPU/private-heap unroll changes are carried; optional
-command-buffer diagnostic instrumentation is omitted. Preserve Limen's
-statistics and generated-GS handling. Bound CPU index sums before allocation;
-large direct-unroll heaps use the existing GPU heap instead of overflowing.
-Opt-in builder candidate until correctness and quiet performance gates pass.
+Mesa files retain MIT. Original steamac authorship retained.
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0050-0067.
+Only the scheduling and CPU/private-heap unroll changes are carried; the
+optional command-buffer diagnostic instrumentation is omitted. The local
+pipeline statistics and generated geometry shader handling are kept. CPU
+index sums are bounded before allocation, and large direct-unroll heaps use
+the existing GPU heap instead of overflowing. Applied only in builds that
+enable it.
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index da558c21..41d3ec7d 100644

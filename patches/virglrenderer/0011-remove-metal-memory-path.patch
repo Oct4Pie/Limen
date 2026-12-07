@@ -1,5 +1,15 @@
-Retains Metal presenter; removes only Venus allocation/export
-dependency.
+vkr: remove the Metal memory path
+
+Drop the Venus allocation and export dependency on
+VK_EXT_external_memory_metal and VK_EXT_metal_objects
+(vkr_metal_helpers.m). The Metal presenter stays.
+
+Apply after 0010-host-memory-import.patch.
+Tracks-upstream:
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1685
+Upstream-head: 99697d77c56bbf2fedbdb974e7cbc0a4f88a941c
+Review: Yiwei Zhang asked for this cleanup as a
+separate change.
 
 diff --git a/src/meson.build b/src/meson.build
 index 0882d803..8b448a6b 100644

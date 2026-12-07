@@ -1,3 +1,14 @@
+Retire residency-set allocations after their command buffers complete.
+
+Removing an allocation from the device residency set while a committed
+command buffer may still use it is unsafe. Count logical owners per
+allocation and, when the last owner removes it, defer the removal until every
+command buffer committed before that point has completed. MoltenVK's Metal
+command buffer commits go through MVKDevice::commitMTLCommandBuffer(), which
+registers a completion handler with the tracker. Pending allocations stay
+retained, and the tracker context outlives MVKDevice so late completions can
+drain during device teardown.
+
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
 index 7915564..74f5868 100644
 --- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm

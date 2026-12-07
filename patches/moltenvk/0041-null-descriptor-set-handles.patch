@@ -1,14 +1,19 @@
 Treat VK_NULL_HANDLE set layouts as empty and skip VK_NULL_HANDLE bound descriptor sets.
 
+Guests send null set layouts (independent-set layouts) and null bound sets
+through Venus, and MoltenVK dereferences them on the renderer thread. A null
+set binds nothing, as on RADV and ANV. Reproducer: steamac
+repro/invalid_usage.c.
+
 From fxgl/steamac 6ef3992, Apache-2.0, author line "steamac <steamac@localhost>":
 https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0023-Treat-VK_NULL_HANDLE-descriptor-set-layouts-as-empty.patch
 (2026-10-05)
 https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0034-Ignore-VK_NULL_HANDLE-descriptor-sets-in-vkCmdBindDe.patch
-(2026-10-07) Original authorship is unverified; preserve the upstream source attribution.
-Rebased onto Limen UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038. Guests send these
-through Venus (independent-set layouts; Counter-Strike 2 binds a null set); MoltenVK
-dereferenced them on the renderer thread. A null set binds nothing (RADV/ANV behavior). Repro:
-steamac repro/invalid_usage.c (6/6 pass after, crash before). No upstream fix found.
+(2026-10-07) Original authorship is unverified; preserve the upstream source
+attribution. Rebased onto UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038.
+Upstream: no fix in KhronosGroup/MoltenVK 5189f8de, KhronosGroup/SPIRV-Cross 300681bb,
+utmapp/MoltenVK geometry-shaders 0790efd5 or utmapp/SPIRV-Cross geometry-shaders
+939b40b3.
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
 index 6b1b074..f671fde 100644

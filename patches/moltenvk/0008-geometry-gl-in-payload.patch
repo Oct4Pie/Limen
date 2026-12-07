@@ -1,7 +1,7 @@
 Geometry lowering turns a Vulkan geometry shader into an object/mesh pair. A
 geometry shader that reads `gl_in[].gl_Position` needs its builtin input block
-to travel through that payload as ordinary data. SPIRV-Cross previously omitted
-the block declaration and then rewrote its member access as the geometry
+to travel through that payload as ordinary data. Without this, SPIRV-Cross
+omits the block declaration and rewrites its member access as the geometry
 output (`out.gl_Position`), neither of which describes the local reconstructed
 input.
 

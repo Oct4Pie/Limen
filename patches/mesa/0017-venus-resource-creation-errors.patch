@@ -1,10 +1,14 @@
-Venus: return native buffer/image/view and memory-allocation errors. MR !42501 is
-NAK for masking fatal renderer errors: per-device recovery needs separate device
-rings and protocol status. This patch does not mask ring errors or change
-protocol. Known recoverable creation calls wait for their host result, including
-cache hits; cached requirements do not prove that creation succeeded. Keep cache
-contents and existing caller cleanup, preserving the actual VkResult. Local
-correctness policy. Cost qualification remains quiet.
+Venus: return native buffer/image/view and memory-allocation errors.
+
+Known recoverable creation calls wait for their host result, including
+cache hits, because cached requirements do not prove that creation
+succeeded. Cache contents and existing caller cleanup are kept, and the
+actual VkResult is returned. Ring errors are not masked and the protocol
+does not change.
+
+Upstream: Mesa main 5f63d33f95d0fcd463d8f547f61de53b7d8e3748. !42501 is
+NAKed for masking fatal renderer errors: per-device recovery needs
+separate device rings and protocol status.
 
 --- a/src/virtio/vulkan/vn_buffer.c
 +++ b/src/virtio/vulkan/vn_buffer.c

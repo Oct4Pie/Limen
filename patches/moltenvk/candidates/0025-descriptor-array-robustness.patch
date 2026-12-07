@@ -1,10 +1,21 @@
-Experimental descriptor-aware robustness2 lowering; NOT qualified or default. No
-replacement for descriptor-array size/stride lowering was found. Apply after
-0022. Prototype: separate descriptor size selection from buffer byte offsets,
-retain actual array type IDs and SSA-pointer provenance, use 64-bit bounds
-arithmetic. Aggregate array loads and multidimensional descriptors deliberately
-reject compilation until their correctness is tested. Not a feature-bit fix.
-Native fixture: tools/tests/msl_robust_descriptor_array.{comp,m}.
+Experimental descriptor-aware robustness2 lowering.
+
+Separate descriptor size selection from buffer byte offsets, keep the
+actual array type IDs and SSA-pointer provenance, and use 64-bit bounds
+arithmetic. Aggregate array loads and multidimensional descriptors fail
+compilation on purpose. Feature bits are unchanged. Native fixture:
+tools/tests/msl_robust_descriptor_array.{comp,m}.
+
+Not enabled by default; applied only by the experimental Zink MoltenVK
+build. Apply after 0022.
+
+Upstream: Khronos SPIRV-Cross
+aa217aeb6c9f0ace7a0ab233b28807edf45eb165 and UTM SPIRV-Cross
+998146d76fc5cbb2726f44c55e25fa28a573a782 have no descriptor-array
+size/stride lowering. https://github.com/utmapp/SPIRV-Cross/pull/1
+fixes struct-zero construction only.
+https://github.com/KhronosGroup/SPIRV-Cross/pull/2654 is open with a
+maintainer objection to incomplete geometry/XFB lowering.
 
 --- a/External/SPIRV-Cross/spirv_msl.cpp
 +++ b/External/SPIRV-Cross/spirv_msl.cpp

@@ -1,16 +1,18 @@
-From: Limen local integration
+From: Limen contributors
 Subject: [PATCH] vkr: report each worker's effective settings and driver image
 
-A/B runs used switches that never reached the render worker: Home and the
-VMM build a controlled environment, and the path passed to dlopen does not
-prove which image dyld loaded. After a worker's first vkCreateDevice, print
-one LIMEN_RENDERER_SETTINGS line: its graphics environment (after 0054's
-live settings), the image that serves vkQueueSubmit and vkGetInstanceProcAddr
-(dladdr), that driver's sha256, driverName/driverInfo, and any loaded image
-outside the system and the driver's bundle. The hash runs on a detached
-thread. Diagnostic only.
+Home and the VMM build a controlled environment for each render worker,
+so a switch can fail to reach it, and the path passed to dlopen does not
+prove which image dyld loaded. After a worker's first vkCreateDevice,
+print one LIMEN_RENDERER_SETTINGS line: its graphics environment (after
+0054's live settings), the image that serves vkQueueSubmit and
+vkGetInstanceProcAddr (dladdr), that driver's sha256,
+driverName/driverInfo, and any loaded image outside the system and the
+driver's bundle. The hash runs on a detached thread. Diagnostic only.
 
-Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus builder patches through 0059.
+Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches through 0059.
+Upstream: no open virglrenderer MR reports the resolved driver image, and
+vkr_library.c on main logs nothing about it.
 
 diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
 index 74700c3a..8281bbc1 100644

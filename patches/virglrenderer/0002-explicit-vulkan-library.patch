@@ -1,4 +1,9 @@
-Tracks-upstream: none (Limen local integration patch)
+vkr: load an explicit Vulkan library
+
+When VIRGL_VULKAN_LIBRARY is set, dlopen that path instead of searching
+for libvulkan. The path must be absolute.
+
+Tracks-upstream: none
 
 --- a/src/venus/vkr_library.c
 +++ b/src/venus/vkr_library.c

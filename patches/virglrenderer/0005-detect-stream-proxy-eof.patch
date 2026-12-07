@@ -1,4 +1,11 @@
-Tracks-upstream: none (Limen local integration patch)
+proxy: detect stream EOF in the connection check
+
+When poll reports the socket readable, proxy_socket_is_connected() peeks
+one byte without consuming it. Zero bytes means the peer closed the
+stream; an error other than EINTR, EAGAIN or EWOULDBLOCK also counts as
+disconnected.
+
+Tracks-upstream: none
 
 diff --git a/src/proxy/proxy_socket.c b/src/proxy/proxy_socket.c
 --- a/src/proxy/proxy_socket.c

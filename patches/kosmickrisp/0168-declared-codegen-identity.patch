@@ -1,10 +1,13 @@
 kk: use Limen's declared codegen identity for cache UUIDs
 
-Local only. The builder hashes the Mesa revision, reviewed codegen patches,
-native codegen helpers, converter pin and key format; never the link UUID.
-Unclassified inputs invalidate caches. Diagnostic-only patches and two
-reviewed logging-context lines do not. All other context is hashed too.
-Normal upstream builds retain the build-ID behavior.
+The builder hashes the Mesa revision, codegen patches, native codegen
+helpers, converter pin and key format, never the link UUID. Unclassified
+inputs invalidate caches. Diagnostic-only patches and two reviewed
+logging-context lines do not. All other context is hashed too. Normal
+upstream builds keep the build-ID behaviour.
+
+Upstream: Mesa main b7d2cb6d1e41 derives this from the binary build ID;
+no replacement in current kk/cache work.
 
 --- a/src/kosmickrisp/vulkan/kk_instance.c
 +++ b/src/kosmickrisp/vulkan/kk_instance.c

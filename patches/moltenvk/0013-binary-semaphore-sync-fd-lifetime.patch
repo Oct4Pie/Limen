@@ -1,3 +1,16 @@
+Fix binary semaphore sync-fd import and export.
+
+A temporary sync-fd import with fd -1 marks the semaphore's next wait as
+already satisfied instead of setting the shared event's signaled value.
+Permanent sync-fd imports are rejected. Export waits for the pending signal
+and advances the event value, as a wait operation does, and is allowed only
+on semaphores backed by a MTLSharedEvent.
+
+Ordinary binary semaphores use MTLEvent, as upstream does. A MTLSharedEvent is
+used only when the semaphore imports or exports a Metal shared event or is
+created exportable as a sync fd. Semaphore creation fails with
+VK_ERROR_OUT_OF_DEVICE_MEMORY when Metal cannot allocate the event.
+
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKSync.h b/MoltenVK/MoltenVK/GPUObjects/MVKSync.h
 index 9de3b50..f8397fd 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKSync.h

@@ -1,15 +1,15 @@
-Limen local fix: give command buffers MSC slot blocks and read diagnostic
-switches once. Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus
-builder patches through 0139.
+kk: give command buffers MSC slot blocks and read diagnostic switches
+once.
 
-Dynamic-buffer tables, push-descriptor tables and vertex metadata allocated slots
-from the device VMA heap per change and freed them all at command-buffer reset,
-under the MSC mutex. A D3D9 workload (GTA IV) spent 20% of the Venus ring thread
-in util_vma_heap_alloc/free and 5% in getenv() from per-draw debug switches.
-Command buffers now take 1,024-slot blocks and bump-allocate; the switches use
-DEBUG_GET_ONCE_BOOL_OPTION. GTA IV ring-space sleep fell from 0.94 to 0.06 s per
-2 s. CTS sample (dynamic offsets, push descriptors, vertex input, UBO; 1,043
-cases): identical to the previous driver, 0 failures.
+Dynamic-buffer tables, push-descriptor tables and vertex metadata
+allocate slots from the device VMA heap per change and free them all at
+command-buffer reset, under the MSC mutex, and per-draw debug switches
+call getenv(). Both cost time on the Venus ring thread. Command buffers
+take 1,024-slot blocks and bump-allocate from them; the switches use
+DEBUG_GET_ONCE_BOOL_OPTION.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0139.
+Upstream: MSC binding code exists only in this series.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

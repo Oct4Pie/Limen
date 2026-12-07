@@ -1,3 +1,8 @@
+Subject: [PATCH] kk: admit B10G11R11 UFLOAT vertex attributes on MSC
+
+util_format does not describe VK_FORMAT_B10G11R11_UFLOAT_PACK32 as a
+plain layout, so the MSC vertex-pulling format check would reject it. Accept
+that format as an exception.
 
 --- a/src/kosmickrisp/vulkan/kk_msc_vertex.h
 +++ b/src/kosmickrisp/vulkan/kk_msc_vertex.h

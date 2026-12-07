@@ -1,18 +1,19 @@
-Limen fixed-TSO discovery for Linux 6.18.52 (local experimental patch).
-
-Proton's Windows FEX bridges already consume the Asahi ABI. Standalone Linux FEX
-also needs patches/fex/0001-recognize-already-enabled-hardware-tso.patch to accept
-GET=TSO instead of only a DEFAULT-to-TSO transition.
-https://github.com/FEX-Emu/FEX/pull/5613
-https://lists.infradead.org/pipermail/linux-arm-kernel/2024-April/919154.html
-https://lists.infradead.org/pipermail/linux-arm-kernel/2024-May/926375.html
+Limen fixed-TSO discovery for Linux 6.18.52 (local patch).
 
 Only a versioned VMM /chosen property enables this fixed guarantee. Reject
 attempts to disable TSO rather than pretend to context-switch it. No change
-on other VMMs, on weak diagnostic boots, or without the experimental opt-in.
-This is not a proposal to expose Apple implementation-defined state in the
-generic ARM64 ABI. Per-process switching requires separate qualification.
+on other VMMs, on weak diagnostic boots, or without the opt-in. This is not
+a proposal to expose Apple implementation-defined state in the generic
+ARM64 ABI. Per-process switching is not covered.
 
+Proton's Windows FEX bridges already consume the Asahi ABI. Standalone
+Linux FEX also needs patches/fex/0001-recognize-already-enabled-hardware-tso.patch
+to accept GET=TSO instead of only a DEFAULT-to-TSO transition.
+
+Upstream: mainline has no memory-model prctl ABI.
+https://github.com/FEX-Emu/FEX/pull/5613
+https://lists.infradead.org/pipermail/linux-arm-kernel/2024-April/919154.html
+https://lists.infradead.org/pipermail/linux-arm-kernel/2024-May/926375.html
 
 --- a/kernel/sys.c
 +++ b/kernel/sys.c

@@ -2,20 +2,23 @@ Subject: [LOCAL ONLY] FEX exp11: finish queued disk-cache writes when a Windows 
 
 ARM64EC ProcessTerm and WOW64 BTCpuProcessTerm suspend every thread and
 return to Wine, which then kills the threads. Neither drains the
-low-priority DiskCache writer, so translations queued shortly before a game
-exits are lost, and a record being written is cut off. 0002 drains the
-Linux exit_group path; this covers the Windows paths games actually use
+low-priority DiskCache writer, so translations queued shortly before a
+process exits are lost, and a record being written is cut off. 0002
+drains the Linux exit_group path; this covers the Windows paths
 (ExitProcess and TerminateProcess both reach NtTerminateProcess).
 
-WorkQueueThread::DrainFor rejects new work and waits at most 250 ms for the
-queue to empty and the current item to finish. It doesn't join the worker:
-this runs while the process terminates, and once the queue is idle every
-accepted record is written. It runs before SuspendAllThreads, so no
-suspended thread can hold the queue lock. On timeout the worker keeps running until Wine kills it, and 0003
-rejects a cut-off record when the cache next loads. A second termination
-call returns at once.
+WorkQueueThread::DrainFor rejects new work and waits at most 250 ms for
+the queue to empty and the current item to finish. It doesn't join the
+worker, since this runs while the process terminates and every accepted
+record is written once the queue is idle. It runs before
+SuspendAllThreads, so no suspended thread can hold the queue lock. On
+timeout the worker keeps running until Wine kills it, and 0003 rejects a
+cut-off record when the cache next loads. A second termination call
+returns at once. Apply after 0002, 0003 and 0004-0009.
 
-Apply after 0002, 0003 and 0004-0009.
+Base: FEX 727948a503f1 (Proton experimental_11.0). Upstream: no
+drain on either Windows path in FEX main cbdc26b37481. Open PR
+6072 changes WOW64 cache loading only.
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
 index b10913d21..a741bd384 100644

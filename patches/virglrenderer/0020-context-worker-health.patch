@@ -1,15 +1,17 @@
-From: Limen local integration
+From: Limen contributors
 Subject: [PATCH] proxy: expose per-context worker health without poisoning siblings
 
-MR !1049 is closed; its discussion redirects worker failure handling to
-Mesa 26b3e02936825516cd60b416946819aef2332da3. That guest-side direction
-does not expose a host health query for Limen's live session contract.
+A dead worker leaves the render server alive. Query each context's
+existing non-consuming socket health check so the host can report a
+typed failure; sibling contexts and replacement creation remain
+available. Missing contexts are dead; in-process contexts without a
+callback keep their existing lifetime.
 
-A dead worker leaves the render server alive. Query each context's existing
-non-consuming socket health check so the host can report a typed failure;
-sibling contexts and replacement creation remain available. Missing contexts
-are dead; in-process contexts without a callback keep their existing lifetime.
-
+Upstream: virglrenderer main 123e0bc30504c7e745fc008debce30ab0d9a2955.
+!1049 is closed, and its discussion moves worker failure handling to the
+guest (Mesa 26b3e02936825516cd60b416946819aef2332da3), which gives the
+host no health query.
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1049
 
 --- a/src/virgl_context.h
 +++ b/src/virgl_context.h

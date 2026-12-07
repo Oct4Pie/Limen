@@ -11,30 +11,30 @@ epoxy_source="$project_dir/build/upstream/libepoxy-utm"
 epoxy_build="$project_dir/build/build/epoxy-cgl"
 epoxy_output="$project_dir/build/runtime/epoxy-cgl"
 patch="$project_dir/patches/virglrenderer-cgl/0001-cgl-core-context.patch"
-patch_sha256=15cad90ff9fcb6740eb3dec52ca65f350a095ca252f2602612ce498bd95a7c3d
+patch_sha256=69ce765d755bb9455609a87ba64d685d6b0d77db79a5efcee996ad068b6ec18d
 meson="$project_dir/build/tools/meson/bin/meson"
 clip_patch="$project_dir/patches/virglrenderer-cgl/0002-clip-distance-without-cull.patch"
-clip_patch_sha256=793be5a5cc1193d9bc63739de580afa209efe50f9be0e2726262b115f1c78ff6
+clip_patch_sha256=8942b495d92bd105e8433a8b8cbbe773c8804553d8744bcec53116144ddb07aa
 instance_patch="$project_dir/patches/virglrenderer-cgl/0003-core-instance-id.patch"
-instance_patch_sha256=e9b8a6b235e6ba0ebb30761d1048e4da633c832e8ddd00a2b2777ce755a50088
+instance_patch_sha256=4a4b23727c7bb9718d013184ac3c5d6d9c38a22d3718bd4ac52bf211d41b1328
 tess_patch="$project_dir/patches/virglrenderer-cgl/0004-tessellation-limits-without-atomics.patch"
-tess_patch_sha256=996ab17fc194cba5f37a4940aa5b907babcfd9f800fa0494fe2c20612f0cd529
+tess_patch_sha256=099417fabe7aefed3258982caacf83b86c58d66718b107b7a4b34e3574dfe8d3
 shm_import_patch="$project_dir/patches/virglrenderer-cgl/0005-import-shm-frames.patch"
-shm_import_patch_sha256=c5c70598fe0dbeb8ca30106fbe44970d7502ac3a60882ce6463c7d471ab272b0
+shm_import_patch_sha256=16c1dca3d481c8984f70eaf7d81c187404e70b167a03519ee9a2cf7e9d204368
 rgba_import_patch="$project_dir/patches/virglrenderer-cgl/0006-import-rgba-shm-frames.patch"
-rgba_import_patch_sha256=24675bee8d2156a0406167cf5937281ef03c4d9dfc4c97211c6fc05efd58dcec
+rgba_import_patch_sha256=41d853a802090bf814fed0413a013585635772cfea1eee777feb94403ac75200
 context_health_patch="$project_dir/patches/virglrenderer/0020-context-worker-health.patch"
-context_health_patch_sha256=38eefcf12332420a322b076be784f81d4e3edb621ffad7193ffec813bb17a10d
+context_health_patch_sha256=7bd39caab1634d5038e1b55389dec246b1f2b5d3dcc7cccfda98af1c16df5c1d
 test "$(uname -m)" = arm64 || { echo 'CGL host requires native ARM64' >&2; exit 1; }
 test "$(xcrun --show-sdk-version)" = 27.0 || { echo 'CGL host requires SDK 27.0' >&2; exit 1; }
 test "$("$meson" --version)" = 1.12.0 || exit 1
-test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || exit 1
-test "$(shasum -a 256 "$clip_patch" | awk '{print $1}')" = "$clip_patch_sha256" || exit 1
-test "$(shasum -a 256 "$instance_patch" | awk '{print $1}')" = "$instance_patch_sha256" || exit 1
-test "$(shasum -a 256 "$tess_patch" | awk '{print $1}')" = "$tess_patch_sha256" || exit 1
-test "$(shasum -a 256 "$context_health_patch" | awk '{print $1}')" = "$context_health_patch_sha256" || exit 1
-test "$(shasum -a 256 "$shm_import_patch" | awk '{print $1}')" = "$shm_import_patch_sha256" || exit 1
-test "$(shasum -a 256 "$rgba_import_patch" | awk '{print $1}')" = "$rgba_import_patch_sha256" || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$patch" | awk '{print $1}')" = "$patch_sha256" || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$clip_patch" | awk '{print $1}')" = "$clip_patch_sha256" || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$instance_patch" | awk '{print $1}')" = "$instance_patch_sha256" || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$tess_patch" | awk '{print $1}')" = "$tess_patch_sha256" || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$context_health_patch" | awk '{print $1}')" = "$context_health_patch_sha256" || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$shm_import_patch" | awk '{print $1}')" = "$shm_import_patch_sha256" || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$rgba_import_patch" | awk '{print $1}')" = "$rgba_import_patch_sha256" || exit 1
 mkdir -p "$output_dir" "$epoxy_output" "$project_dir/build/build" "$project_dir/build/upstream"
 mkdir "$build_dir.lock" 2>/dev/null || { echo 'CGL host build already active' >&2; exit 1; }
 trap 'rmdir "$build_dir.lock"' EXIT HUP INT TERM
@@ -125,11 +125,11 @@ git -C "$source_dir" add -N src/vrend/vrend_cgl.h src/vrend/vrend_cgl.m
 inputs="$output_dir/inputs.next"
 {
     printf 'revision=%s\nepoxy_revision=%s\nsdk=27.0\nmeson=1.12.0\nplatforms=cgl\nbuildtype=release\n' "$revision" "$epoxy_revision"
-    shasum -a 256 "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir/tools/limen_device_loss.h" "$project_dir/tools/limen_pipeline_cache.h" \
+    python3 "$project_dir/tools/patch_identity.py" "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir/tools/limen_device_loss.h" "$project_dir/tools/limen_pipeline_cache.h" \
         "$project_dir/tools/limen_frame_timeline.h" "$project_dir/tools/limen_compilation_policy.h" \
         "$project_dir/tools/limen_host_compilation_policy.h" "$project_dir/tools/limen_vkr_decode.h"
     git -C "$project_dir" ls-files 'patches/virglrenderer/*.patch' | while IFS= read -r prerequisite; do
-        shasum -a 256 "$project_dir/$prerequisite"
+        python3 "$project_dir/tools/patch_identity.py" "$project_dir/$prerequisite"
     done
     git -C "$source_dir" diff HEAD | shasum -a 256
     xcrun clang --version

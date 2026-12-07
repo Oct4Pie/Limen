@@ -5,15 +5,20 @@ Wine !9203 suppresses host window-manager corrections on the same
 monitor to avoid fullscreen resize loops. A physical output shrink also
 hits that filter because the old, larger window still contains the new
 output rectangle. The Wine desktop updates, but the Win32 window keeps
-its previous geometry, and Warframe keeps using its larger DX12 swapchain.
+its previous geometry, and the game keeps rendering to its larger
+swapchain.
 
 Remember the single, unscaled output an exact fullscreen window covered.
 Pass the window manager's geometry through when it matches the new
 unscaled output. Keep the existing filter for other WM corrections.
-LIMEN_WINE_FOLLOW_FULLSCREEN_OUTPUT=0 restores the previous behavior.
+LIMEN_WINE_FOLLOW_FULLSCREEN_OUTPUT=0 keeps the unpatched behavior.
 
-
----
+Base: Valve Wine 4c5e47d409a8. Upstream: !9203 is the intentional
+anti-flicker guard. !10620 covers fullscreen monitor
+acknowledgement, and !12820 concerns OpenGL FBO updates.
+https://gitlab.winehq.org/wine/wine/-/merge_requests/9203
+https://gitlab.winehq.org/wine/wine/-/merge_requests/10620
+https://gitlab.winehq.org/wine/wine/-/merge_requests/12820 ---
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
 @@ -2059,6 +2059,28 @@

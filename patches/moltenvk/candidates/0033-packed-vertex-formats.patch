@@ -1,7 +1,13 @@
-Subject: [LOCAL CANDIDATE] Narrow 10:10:10:2 vertex unpacking in stage-in and object shaders
+Subject: [LOCAL EXPERIMENT] Narrow 10:10:10:2 vertex unpacking in stage-in and object shaders
 
-Shader input format carries 1000 + VkFormat in the existing cache key.
-Archive schema 4c4d0008 rejects old generated MSL; keep patch 0020.
+Only eight normalized/scaled packed formats are implemented. The shader
+input format carries 1000 + VkFormat in the existing cache key. Archive
+schema 4c4d0008 rejects old generated MSL; keep patch 0020.
+
+Opt-in; applied only by the experimental Zink MoltenVK build.
+
+Upstream: MoltenVK PR 2029 and SPIRV-Cross PR 2204 are open; the broad
+vertex loader has unresolved maintainer objections.
 
 --- a/External/SPIRV-Cross/spirv_msl.hpp
 +++ b/External/SPIRV-Cross/spirv_msl.hpp
@@ -10,7 +16,7 @@ Archive schema 4c4d0008 rejects old generated MSL; keep patch 0020.
  	MSL_SHADER_VARIABLE_FORMAT_ANY16 = 9,
  	MSL_SHADER_VARIABLE_FORMAT_ANY32 = 10,
 +
-+	// Local candidate encoding: 1000 + VkFormat, kept in the existing cache key.
++	// Local extension encoding: 1000 + VkFormat, kept in the existing cache key.
 +	MSL_SHADER_VARIABLE_FORMAT_A2R10_UNORM = 1058,
 +	MSL_SHADER_VARIABLE_FORMAT_A2R10_SNORM = 1059,
 +	MSL_SHADER_VARIABLE_FORMAT_A2R10_USCALED = 1060,
@@ -28,7 +34,7 @@ Archive schema 4c4d0008 rejects old generated MSL; keep patch 0020.
  	return 1;
  }
  
-+// Candidate-private shader input formats are 1000 + VkFormat. The existing
++// Private shader input formats are 1000 + VkFormat. The existing
 +// format field participates in shader-cache matching; no IR type is changed.
 +static string packed_vertex_value(const string &raw, uint32_t format, uint32_t components)
 +{
@@ -125,10 +131,12 @@ Archive schema 4c4d0008 rejects old generated MSL; keep patch 0020.
  				break;
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
-@@ -2659,6 +2659,14 @@
+@@ -2659,6 +2659,16 @@
  			}
  		}
  
++        // Use a uint stage-in word and explicit unpacking for
++        // all normalized/scaled 10:10:10:2 formats, including object shaders.
 +        if ((pVKVA->format >= VK_FORMAT_A2R10G10B10_UNORM_PACK32 &&
 +             pVKVA->format <= VK_FORMAT_A2R10G10B10_SSCALED_PACK32) ||
 +            (pVKVA->format >= VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&

@@ -1,13 +1,17 @@
-From: Limen local integration
+From: Limen contributors
 Subject: [PATCH] vkr: say which ring and resource a reply-stream failure hit
 
-A vkSetReplyCommandStreamMESA naming a resource the context no longer has
-makes the ring fatal (and, with Limen 0004, ends the worker). The log gave
-only the id. Remember each context's last 64 resource destroys and report
-the ring id (0 for the virtqueue) and how long ago the guest destroyed the
-resource, or that it was not among them. Diagnostic only: the failure stays
-fatal as before.
+A vkSetReplyCommandStreamMESA naming a resource the context no longer
+has makes the ring fatal (and, with 0004, ends the worker), and the log
+gives only the ID. Remember each context's last 64 resource destroys and
+report the ring ID (0 for the virtqueue) and how long ago the guest
+destroyed the resource, or that it was not among them. Diagnostic only;
+the failure stays fatal.
 
+Base: a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches through 0056.
+Upstream: virglrenderer main 7b0f9d6ad3a8 keeps the same fatal path with
+the ID-only message, in vkr_resource_is_mapped since 6af59ee6.
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/blob/7b0f9d6ad3a8aca067f086fd9999a37a167d3a6e/src/venus/vkr_transport.c
 
 --- a/src/venus/vkr_context.c
 +++ b/src/venus/vkr_context.c

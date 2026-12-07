@@ -1,15 +1,16 @@
-Limen qualification guard for steamac's strict sparse residency advertisement.
+Subject: kk: put residencyNonResidentStrict behind MESA_KK_EXPERIMENTAL
+
+On Apple M5 GPUs,
+sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict
+fails: a volatile load after a store into an unbacked page returns the
+stored value. Do not advertise residencyNonResidentStrict by default; it is
+available with MESA_KK_EXPERIMENTAL=sparse_non_resident_strict for
+diagnosis. Color image residency and aliasing stay enabled independently.
+
 Origin: From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
 host/kosmickrisp/patches/0028-kk-sparse-binding-and-residency-with-Metal-4-placeme.patch,
-Apache-2.0/MIT. MIT source file licences retained. Local only.
-
-M5 fails sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict:
-a volatile load after a store into an unbacked page returns the stored value.
-A read-only probe and the VKD3D tiled gate do not catch it. Do not advertise
-residencyNonResidentStrict by default. The known-failing candidate is available
-only via MESA_KK_EXPERIMENTAL=sparse_non_resident_strict for diagnosis.
-Color image residency and aliasing remain enabled independently; default
-VKD3D tiled resources tier 2 / FL 12_0 qualification remains blocked.
+Apache-2.0/MIT. MIT source file licences retained. Upstream: Mesa
+main d1e369d8a63eb82ba277e4e25d35982ce2760204.
 
 diff --git a/src/kosmickrisp/vulkan/kk_debug.h b/src/kosmickrisp/vulkan/kk_debug.h
 --- a/src/kosmickrisp/vulkan/kk_debug.h

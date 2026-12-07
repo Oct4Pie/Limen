@@ -1,9 +1,13 @@
 vkd3d: flush pending stream archives during continuous compilation
 
-The idle timeout alone can be postponed indefinitely by startup PSOs. Retain
-the one-second idle flush, but also fflush at least every 15 seconds of dirty
-work. This bounds user-space buffered loss after a process abort; it does not
-promise power-loss durability. No pipeline identity or generated code changes.
+Startup PSOs can postpone the idle timeout indefinitely. Keep the
+one-second idle flush, and also fflush at least every 15 seconds of dirty
+work. This bounds user-space buffered loss after a process abort; it
+does not promise power-loss durability. No pipeline identity or generated
+code changes.
+
+Upstream: master 15dd1ee7864e still flushes only on the condition
+timeout, with no matching PR or cache/flush issue.
 
 --- a/libs/vkd3d/cache.c
 +++ b/libs/vkd3d/cache.c

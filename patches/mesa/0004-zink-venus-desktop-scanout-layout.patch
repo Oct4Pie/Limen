@@ -1,8 +1,9 @@
-From: Limen local patches
+From: Limen contributors
 Subject: [LOCAL PATCH] reject unsupported implicit Venus scanout layouts
 
-
-
+Zink on Venus creates scanout resources that have no explicit modifiers
+with linear tiling. GBM fails a scanout BO allocation with EINVAL when the
+stride query fails or reports zero.
 ---
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
 --- a/src/gallium/drivers/zink/zink_resource.c

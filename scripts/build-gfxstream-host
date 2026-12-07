@@ -4,13 +4,13 @@ set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 revision=07ee40efb0e7037a9a9b7fe59071e7c4997e7cbe
 patch="$project_dir/patches/gfxstream/0006-macos-shared-color-memory.patch"
-patch_sha256=486e9fd034ca1bca5ce4005878410c453ff5a2164397bd4d4b917feb1c0d71a0
+patch_sha256=50f470eec8be9404f7bf5a2322bfc2a5f50fc56209da175481482c1c3f22903c
 receiver_patch="$project_dir/patches/gfxstream/0009-macos-receiver-shm-blobs.patch"
-receiver_patch_sha256=afc6973c1cca8c4934af479f40a860b8501e5a1187564c9af91ca0e743d4f699
+receiver_patch_sha256=4a96f5d7c014eedada8130d354eaa68e5d7a2a82296b60920a1df0f5b88ade55
 image_patch="$project_dir/patches/gfxstream/0011-macos-receiver-image-layout.patch"
-image_patch_sha256=9c1370eae24546148facf89265f78d819ff16d15c5c1104eb43383dcd1060f13
+image_patch_sha256=4402102bf94f50fd36bdc7b5766b261a38b0b00bf8c0c38655183022d32560a0
 completion_patch="$project_dir/patches/gfxstream/0013-strict-gpu-release.patch"
-completion_patch_sha256=df0401abe225a46688766d174af3d9e31d4d95af41788de90dcca733681b2510
+completion_patch_sha256=f7871fd7334945b8082887dcf009db92fc785c0c433a19a9244bf6258d4dd614
 source_dir=${LIMEN_GFXSTREAM_SOURCE_DIR:-"$project_dir/build/upstream/gfxstream-host"}
 build_dir=${LIMEN_GFXSTREAM_BUILD_DIR:-"$project_dir/build/build/gfxstream-host"}
 output_dir=${LIMEN_GFXSTREAM_OUTPUT_DIR:-"$project_dir/build/runtime/gfxstream"}
@@ -30,10 +30,10 @@ if test ! -d "$source_dir/.git"; then
     git -C "$source_dir" -c advice.detachedHead=false checkout --detach FETCH_HEAD
 fi
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'gfxstream source revision mismatch' >&2; exit 1; }
-test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || { echo 'gfxstream sharing patch checksum mismatch' >&2; exit 1; }
-test "$(shasum -a 256 "$receiver_patch" | awk '{print $1}')" = "$receiver_patch_sha256" || { echo 'gfxstream receiver patch checksum mismatch' >&2; exit 1; }
-test "$(shasum -a 256 "$image_patch" | awk '{print $1}')" = "$image_patch_sha256" || { echo 'gfxstream image patch checksum mismatch' >&2; exit 1; }
-test "$(shasum -a 256 "$completion_patch" | awk '{print $1}')" = "$completion_patch_sha256" || { echo 'gfxstream completion patch checksum mismatch' >&2; exit 1; }
+test "$(python3 "$project_dir/tools/patch_identity.py" "$patch" | awk '{print $1}')" = "$patch_sha256" || { echo 'gfxstream sharing patch checksum mismatch' >&2; exit 1; }
+test "$(python3 "$project_dir/tools/patch_identity.py" "$receiver_patch" | awk '{print $1}')" = "$receiver_patch_sha256" || { echo 'gfxstream receiver patch checksum mismatch' >&2; exit 1; }
+test "$(python3 "$project_dir/tools/patch_identity.py" "$image_patch" | awk '{print $1}')" = "$image_patch_sha256" || { echo 'gfxstream image patch checksum mismatch' >&2; exit 1; }
+test "$(python3 "$project_dir/tools/patch_identity.py" "$completion_patch" | awk '{print $1}')" = "$completion_patch_sha256" || { echo 'gfxstream completion patch checksum mismatch' >&2; exit 1; }
 if test -z "$(git -C "$source_dir" status --porcelain)"; then
     git -C "$source_dir" apply "$patch"
     git -C "$source_dir" apply "$receiver_patch"
@@ -69,10 +69,10 @@ otool -L "$library" >"$output_dir/linked-libraries.txt"
     xcrun clang --version
     ninja --version
     shasum -a 256 "$0"
-    shasum -a 256 "$patch"
-    shasum -a 256 "$receiver_patch"
-    shasum -a 256 "$image_patch"
-    shasum -a 256 "$completion_patch"
+    python3 "$project_dir/tools/patch_identity.py" "$patch"
+    python3 "$project_dir/tools/patch_identity.py" "$receiver_patch"
+    python3 "$project_dir/tools/patch_identity.py" "$image_patch"
+    python3 "$project_dir/tools/patch_identity.py" "$completion_patch"
     git -C "$source_dir" diff | shasum -a 256
 } >"$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 lib/libgfxstream_backend.0.dylib >artifacts.sha256)

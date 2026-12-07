@@ -10,7 +10,6 @@ The release build otherwise uses UINT32_MAX as an array index.
 Mesa main 7e40a350598c still has the descriptor-set-only callback.
 Mesa !41914 handles the embedded case for ANV with ANV's own state.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41914
-
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
 --- a/src/kosmickrisp/vulkan/kk_shader.c

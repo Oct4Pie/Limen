@@ -1,20 +1,21 @@
 Limen local patch: present through DRI3 1.4 explicit sync with timeline points.
-Base: osy/virtio-win-mesa 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 plus patches
-0001-0006.
 
-The X server rejects PresentPixmapSynced with BadValue when either point is 0
-(present/present_request.c, proc_present_pixmap_synced), so on any DRI3 1.4
-server (Xwayland on Limen's labwc desktop) every DXMT present failed and the
-window stayed black. Xorg on the VirGL desktops reports an older DRI3, which
-took the poll path and worked.
+The X server rejects PresentPixmapSynced with BadValue when either point is
+0 (present/present_request.c, proc_present_pixmap_synced), so on any DRI3
+1.4 server, such as Xwayland under labwc, every DXMT present fails and the
+window stays black. Servers that report an older DRI3 take the poll path,
+which works.
 
-Give each image an acquire and a release timeline syncobj, imported into the
-X server once. A Present transfers its sync_file to the image's next acquire
-point (or signals it when there is no fence) and presents with that point on
-both timelines. Without DRM_CAP_SYNCOBJ_TIMELINE, or if the X server refuses a
-timeline, the session uses the poll path.
+Give each image an acquire and a release timeline syncobj, imported into
+the X server once. A Present transfers its sync_file to the image's next
+acquire point (or signals it when there is no fence) and presents with that
+point on both timelines. Without DRM_CAP_SYNCOBJ_TIMELINE, or if the X
+server refuses a timeline, the session uses the poll path.
 
-No upstream submissions or comments were made.
+Base: osy/virtio-win-mesa 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 plus
+patches 0001-0006. Upstream: branch `neptune` head
+694ea5e21c9b9461c59301727bca889a5e17e972 sends acquire/release point 0
+and no release syncobj; open PRs #4 and #5 don't touch the WSI.
 
 --- a/src/virtio/neptune/nptunix/npt_unix_wsi.c
 +++ b/src/virtio/neptune/nptunix/npt_unix_wsi.c

@@ -1,8 +1,10 @@
 From: Limen contributors
 Subject: [PATCH] venus: opt-in compute handle to protocol ID trace
 
-Join DXVK's guest handles with vkr operations without guessing from timing.
-Diagnostic only, off by default. No creation or dependency semantics change.
+With VN_LIMEN_COMPUTE_TRACE=1, log each compute pipeline's guest handle
+and protocol object ID, so DXVK's guest handles can be joined with vkr
+operations without guessing from timing. Diagnostic only, off by default.
+No creation or dependency semantics change.
 
 --- a/src/virtio/vulkan/vn_pipeline.c
 +++ b/src/virtio/vulkan/vn_pipeline.c

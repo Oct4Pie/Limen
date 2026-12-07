@@ -1,8 +1,15 @@
 Subject: [PATCH] local opt-in frame timeline instrumentation
 
-Ring offsets join transport without changing the guest wire ABI. The bundled host
-private protocol preserves session tags and original fence IDs. No synchronization
-policy changes. One isolated synchronous clock probe per second when enabled.
+Record Venus queue receive, dispatch, retire and fence-mapping events
+for the frame timeline. A worker opts in only when
+LIMEN_FRAME_TIMELINE_SESSIONS is set and the guest's context name
+carries a valid session tag. Ring offsets join transport events without
+changing the guest wire ABI. The bundled host-private render protocol
+preserves session tags and original fence IDs. No synchronization policy
+changes. When enabled, one isolated synchronous clock probe runs per
+second.
+
+Upstream: Mesa 77452b9092cc and virglrenderer e0a1caf3b147 checked.
 
 --- a/server/render_protocol.h
 +++ b/server/render_protocol.h

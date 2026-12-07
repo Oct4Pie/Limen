@@ -1,20 +1,17 @@
 Subject: [PATCH] kk: share a bounded pool of MSC compiler workers
 
-Each compiling thread used to own a worker process (a thread-local key), so a
-guest compiling on many threads produced as many concurrent converter
-processes on the host. They saturated the CPU the game itself needs: a
-Warframe session showed ~16 workers at ~47% each next to the VMM, with severe
-stutter and ~5 fps.
+With one worker process per compiling thread, a guest that compiles on
+many threads (DXVK uses one compiler thread per core) runs as many
+concurrent converter processes on the host, taking CPU time the game
+needs.
 
-Keep process isolation but share one process-wide pool. LIMEN_KK_MSC_WORKERS
-sets its size; the default is a quarter of the online CPUs clamped to 2..8.
-Requests beyond the limit wait for an idle worker until their deadline.
-Retirement rules are unchanged: transport failures, malformed frames and
-unusable payloads replace the worker, clean rejections and successes return
-it to the pool. The last MSC device to finish retires idle workers.
-
-
-
+Keep process isolation but share one process-wide pool.
+LIMEN_KK_MSC_WORKERS sets its size; the default is a quarter of the online
+CPUs clamped to 2..8. Requests beyond the limit wait for an idle worker
+until their deadline. Retirement rules are unchanged: transport failures,
+malformed frames and unusable payloads replace the worker, clean
+rejections and successes return it to the pool. The last MSC device to
+finish retires idle workers.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 index fb91724..981fd47 100644

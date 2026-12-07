@@ -1,10 +1,22 @@
-Limen local fix: defer unsatisfied semaphore dependencies before Metal submission.
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus builder patches through 0034.
-No matching fix; main still advertises WAIT_BEFORE_SIGNAL and sends unsatisfied
+Subject: kk: defer unsatisfied semaphore waits before Metal submission
+
+Metal 4 queue waits time out and let later commands run without the
+dependency being met, which is not Vulkan wait-before-signal behavior. Drop
+VK_SYNC_FEATURE_WAIT_BEFORE_SIGNAL so the runtime uses assisted submission,
+and always enable the submit thread, including with
+MESA_VK_ENABLE_SUBMIT_THREAD=0. Submissions reach the driver only after
+their waits are satisfied, and the driver never enqueues waitForEvent for
+Vulkan semaphores. Add a binary sync move that hands the producer's event to
+the temporary, so the application's semaphore can start a new signal cycle
+at once.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0001-0034. Upstream:
+no matching fix in Mesa main 0b2fa0445c2cdf6ab5e3a00214954670f0e0d2af or in the
+kk:, sync, timeline and fence MRs, including the discussions on !42268, !43697
+and !39067. Main still advertises WAIT_BEFORE_SIGNAL and sends unsatisfied
 dependencies to MTL4CommandQueue waitForEvent.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697
 https://developer.apple.com/documentation/metal/mtlevent
-
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
 --- a/src/kosmickrisp/vulkan/kk_device.c

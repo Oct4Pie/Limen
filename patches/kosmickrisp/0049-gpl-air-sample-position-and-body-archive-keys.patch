@@ -1,11 +1,15 @@
-KK: route sample positions through AIR and tag body archive identities. The
-sample_position.correctness.samples_2 CTS body crashes AGX dynamic-library
-compilation in setupShaderInputs when it calls get_sample_position directly. Move
-both sample-position NIR operations to a float2(uint) AIR callback, alongside the
-interpolation callbacks. A fresh actual Vulkan case then uses binary bodies
-without XPC failure. Tag libraries for the indexed shared archive helper; never
-blindly probe unindexed segments for binary functions. Apply normal unsigned
-layer/viewport I/O typing before body declarations.
+KK: route sample positions through AIR and tag body archive identities.
+
+A body that calls get_sample_position directly crashes AGX dynamic-library
+compilation in setupShaderInputs (CTS sample_position.correctness.samples_2).
+Move both sample-position NIR operations to a float2(uint) AIR callback,
+alongside the interpolation callbacks. Tag libraries for the indexed shared
+archive helper; unindexed segments are never probed for binary functions.
+Apply the normal unsigned layer/viewport I/O typing before body
+declarations.
+
+Upstream: Mesa main 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a. This
+is a local GPL integration path, not an upstream implementation.
 
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
 index c8bad151..f89c4e16 100644

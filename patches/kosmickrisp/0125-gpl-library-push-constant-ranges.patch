@@ -1,18 +1,14 @@
 Subject: [PATCH] vulkan: pass push-constant ranges to driver library compiles
 
-vk_graphics_pipeline_driver_library() built each library stage's
+vk_graphics_pipeline_driver_library() builds each library stage's
 vk_shader_compile_info without the pipeline layout's push-constant range,
-unlike vk_graphics_pipeline_compile_shaders(). KosmicKrisp's MSL path does not
-read the range, but the Metal Shader Converter path requires it, so every
-fragment-shader library with push constants was rejected and recompiled at
-link time.
+unlike vk_graphics_pipeline_compile_shaders(). KosmicKrisp's MSL path does
+not read the range, but the Metal Shader Converter path requires it, so
+every fragment-shader library with push constants is rejected ("invalid
+or missing push constant layout") and recompiled at link time.
 
 Pass the creating pipeline's layout and select the per-stage range with the
 existing get_push_range_for_stage().
-
-
-
-
 
 --- a/src/vulkan/runtime/vk_pipeline.c
 +++ b/src/vulkan/runtime/vk_pipeline.c

@@ -1,10 +1,14 @@
 Gfxstream Darwin shared host allocations
 
-Local experimental patch: allocate shared pages and import their host
-pointer, retain a real SHM descriptor for cross-worker export. Select a
-memory type from actual pointer and image requirements, never mask bits.
-No CPU staging copy. Reject unsupported pointer alignment explicitly.
+Allocate shared pages, import their host pointer and keep a real SHM
+descriptor so another renderer worker can import the allocation. The
+memory type is chosen from the pointer and image requirements without
+masking bits, and there is no CPU staging copy. Unsupported pointer
+alignment is rejected.
 
+Base: google/gfxstream 07ee40efb0e7037a9a9b7fe59071e7c4997e7cbe
+Upstream: https://github.com/google/gfxstream/pull/168 leaves IOSurface
+and IPC sharing as follow-up work.
 diff --git a/host/virtio_gpu_frontend.cpp b/host/virtio_gpu_frontend.cpp
 index 3b5eaaf1..fff5b4ed 100644
 --- a/host/virtio_gpu_frontend.cpp

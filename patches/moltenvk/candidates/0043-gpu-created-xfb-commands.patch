@@ -1,10 +1,14 @@
-From: Limen local research
+From: Limen contributors
 Subject: [PATCH] Build ordered XFB mesh commands on GPU
 
-Opt-in XFB4 only. Generated shader/archive schema 4c4d0013. GPU-written
-execute ranges; no CPU draw-argument readback.
+GPU-written execute ranges; no CPU draw-argument readback. Generated
+shader/archive schema 4c4d0013.
 
----
+Applied only when the experimental Zink MoltenVK build sets
+LIMEN_MOLTENVK_XFB4=1.
+
+Upstream: no replacement in the MoltenVK ICB discussions #1796, #2247 and
+#2775. ---
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm

@@ -1,19 +1,16 @@
 From: Limen contributors
 Subject: [PATCH] kk: share MSC buffer-address lookups per base pointer
 
-Local patch. Applies after 0187.
+Apply after 0187.
 
 0084 resolves each global load, store or atomic through a binary search of
 the submission's address directory before the access. VKD3D-Proton reads
 root descriptors and raw buffers at many constant offsets from one base
-address, so DX12 shaders repeated the search per access: Warframe DX12's hot
-shaders ran 9,000-25,000 instructions per invocation, limited by integer and
-control-flow throughput. Resolve a base address once where it is defined and
-give each base+constant access a fast path when the found record covers it;
-anything else keeps the exact per-access search.
-LIMEN_KK_MSC_ADDRESS_SHARE=0 restores the old lowering, and the MSC cache
-identity records the choice.
-
+address, so DX12 shaders repeat the search per access. Resolve a base
+address once where it is defined and give each base+constant access a fast
+path when the found record covers it; anything else keeps the exact
+per-access search. LIMEN_KK_MSC_ADDRESS_SHARE=0 restores per-access
+lookups, and the MSC cache identity records the choice.
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 index 20fc662..8cdcf3f 100644

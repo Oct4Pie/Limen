@@ -1,7 +1,17 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: experimental MSC dynamic, inline, push and bounded descriptors
 
-Private experimental patch, not for publication.
+Admit dynamic buffers, inline uniform blocks and push descriptors on the
+MSC path. CPU shadows keep texel-buffer range and offset data that the
+native descriptor entries lack. Bindless descriptor indices are checked
+against the binding's logical extent and the set's table size before
+flattening, so an out-of-range index reads a shared zero entry instead of
+the next binding.
+
+Shaders that need MSL-side emulation stay on MSL: sparse residency,
+runtime image-view minLOD, custom border colours, software sampler
+reduction, immutable-sampler emulation, robust or null vertex inputs, and
+sparse image or texel bindings.
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c

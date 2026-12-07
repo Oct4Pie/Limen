@@ -1,9 +1,16 @@
-Backport: libepoxy 47d975d726ece5747333ccd9c96d2d76ac753924. Backport the upstream
-Apple library names to UTM 5014658. The fork already enables EGL dispatch and
-resolves pinned EGL/GLES dependencies explicitly; the optional Qt discovery hunks
-are not needed by this builder. Keep the fork's iOS framework branch: Limen builds
-macOS ARM64 only. No macOS loader delta from upstream; includes its GLES1 name as
-well as EGL and GLES2. Drop on the next libepoxy pin that contains upstream's
+Backport: libepoxy 47d975d726ece5747333ccd9c96d2d76ac753924.
+Author: Akihiko Odaki <odaki@rsg.ci.i.u-tokyo.ac.jp>
+Upstream:
+https://github.com/anholt/libepoxy/commit/47d975d726ece5747333ccd9c96d2d76ac753924
+Upstream state: present in
+d1f952c4565c389d82fd1657153e84e050f35b27.
+
+Backport the upstream Apple library names to UTM 5014658. The fork
+already enables EGL dispatch and resolves pinned EGL/GLES dependencies
+explicitly, so the optional Qt discovery hunks are left out. Keep the
+fork's iOS framework branch; Limen builds for macOS ARM64 only. The
+macOS loader names match upstream, including GLES1 as well as EGL and
+GLES2. Drop this patch on the next libepoxy pin that contains upstream's
 Apple loader names.
 
 diff --git a/src/dispatch_common.c b/src/dispatch_common.c

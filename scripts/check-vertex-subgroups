@@ -3,7 +3,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 driver=${1:?driver directory}
 kind=${2:?kosmickrisp or moltenvk}
-out=${3:?evidence directory}
+out=${3:?result directory}
 expected_full=${4:-0}
 expected_minimal=${5:-0}
 loader=${LIMEN_SUBGROUP_LOADER:-"$root/build/runtime/kosmickrisp/loader"}

@@ -1,16 +1,16 @@
-Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44474
-Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38325
-
-From: Limen local patches
+From: Limen contributors
 Subject: [PATCH] zink: update the graphics pipeline when vertex elements change
 
-Local patch for Mesa 26.2.3, 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2.
-Heaven scene 22 changes from packed static meshes to float32 cloth arrays.
-Binding the new vertex elements sets vertex_state_changed, but the draw's
-pipeline-update gate omits it. The old half-float pipeline survives until a
-batch change, and emit_dynamic_state then clears vertex_state_changed.
-Include that flag so static vertex-input formats select the right pipeline.
+Binding new vertex elements sets vertex_state_changed, but the draw's
+pipeline-update check omits it. When a draw switches vertex formats, for
+example from packed half-float meshes to float32 arrays, the old pipeline
+survives until a batch change, and emit_dynamic_state then clears
+vertex_state_changed. Include that flag so static vertex-input formats
+select the right pipeline.
 
+Base: Mesa 26.2.3 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
+Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44474
+Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38325
 
 diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/zink_draw.cpp
 --- a/src/gallium/drivers/zink/zink_draw.cpp

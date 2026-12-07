@@ -45,14 +45,14 @@ esac
 tls_patch="$project_dir/patches/mesa/0010-upstream-venus-tls-unload.patch"
 if test "$variant" = mesa-26.2-stable; then
     tls_patch="$project_dir/patches/mesa/0011-upstream-venus-sync-fd-signal-payload.patch"
-    test "$(shasum -a 256 "$tls_patch" | awk '{print $1}')" = \
-        65bb458635a5fed07862636052609abac3d5dc2da6c52060ba1b9f79cf54e55d || {
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$tls_patch" | awk '{print $1}')" = \
+        6a7794425ffed13832308eb54fe0d808b27f73318e8b99bfaee334d6fc0c25d9 || {
         echo 'Venus SYNC_FD patch hash mismatch' >&2; exit 1
     }
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_queue.c src/virtio/vulkan/vn_sync.h | LC_ALL=C sort)
 else
-    test "$(shasum -a 256 "$tls_patch" | awk '{print $1}')" = \
-        75565f756b1494471c53c96e60bc9552aae7adcb6c67602062cc0ec0a1242d98 || {
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$tls_patch" | awk '{print $1}')" = \
+        10a42dd8bfff7bbd9bdcaf9aee2ec700033d9512caa695f7cc06a54903162711 || {
         echo 'Venus TLS unload patch hash mismatch' >&2; exit 1
     }
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_common.c | LC_ALL=C sort)
@@ -60,14 +60,14 @@ fi
 patches="$patches $tls_patch"
 # a process may name its host driver lane.
 lane_patch="$project_dir/patches/mesa/0015-venus-limen-context-lane.patch"
-test "$(shasum -a 256 "$lane_patch" | awk '{print $1}')" = \
-    7462c454179423b22c61728e2109c2b01c1857e115566fee77d546de16ee97e4 || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$lane_patch" | awk '{print $1}')" = \
+    a4ebb7f40d9854944a0c74abf5b720ccd753870dad063d354bbc52bf2475a5b7 || {
     echo 'Venus context-lane patch hash mismatch' >&2; exit 1
 }
 patches="$patches $lane_patch"
 process_name_patch="$project_dir/patches/mesa/0016-venus-context-process-name.patch"
-test "$(shasum -a 256 "$process_name_patch" | awk '{print $1}')" = \
-    ccd5e6a5a81a0efb5d122df1777bc7a4071977dc80c2c56c258d7e0767a08eda || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$process_name_patch" | awk '{print $1}')" = \
+    ab66e18fa19ab05ef3a082e0fee2e24795b7960e2b2134b263aca9c5e2841caf || {
     echo 'Venus context process-name patch hash mismatch' >&2; exit 1
 }
 patches="$patches $process_name_patch"
@@ -76,8 +76,8 @@ pipeline_patch="$project_dir/patches/mesa/0013-venus-pipeline-creation-errors.pa
 case "${LIMEN_VENUS_SYNC_PIPELINES:-1}" in
     0) ;;
     1)
-        test "$(shasum -a 256 "$pipeline_patch" | awk '{print $1}')" = \
-            169ed7417b7e2f73cdbe7959b4623ba9b689ba3ada68b10b7343cd0dcee4ae51 || exit 1
+        test "$(python3 "$project_dir/tools/patch_identity.py" "$pipeline_patch" | awk '{print $1}')" = \
+            b11ed8a9598a5a86bb89077df167729a6b5b753300439a5d5d23f3f01afaf4e3 || exit 1
         patches="$patches $pipeline_patch"
         expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_pipeline.c | LC_ALL=C sort)
         ;;
@@ -85,15 +85,15 @@ case "${LIMEN_VENUS_SYNC_PIPELINES:-1}" in
 esac
 desktop_wsi=${LIMEN_VENUS_DESKTOP_WSI:-0}
 resource_error_patch="$project_dir/patches/mesa/0017-venus-resource-creation-errors.patch"
-test "$(shasum -a 256 "$resource_error_patch" | awk '{print $1}')" = \
-    b9f1593d986077fbe9b13a1cb67d6ad167dd7e9d6902621c36248e8eac40274d || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$resource_error_patch" | awk '{print $1}')" = \
+    6dc58f104289144c36ce865d1830cd25c60294143d6e85a595196e9d7f3fb1b4 || exit 1
 patches="$patches $resource_error_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_buffer.c src/virtio/vulkan/vn_image.c \
     src/virtio/vulkan/vn_device_memory.c | LC_ALL=C sort -u)
 constructor_error_patch="$project_dir/patches/mesa/0018-venus-constructor-errors.patch"
-test "$(shasum -a 256 "$constructor_error_patch" | awk '{print $1}')" = \
-    97f88da33ed729300dd562a7eb28a3a41347507aa151783637ecc6f464b3ff33 || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$constructor_error_patch" | awk '{print $1}')" = \
+    4169dddd2bf28c04189d3393139e21c1cc4e745beab883f677b4899e15594d13 || exit 1
 patches="$patches $constructor_error_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_acceleration_structure.c \
@@ -103,8 +103,8 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
 # Async present re-takes acquire_mutex after waiting for rendering; don't
 # hold it across an unbounded acquire (Wolfenstein II X11 deadlock).
 acquire_patch="$project_dir/patches/mesa/0019-venus-acquire-without-blocking-async-present.patch"
-test "$(shasum -a 256 "$acquire_patch" | awk '{print $1}')" = \
-    3ba2917e7801282c6df36f68c77546719820f834676cb398bb6c9f80daae648a || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$acquire_patch" | awk '{print $1}')" = \
+    71af392af8dec48942face8d4cc1c0b02df192ef4ff32e945ea82a95df492525 || {
     echo 'Venus acquire patch hash mismatch' >&2; exit 1
 }
 patches="$patches $acquire_patch"
@@ -114,15 +114,15 @@ case "$desktop_wsi" in
     0) ;;
     1)
         desktop_patch="$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch"
-        test "$(shasum -a 256 "$desktop_patch" | awk '{print $1}')" = \
-            e696f062c2781e62d3c46feeb41a960ce94573bd76f55890094551e1d412c1f9 || {
+        test "$(python3 "$project_dir/tools/patch_identity.py" "$desktop_patch" | awk '{print $1}')" = \
+            5dbe908524c438c2ff27f30f2948086ac39470f46d525ef3c11877772e72dd54 || {
             printf '%s\n' 'desktop WSI patch hash mismatch' >&2
             exit 1
         }
         patches="$patches $desktop_patch"
         pitch_patch="$project_dir/patches/mesa/0008-venus-wsi-prime-native-linear-pitch.patch"
-        test "$(shasum -a 256 "$pitch_patch" | awk '{print $1}')" = \
-            a174624cb60650da1ea2353769a67a1c9812a4cea0fe7a9e68dab5e2e072cad4 || {
+        test "$(python3 "$project_dir/tools/patch_identity.py" "$pitch_patch" | awk '{print $1}')" = \
+            5861bbdae95f00e9d94b537a0084b947ec4924c2e14ab98ac38de4aec625f435 || {
             printf '%s\n' 'desktop PRIME pitch patch hash mismatch' >&2
             exit 1
         }
@@ -134,41 +134,41 @@ case "$desktop_wsi" in
     *) printf '%s\n' 'LIMEN_VENUS_DESKTOP_WSI must be 0 or 1' >&2; exit 2 ;;
 esac
 feedback_tls_patch="$project_dir/patches/mesa/0021-venus-feedback-tls-fixes.patch"
-test "$(shasum -a 256 "$feedback_tls_patch" | awk '{print $1}')" = \
-    280c033eefbec7e8cfc80e8da8f0c0119150f42c2528b42e7ec710e42f3528c9 || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$feedback_tls_patch" | awk '{print $1}')" = \
+    6320a05c0e9b145896bef7ef83205bdb7009e2e477cdff2f05a42157f4c06d75 || {
     echo 'Venus upstream !45415 backport hash mismatch' >&2; exit 1
 }
 ring_wait_patch="$project_dir/patches/mesa/0022-venus-ring-wait-fixes.patch"
-test "$(shasum -a 256 "$ring_wait_patch" | awk '{print $1}')" = \
-    b2de39531cac37433b9efc40125c86afc17509226ad64deeea4fc02ff5b2bd23 || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$ring_wait_patch" | awk '{print $1}')" = \
+    9a7702fa0e796ebbb5aab77680c3ba22da1029e8c3c3da4f51268d8047392a71 || {
     echo 'Venus upstream !45503 backport hash mismatch' >&2; exit 1
 }
 async_descriptors_patch="$project_dir/patches/mesa/0023-venus-async-descriptor-sets-and-buffer-views.patch"
-test "$(shasum -a 256 "$async_descriptors_patch" | awk '{print $1}')" = \
-    cd1a4dd42fcccd4d504c5df5011244a536cb51c52ebf202e9f92a09b4403013e || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$async_descriptors_patch" | awk '{print $1}')" = \
+    5e6eb65eb9a5ce0bea6b2f72cc41d38e8bf579f6a9a27f9dc9970629ee9cb4ea || {
     echo 'Venus asynchronous descriptor patch hash mismatch' >&2; exit 1
 }
 present_telemetry_patch="$project_dir/patches/mesa/0024-venus-off-thread-present-telemetry.patch"
-test "$(shasum -a 256 "$present_telemetry_patch" | awk '{print $1}')" = \
-    57f21d751a4be35a7f7035e10f86ca89a2ba41e83c8a65dade947199aebc3b2f || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$present_telemetry_patch" | awk '{print $1}')" = \
+    4e7fd06b84d9397db85a6e4a2fb350b9a7bc675a1b2b69d41b0f299448bc1d43 || {
     echo 'Venus present telemetry patch hash mismatch' >&2; exit 1
 }
 patches="$patches $feedback_tls_patch $ring_wait_patch $async_descriptors_patch $present_telemetry_patch"
 pipeline_status_patch="$project_dir/patches/mesa/0025-venus-deferred-pipeline-status.patch"
-test "$(shasum -a 256 "$pipeline_status_patch" | awk '{print $1}')" = \
-    60139f957206a7d550e1bad16206e51b3a9da2979753655828509fca62a78595 || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$pipeline_status_patch" | awk '{print $1}')" = \
+    7ad901fab11389ad9ed1709e9873518dcff2da18adcb99bc387933b96e7109bc || {
     echo 'Venus deferred pipeline status patch hash mismatch' >&2; exit 1
 }
 patches="$patches $pipeline_status_patch"
 draw_frame_patch="$project_dir/patches/mesa/0027-venus-draw-frame-marker.patch"
-test "$(shasum -a 256 "$draw_frame_patch" | awk '{print $1}')" = \
-    b2592d58ea6cd4d31d4c9099cef211bcda44c6de2ecdc5409602168bef446de0 || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$draw_frame_patch" | awk '{print $1}')" = \
+    958851358a636feada68ff409176f10104f745830a23fd6abd0f34dbff7e631f || {
     echo 'Venus draw-frame marker patch hash mismatch' >&2; exit 1
 }
 if test "${LIMEN_VENUS_SYNC_PIPELINES:-1}" = 1; then
     pipeline_modes_patch="$project_dir/patches/mesa/0026-venus-pipeline-creation-modes.patch"
-    test "$(shasum -a 256 "$pipeline_modes_patch" | awk '{print $1}')" = \
-        1b536894f35bd2b709d3bece07ac724bda1fbe57f63e75bcdd29fd33f48c8a1d || {
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$pipeline_modes_patch" | awk '{print $1}')" = \
+        c08eb558ba7220eb0b6426cac624f40058ee5579d08d40de43245c3b18d621c2 || {
         echo 'Venus pipeline creation modes patch hash mismatch' >&2; exit 1
     }
     patches="$patches $pipeline_modes_patch"
@@ -205,41 +205,41 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_wsi.c | LC_ALL=C sort -u)
 patches="$patches $draw_frame_patch"
 compute_trace_patch="$project_dir/patches/mesa/0028-venus-compute-pipeline-trace.patch"
-test "$(shasum -a 256 "$compute_trace_patch" | awk '{print $1}')" = \
-    abf33516400bb3d26183769b24c531ac8000773ea8e0d99662cd65dc84f60a2d || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$compute_trace_patch" | awk '{print $1}')" = \
+    67d01c4eac54abc1af282e15c07bf5ec4978f69f180e5c52d1d51d4a60046b20 || exit 1
 patches="$patches $compute_trace_patch"
 compilation_policy_patch="$project_dir/patches/mesa/0029-venus-app-compilation-policy.patch"
 compilation_policy_header="$project_dir/tools/limen_compilation_policy.h"
-test "$(shasum -a 256 "$compilation_policy_patch" | awk '{print $1}')" = \
-    08b4ae1fde088b7ed217d63c18e6b2fe2d29feafd530f1441cc9289887b14903 || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$compilation_policy_patch" | awk '{print $1}')" = \
+    c4b58c80e88d5ae74202697e902266bd30541c3a0908967ec8c2878a93df4ed9 || exit 1
 test "$(shasum -a 256 "$compilation_policy_header" | awk '{print $1}')" = \
     4b32a8a3241ad765e909b525f6a1feb6cd9e260d4c62e55d08156b0a4cbe0f35 || exit 1
 patches="$patches $compilation_policy_patch"
 submit_serialization_patch="$project_dir/patches/mesa/0030-venus-title-submit-serialization.patch"
-test "$(shasum -a 256 "$submit_serialization_patch" | awk '{print $1}')" = \
-    189e470c0fc8906fba167762a2ef41cf151f9c382a224cd00139fe2eedf8b7c0 || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$submit_serialization_patch" | awk '{print $1}')" = \
+    5b71063f3576857fc102ee3fc017c8b743696ea658d7478174392a58b3134dfb || exit 1
 patches="$patches $submit_serialization_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/limen_compilation_policy.h \
     src/virtio/vulkan/vn_queue.h | LC_ALL=C sort -u)
 timeline_patch="$project_dir/patches/mesa/0031-venus-frame-timeline.patch"
 timeline_header="$project_dir/tools/limen_frame_timeline.h"
-test "$(shasum -a 256 "$timeline_patch" | awk '{print $1}')" = b97ab50d329391b14ec86bb7a6826d5281608ce4c2204c6d6df714b57ad0bf86 || exit 1
-test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = 50bf2905a9ec210cd42b4cc27753365f396cece5a743b72652e39663629eb126 || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$timeline_patch" | awk '{print $1}')" = c12b7f232a231d374db9915c50a32336af9dd84d36ff88f6a1b888b39ce975af || exit 1
+test "$(shasum -a 256 "$timeline_header" | awk '{print $1}')" = b73bd2f333482f593dd17140f3ae980403b143b5821ba6684e1df85a81384d5c || exit 1
 patches="$patches $timeline_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_frame_timeline.c src/virtio/vulkan/vn_frame_timeline.h \
     src/virtio/vulkan/limen_frame_timeline.h src/virtio/vulkan/vn_device.h | LC_ALL=C sort -u)
 experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
 present_wait_patch="$project_dir/patches/mesa/0032-venus-opt-in-present-wait.patch"
-test "$(shasum -a 256 "$present_wait_patch" | awk '{print $1}')" = f38e47e32e321edf80e015b26198287706d911f29e1c2792b8793999d1f09b74 || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$present_wait_patch" | awk '{print $1}')" = 4268dca8b22cf0922c838b517d99884173fedc4ac62aa50dd03fa7d1f5f12233 || exit 1
 patches="$patches $present_wait_patch"
 zero_area_patch="$project_dir/patches/mesa/0033-wsi-reject-zero-area-swapchains.patch"
-test "$(shasum -a 256 "$zero_area_patch" | awk '{print $1}')" = 1f2fa106350c40fc8e5c3452cc0500dab1d9c23d184882076964f08a7ba519c7 || exit 1
+test "$(python3 "$project_dir/tools/patch_identity.py" "$zero_area_patch" | awk '{print $1}')" = b17440086c28d00b39d55ac89a26ba48cd8579b0b9e9fe616056a6214c533ed8 || exit 1
 patches="$patches $zero_area_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/vulkan/wsi/wsi_common.c | LC_ALL=C sort -u)
 deferred_descriptor_patch="$project_dir/patches/mesa/0034-venus-deferred-descriptor-updates.patch"
-test "$(shasum -a 256 "$deferred_descriptor_patch" | awk '{print $1}')" = cb8505cddbbfd8ffce563bc4097dd18421356d712ae8ff9f1f6398b72b6ecb4b || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$deferred_descriptor_patch" | awk '{print $1}')" = 89424caf0c85a43305ae281ad9801aa48c6bb3fb79591a3d320fbbf1a5fd378d || {
     echo 'Venus deferred descriptor patch hash mismatch' >&2; exit 1
 }
 patches="$patches $deferred_descriptor_patch"
@@ -250,12 +250,12 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
 # Heaps follow Settings > Graphics memory (kernel limen.graphics_memory_mib):
 # Linux RAM and graphics memory share the Mac's unified memory.
 graphics_memory_patch="$project_dir/patches/mesa/0035-venus-limen-graphics-memory-budget.patch"
-test "$(shasum -a 256 "$graphics_memory_patch" | awk '{print $1}')" = 0462ffb988641209e32a14e6b374b4fbb15dc0ba2031a4299c93116a396fe28a || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$graphics_memory_patch" | awk '{print $1}')" = 816ffdb389b1bf3dc56d095d8fa4233e8116f1d710e789cb48aeb56f1b61e1a4 || {
     echo 'Venus graphics memory patch hash mismatch' >&2; exit 1
 }
 patches="$patches $graphics_memory_patch"
 reply_shmem_patch="$project_dir/patches/mesa/0036-venus-hold-reply-shmem-for-set-reply.patch"
-test "$(shasum -a 256 "$reply_shmem_patch" | awk '{print $1}')" = 9745549317545bc58fdfb773935b260badd9dd83806a39bd815a3d4c860bae28 || {
+test "$(python3 "$project_dir/tools/patch_identity.py" "$reply_shmem_patch" | awk '{print $1}')" = c333db63b165cc0352cc4a43145614b39c66352f113a24221904d5ac256e338a || {
     echo 'Venus reply shmem patch hash mismatch' >&2; exit 1
 }
 patches="$patches $reply_shmem_patch"
@@ -358,7 +358,7 @@ expected_inputs=$(mktemp /tmp/limen-venus-inputs.XXXXXX)
         'opengl=false' \
         'present_wait=process-opt-in-default-off' \
         "wsi_throttle_fence=$wsi_fence_strategy"
-    shasum -a 256 "$0" "$builder_dockerfile" "$compilation_policy_header" "$timeline_header" $patches
+    python3 "$project_dir/tools/patch_identity.py" "$0" "$builder_dockerfile" "$compilation_policy_header" "$timeline_header" $patches
 } >"$expected_inputs"
 
 if test -d "$build_root" && {
@@ -491,7 +491,7 @@ PY
     printf 'schema=2\n'
     printf 'variant=%s\n' "$variant"
     printf 'desktop_wsi_experiment=%s\n' "$desktop_wsi"
-    shasum -a 256 "$compilation_policy_header" "$timeline_header" $patches
+    python3 "$project_dir/tools/patch_identity.py" "$compilation_policy_header" "$timeline_header" $patches
     printf 'mesa_revision=%s\n' "$actual_revision"
     printf 'builder_image_id=%s\n' "$builder_id"
     printf 'architecture=aarch64-linux-gnu\n'

@@ -1,30 +1,31 @@
 From: Limen contributors
 Subject: [PATCH] neptune: collect local Unix WSI dispatch timings off thread
 
-Limen's title launcher provides a fresh LIMEN_NPT_TELEMETRY_PREFIX for
-local session records. Collect bounded call-cadence and dispatch-duration
-histograms at npt_do_wsi_present, not at DXGI or display completion.
-Use the existing acquired WSI-session lifetime: initialize before publish,
-and stop/join after detach has waited for users. Present updates use
+Limen's launcher provides a fresh LIMEN_NPT_TELEMETRY_PREFIX for local
+session records. Collect bounded call-cadence and dispatch-duration
+histograms at npt_do_wsi_present, not at DXGI or display completion. Use
+the existing acquired WSI-session lifetime: initialize before publish, and
+stop and join after detach has waited for users. Present updates use
 native lock-free atomics and clocks only. The first 16 WSI sessions per
 process publish at most every two seconds from sleeping workers.
 
 Without the typed absolute prefix there is no collector allocation, timer,
 worker or file I/O. Output filenames have an npt namespace distinct from
-Venus. No XCB options, fences, result/ownership semantics, PE ABI, ring or
-host protocol change. Unix WSI has no proven executable name; leave that
-field empty so the host cannot turn a launcher's identity into a false
-foreground-hang observation.
+Venus. No XCB options, fences, result or ownership semantics, PE ABI, ring
+or host protocol change. Unix WSI has no proven executable name, so that
+field stays empty and the host cannot turn a launcher's identity into a
+false foreground-hang observation.
 
-
-Read the current branch, open/recent PRs and issues, PR 1/4 discussion and
-review comments and virglrenderer !1627 discussions. No matching telemetry
-producer was found. PR 1 is closed/absorbed into the rewrite; PR 4 remains
-open for COM parent lifetime. !1627 is draft/open, with no objection to a
-useful new context, not a telemetry direction. Current upstream's singleton
-Unix WSI does not replace Limen's already-carried per-session lifetime.
-Apply after local 0001-0011 at 9af316b3d8690c6f8a3026e4e88bd8035362d0b1.
-
+Apply after 0001-0011 at 9af316b3d8690c6f8a3026e4e88bd8035362d0b1.
+Upstream: no matching telemetry producer. PR 1 is closed and absorbed into
+the rewrite; PR 4 is open for COM parent lifetime. virglrenderer !1627 is a
+draft with no objection to a useful new context and no telemetry direction.
+The singleton Unix WSI upstream does not replace the per-session lifetime
+from 0003.
+https://github.com/osy/virtio-win-mesa/tree/bf536bba65454900d782fa7417bc95c1608d7483
+https://github.com/osy/virtio-win-mesa/pull/1
+https://github.com/osy/virtio-win-mesa/pull/4
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1627
 ---
 diff --git a/src/virtio/neptune/nptunix/npt_unix_wsi.c b/src/virtio/neptune/nptunix/npt_unix_wsi.c
 --- a/src/virtio/neptune/nptunix/npt_unix_wsi.c

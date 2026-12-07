@@ -1,21 +1,24 @@
 From: Limen contributors
 Subject: [PATCH] kk: count encoder starts, render-pass breaks and their call sites
 
-Diagnostic only. Counts render encoders by why they started (BeginRendering,
+Diagnostic only. Count render encoders by why they started (BeginRendering,
 restart after a compute interruption, after a splitting barrier, or after a
 state change), empty and single-draw render encoders, compute encoders and
 the call sites that open them or interrupt a render encoder, barriers by the
-encoder open at the time and split reason, draws and dispatches. For each BeginRendering, records whether it is the
-first pass of its command buffer (and whether it matches the last pass of the
-previous one), or targets the same attachments as the pass before it with
-nothing, only barriers, or compute/copy work in between, or different ones;
-plus RESUMING/SUSPENDING flags, all-LOAD and any-CLEAR load ops, and command
-buffers with no or one render pass; tessellation and geometry draws, and
-which rule made a draw unroll through compute (fan, index promotion,
-robustness, restart, flat shading, adjacency). Prints one
-LIMEN_KK_ENCODERS line per process every 5 s at command buffer end.
-LIMEN_KK_ENCODER_STATS=0 turns it off. No codegen or GPU behaviour change.
+open encoder and split reason, draws and dispatches.
 
+For each BeginRendering, record whether it is the first pass of its command
+buffer (and whether it matches the last pass of the previous one), or
+targets the same attachments as the pass before it with nothing, only
+barriers, or compute/copy work in between, or different ones. Also count
+RESUMING/SUSPENDING flags, all-LOAD and any-CLEAR load ops, command buffers
+with no or one render pass, tessellation and geometry draws, and which rule
+made a draw unroll through compute (fan, index promotion, robustness,
+restart, flat shading, adjacency).
+
+Print one LIMEN_KK_ENCODERS line per process every 5 s at command buffer
+end. LIMEN_KK_ENCODER_STATS=0 turns it off. No codegen or GPU behaviour
+change.
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index d3fb9d1..c534fad 100644

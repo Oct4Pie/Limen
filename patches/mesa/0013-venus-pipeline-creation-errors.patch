@@ -1,11 +1,15 @@
-Venus: wait for graphics/compute pipeline creation results. Existing synchronous
-handling retains partial successes and destroys failed guest handles. Use it
-also on the primary ring so host shader compile failure cannot become a dangling
-guest handle. Ray tracing deferred-operation policy is unchanged; not qualified
-here. Local correctness fix; pipeline-creation cost requalification remains
-quiet. The primary-ring async heuristic serialized those callers. Preserve the
-existing primary dependency wait and the explicit no_multi_ring diagnostic
-override.
+Venus: wait for graphics/compute pipeline creation results.
+
+The existing synchronous handling keeps partial successes and destroys
+failed guest handles. Use it on the primary ring as well, so a host shader
+compile failure cannot leave a dangling guest handle. Pipeline creation
+uses per-thread rings even after device creation or command recording,
+because the primary-ring async heuristic serializes those callers. The
+existing primary dependency wait and the explicit no_multi_ring override
+are kept. Ray tracing deferred-operation policy is unchanged.
+
+Upstream: Mesa main bffd91947efc1932da99aca69fc540d6d4201b0c; see
+the !28944 and !27347 discussions.
 
 --- a/src/virtio/vulkan/vn_pipeline.c
 +++ b/src/virtio/vulkan/vn_pipeline.c

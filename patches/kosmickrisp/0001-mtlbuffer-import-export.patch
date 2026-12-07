@@ -1,4 +1,17 @@
-Local compatibility pending both-driver guest gates.
+Subject: kk: import and export MTLBuffer device memory
+
+Support VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT for import, export
+and external buffer and image queries. MTLBuffer-backed images must be
+linear.
+
+Add a device-local memory type (type 0) ahead of the host-visible type.
+MTLHeap imports and images with optimal-tiled planes use only the
+device-local type, host pointer imports use only the host-visible type, and
+MTLBuffer imports may use either. Binding an optimal image to memory without
+a heap returns VK_ERROR_INVALID_EXTERNAL_HANDLE instead of asserting, and
+failed imports release what they created.
+
+Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1685
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
 index 73fd1f5b..79a6cd9a 100644

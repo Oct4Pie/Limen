@@ -1,18 +1,19 @@
-Limen local fix: allow D3D12's paired million-descriptor heaps. Base: Mesa
-f5cb8ee032adabef599ae892ec4e42d796b84da9 and the MSC patch stack. No upstream
-posting was made.
+kk: allow D3D12's paired million-descriptor heaps
 
-Black Myth allocates two variable-count sets of 1,000,002 and 1,000,000
-entries. The device-wide MSC allocator had only 1,048,572 usable entries,
-so the second allocation returned OUT_OF_POOL_MEMORY despite sufficient
-space in the Vulkan descriptor pool. Venus had already returned success
-asynchronously; the next descriptor update then killed its host ring.
+D3D12 applications can allocate two variable-count sets of 1,000,002 and
+1,000,000 entries. The device-wide MSC allocator has only 1,048,572 usable
+entries, so the second allocation returns OUT_OF_POOL_MEMORY although the
+Vulkan descriptor pool has space. Venus has already returned success
+asynchronously, and the next descriptor update kills its host ring.
 
 Provide eight million entries, within the existing 24-bit sparse slot ABI.
-This increases each MSC device's shared backing allocation from about 56 MiB
-to 448 MiB. This is a capacity fix for the observed workload, not a growable
-heap: many simultaneous large heaps can still exhaust it. Report exhaustion
-of device-wide backing as device memory exhaustion, not pool fragmentation.
+Each MSC device's shared backing allocation grows from about 56 MiB to
+448 MiB. The heap does not grow on demand, so many simultaneous large heaps
+can still exhaust it. Report exhaustion of the device-wide backing as device
+memory exhaustion instead of pool fragmentation.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 and the MSC patch stack.
+Upstream: recent kk MRs contain no MSC heap implementation.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

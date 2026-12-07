@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compile and execute robust aggregate/pointer/store/atomic MSL fixtures.
 
-Uses the reproducible candidate's owned compiler, never an incidental build.
-This offscreen correctness check takes no focus and reports no timing.
+Uses the MoltenVK build's own compiler, never an incidental one. Offscreen;
+takes no focus and reports no timing.
 """
 import os
 from pathlib import Path

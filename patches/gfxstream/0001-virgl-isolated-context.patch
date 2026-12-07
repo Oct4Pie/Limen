@@ -1,8 +1,9 @@
 Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
-Reference-commit: 5c7c013f7d7beae997b6bb7ce9ec2fec0045ff33
 
-Limen experimental gfxstream process-worker adapter
+Run gfxstream contexts in an isolated renderer worker
 
+Experimental bridge that hosts the gfxstream renderer behind
+virglrenderer's process-worker proxy, selected by a meson option.
 
 diff --git a/config.h.meson b/config.h.meson
 index 99ead1ab..aaf92042 100644

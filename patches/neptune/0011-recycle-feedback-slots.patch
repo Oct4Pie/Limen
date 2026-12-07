@@ -1,10 +1,11 @@
 Subject: neptune: adopt upstream feedback-slot reuse, keep fence recycling
 
-Backport the upstream bounded, per-device free list and unregister sequence
-API onto pin 9af316b3d869 without changing the wire ABI. Replace the prior
-local shmem-pool allocator; keep Limen's D3D11/D3D12 fence recycling and
-query lifecycle counters on top of the upstream implementation.
+Backport the upstream bounded per-device free list and unregister sequence
+API onto pin 9af316b3d869 without changing the wire ABI. Limen's D3D11 and
+D3D12 fence recycling and query lifecycle counters stay on top of the
+upstream implementation.
 
+Upstream: https://github.com/osy/virtio-win-mesa/commit/49796cd821f269532e9970fc80f1fef8a4980e7f
 
 diff --git a/src/virtio/neptune/npt_device.c b/src/virtio/neptune/npt_device.c
 --- a/src/virtio/neptune/npt_device.c

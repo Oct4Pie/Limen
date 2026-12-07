@@ -1,8 +1,12 @@
 MoltenVK: backport upstream DrawIndex emulation to the pinned UTM fork.
-Adaptation uses the fork's implicit-buffer allocator and cache metadata, and
-explicitly binds zero for direct draws. Tessellation/mesh/XFB paths reject
-DrawIndex natively until their compute/object-stage bindings are implemented.
-Local adaptation:
+
+The adaptation uses the fork's implicit-buffer allocator and cache metadata,
+and explicitly binds zero for direct draws. Tessellation, mesh and transform
+feedback paths reject DrawIndex until their compute and object-stage bindings
+are implemented.
+
+Upstream: MoltenVK #2742, merged as 21dd02dfa2961b191e44b21cb9f94d9034904255;
+SPIRV-Cross #2634, merged as 38681a30e09679191cc3957719eeee76024f6daf.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 index 16a149d..35daa5b 100644

@@ -1,15 +1,17 @@
-Limen local fix: implement WAIT_PENDING as "signal submitted" and keep dependency
-completion off the caller thread. Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9
-plus builder patches through 0138.
+kk: implement WAIT_PENDING as "signal submitted" and keep dependency
+completion off the caller thread.
 
-0035 kept Metal 4 timed queue waits away from Vulkan semaphores but implemented
-WAIT_PENDING as GPU completion. Mesa calls it synchronously in vkQueueSubmit
-before moving binary payloads, so the Venus ring thread waited for the GPU behind
-every semaphore. Track the highest submitted or CPU-signalled value per sync,
-let WAIT_PENDING wait only for that, complete dependencies in kk_queue_submit,
-and always use the submit thread so that wait never runs on the caller.
-No Metal GPU waits are added. Timeline-semaphore CTS sample (272 cases): results
-identical to the previous driver; synchronization basic groups 0 failures.
+0035 keeps Metal 4 timed queue waits away from Vulkan semaphores but
+implements WAIT_PENDING as GPU completion. Mesa calls it synchronously in
+vkQueueSubmit before moving binary payloads, so the Venus ring thread
+waits for the GPU behind every semaphore. Track the highest submitted or
+CPU-signalled value per sync, let WAIT_PENDING wait only for that,
+complete dependencies in kk_queue_submit, and always use the submit
+thread so that wait never runs on the caller. No Metal GPU waits are
+added.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus patches through 0138.
+Upstream: kk sync work (!39067, !43697) does not overlap; 0035 is local.
 
 --- a/src/kosmickrisp/vulkan/kk_sync.h
 +++ b/src/kosmickrisp/vulkan/kk_sync.h

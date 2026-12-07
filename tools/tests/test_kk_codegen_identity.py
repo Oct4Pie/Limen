@@ -1,5 +1,11 @@
+import re
 import unittest
 from kk_codegen_identity import identity, builder_identity
+
+
+def old_header(data):
+    # The header comment's attribution note was dropped later; it is not code.
+    return re.sub(rb'\n \* Async task admission additions:[^\n]*', b'', data)
 
 
 class CodegenIdentity(unittest.TestCase):
@@ -23,7 +29,7 @@ class CodegenIdentity(unittest.TestCase):
         from kk_codegen_identity import codegen_bytes, METAL_SOURCE_DISK_REPLACEMENTS
         root = Path(__file__).resolve().parents[2]
         name = 'tools/limen_metal4_cache.h'
-        before = subprocess.check_output(['git', 'show', 'dc5cf24879a:' + name], cwd=root)
+        before = old_header(subprocess.check_output(['git', 'show', 'dc5cf24879a:' + name], cwd=root))
         now = (root / name).read_bytes()
         self.assertEqual(codegen_bytes(name, before), codegen_bytes(name, now))
         for new, _ in METAL_SOURCE_DISK_REPLACEMENTS:
@@ -35,29 +41,35 @@ class CodegenIdentity(unittest.TestCase):
         inputs = {r['path']: (root/r['path']).read_bytes() for r in current['records']
                   if r['path'] != 'patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch'}
         classes = {r['path']: r['classification'] for r in current['records']}
-        # The shipped driver and the live shader packages.
-        expected = '0806adbe8883d22bfc6a995dae3d537b9188f465c993f087e7ae48e3a2a95adf'
+        # The shipped driver and the published shader packages use this identity.
+        expected = 'f5b64e0f742e93a15a14fea2a7fc396f88aae1574bd291ad8b38a478760ae75d'
         self.assertEqual(identity(current['mesa_revision'], current['converter_sha256'],
                                   inputs, classes)['codegen_identity'], expected)
         self.assertEqual(current['codegen_identity'], expected)
         self.assertEqual(classes['patches/kosmickrisp/0183-msc-long-vertex-ssbo-loops.patch'], 'shader-local')
 
-    def test_diagnostics_stay_stable_but_codegen_context_and_metadata_are_bound(self):
-        original = {"code.patch": b"Subject: x\n--- a/code.c\n+++ b/code.c\n@@ -1 +1 @@\n context log a\n-old();\n+new();\n", "log.patch": b"+log(1);"}
-        changed = {**original, "log.patch": b"+log(2);"}
+    def test_diagnostics_stay_stable_but_codegen_context_and_hunks_are_bound(self):
+        original = {"code.patch": b"Subject: x\n--- a/code.c\n+++ b/code.c\n@@ -1 +1 @@\n context log a\n-old();\n+new();\n",
+                    "log.patch": b"--- a/log.c\n+++ b/log.c\n+log(1);\n"}
+        changed = {**original, "log.patch": original["log.patch"].replace(b"log(1)", b"log(2)")}
         a = identity("mesa", "converter", original, {"log.patch": "diagnostic"})
         b = identity("mesa", "converter", changed, {"log.patch": "diagnostic"})
         self.assertEqual(a["codegen_identity"], b["codegen_identity"])
         self.assertNotEqual(a["records"], b["records"])
-        for old,new in ((b'Subject: x',b'Subject: y'),(b'context log a',b'context log b'),(b'@@ -1 +1 @@',b'@@ -10 +10 @@')):
+        for old,new in ((b'context log a',b'context log b'),(b'@@ -1 +1 @@',b'@@ -10 +10 @@')):
             context={**original,'code.patch':original['code.patch'].replace(old,new)}
             self.assertNotEqual(a['codegen_identity'],identity('mesa','converter',context,{'log.patch':'diagnostic'})['codegen_identity'])
+        # The header describes the patch; editing it changes no identity or record.
+        header = {k: b"Subject: rewritten\n\nWhy it changes.\n\n" + v for k, v in original.items()}
+        c = identity("mesa", "converter", header, {"log.patch": "diagnostic"})
+        self.assertEqual(a["codegen_identity"], c["codegen_identity"])
+        self.assertEqual(a["records"], c["records"])
         changed["code.patch"] += b"+different();\n"
         self.assertNotEqual(a["codegen_identity"], identity("mesa", "converter", changed, {"log.patch": "diagnostic"})["codegen_identity"])
 
     def test_new_patch_converter_revision_format_are_bound(self):
         a = identity("mesa", "converter", {}, {})["codegen_identity"]
-        for revision, converter, inputs in [("mesa2", "converter", {}), ("mesa", "converter2", {}), ("mesa", "converter", {"new.patch": b"+code"})]:
+        for revision, converter, inputs in [("mesa2", "converter", {}), ("mesa", "converter2", {}), ("mesa", "converter", {"new.patch": b"--- a/x\n+code"})]:
             self.assertNotEqual(a, identity(revision, converter, inputs, {})["codegen_identity"])
 
     def test_real_builder_classifies_every_input_and_context_only_0149_change(self):
@@ -84,7 +96,7 @@ class CodegenIdentity(unittest.TestCase):
         from kk_codegen_identity import codegen_bytes, METAL_ASYNC_SERIALIZER_GUARD
         root = Path(__file__).resolve().parents[2]
         name = 'tools/limen_metal4_cache.h'
-        before = subprocess.check_output(["git", "show", "cf2b6783457:" + name], cwd=root)
+        before = old_header(subprocess.check_output(["git", "show", "cf2b6783457:" + name], cwd=root))
         now = (root / name).read_bytes()
         self.assertEqual(now.count(METAL_ASYNC_SERIALIZER_GUARD), 1)
         self.assertEqual(codegen_bytes(name, before), codegen_bytes(name, now))
@@ -100,7 +112,7 @@ class CodegenIdentity(unittest.TestCase):
         from kk_codegen_identity import codegen_bytes, METAL_CAPTURE_HOOKS, builder_identity
         root = Path(__file__).resolve().parents[2]
         name = 'tools/limen_metal4_cache.h'
-        before = subprocess.check_output(["git", "show", "cf2b6783457:" + name], cwd=root)
+        before = old_header(subprocess.check_output(["git", "show", "cf2b6783457:" + name], cwd=root))
         now = (root / name).read_bytes()
         for hook, count in METAL_CAPTURE_HOOKS:
             self.assertEqual(now.count(hook), count, hook)

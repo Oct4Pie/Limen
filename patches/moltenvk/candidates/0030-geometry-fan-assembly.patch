@@ -1,12 +1,19 @@
 Subject: [PATCH] Preserve fan/strip input assembly through mesh geometry draws
 
-Opt-in UTM geometry candidate; apply after 0025 through 0028.
-Zink's GLX BGRA-to-RGBA meta blit uses a triangle fan. The GPU converter
-previously dispatched zero object threadgroups for fans, and the object
-vertex shader only assembled triangle lists. Carry the Vulkan topology in
-the existing topoStrip byte and assemble fans/strips before index lookup.
-Invalidate archives because the generated object shader changes.
+Zink's GLX BGRA-to-RGBA meta blit uses a triangle fan. Without this patch
+the GPU converter dispatches zero object threadgroups for fans, and the
+object vertex shader only assembles triangle lists. Carry the Vulkan
+topology in the existing topoStrip byte and assemble fans/strips before
+index lookup. The generated object shader changes, so archives are
+invalidated.
 
+Opt-in; applied only by the experimental Zink MoltenVK build, after 0025
+through 0028. It depends on the experimental UTM mesh geometry fork and
+does not apply to upstream main on its own.
+
+Upstream: no matching geometry/readback fix in Khronos MoltenVK main
+67b2682699d7903606b97a0392061d85d27d49e6 or the PR 2812 and 2029
+discussions.
 
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm

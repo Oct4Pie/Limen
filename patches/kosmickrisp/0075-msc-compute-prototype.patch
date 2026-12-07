@@ -1,6 +1,17 @@
-Subject: msc compute prototype
+Subject: kk: Metal Shader Converter compute prototype
 Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus Limen's KK series.
 
+With LIMEN_KK_SHADER_COMPILER=msc, compile single compute shaders through
+nir_to_dxil (shader model 6.6, bindless resources) and Apple's Metal Shader
+Converter, loaded with dlopen from the absolute path in LIMEN_KK_MSC_DYLIB.
+The driver logs the converter's path and SHA-256 and refuses it when dyld
+resolved a different file. Shaders the prototype does not handle (graphics
+stages, dynamic, inline or push descriptors, physical buffer addresses, the
+Vulkan memory model) fall back to the MSL path; LIMEN_KK_MSC_COMPARE=1 turns
+that fallback into an error.
+
+When MSC is requested, the pipeline cache UUID includes the MSC ABI string,
+the patch hash, the converter identity and the strict flag.
 
 diff --git a/src/compiler/shader_info.h b/src/compiler/shader_info.h
 index f208ff0..031758b 100644

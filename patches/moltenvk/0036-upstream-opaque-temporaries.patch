@@ -1,9 +1,12 @@
-Backport: SPIRV-Cross 2549b079220cd6cc02005e99967aba6eb3b05ea6 (2026-06-01).
-Merged as 146679ff8255a6068518685599d7fb8761d1b570, PR 2638. Upstream:
-https://github.com/KhronosGroup/SPIRV-Cross/pull/2638 Fixes:
-https://github.com/KhronosGroup/SPIRV-Cross/issues/2637 MoltenVK pulled it
-in via PR 2746. UTM SPIRV-Cross pin lacks it. No serialized state changes;
-retain Limen archive marker 4c4d0002.
+SPIRV-Cross: never lower opaque values to temporaries (PR 2638).
+
+No serialized state change; the Limen archive marker stays 4c4d0002.
+
+Backport: SPIRV-Cross 2549b079220cd6cc02005e99967aba6eb3b05ea6.
+Merged as 146679ff8255a6068518685599d7fb8761d1b570, PR 2638.
+Upstream: https://github.com/KhronosGroup/SPIRV-Cross/pull/2638
+Fixes: https://github.com/KhronosGroup/SPIRV-Cross/issues/2637
+MoltenVK pulled it in via PR 2746. The UTM SPIRV-Cross pin lacks it.
 
 diff --git a/External/SPIRV-Cross/spirv_glsl.cpp b/External/SPIRV-Cross/spirv_glsl.cpp
 index aa893d4b..fd7180cd 100644

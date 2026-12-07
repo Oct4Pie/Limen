@@ -1,9 +1,13 @@
-Venus: avoid snapshotting large persistent caches on every small batch.
-Limen's storage helper now accepts up to 1 GiB per driver/device instead of
-64 MiB, following a measured 374 MiB Warframe cache that couldn't persist.
-Require at least 512 calls and 60 seconds between periodic checkpoints;
-device/cache destruction still forces a final store. The helper owns timing.
-Local policy, not a Vulkan driver change. Applies after 0029.
+Venus: avoid snapshotting large persistent caches on every small batch
+
+A periodic checkpoint needs at least 512 pipeline calls since the last
+store and must also be due by the storage helper's interval; the helper
+owns the timing. Device and cache destruction still force a final store.
+Local cache policy, not a Vulkan driver change.
+
+Apply after 0029. Upstream: virgl main 07a5bc398dff; no open
+or recently merged renderer-owned persistence work in cache
+MR searches.
 
 diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
 --- a/src/venus/vkr_device.h

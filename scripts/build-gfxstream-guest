@@ -21,9 +21,9 @@ if test ! -d "$source_dir/.git"; then
 fi
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'Mesa gfxstream revision mismatch' >&2; exit 1; }
 while read -r expected filename; do
-    test "$(shasum -a 256 "$patch_dir/$filename" | awk '{print $1}')" = "$expected" || { echo 'Mesa gfxstream patch hash mismatch' >&2; exit 1; }
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$patch_dir/$filename" | awk '{print $1}')" = "$expected" || { echo 'Mesa gfxstream patch hash mismatch' >&2; exit 1; }
 done <<'PATCHES'
-5b8df529473cb5c0645b9bd59c3ca5439b96c0140cee669ee7f034b87b75c524 0008-mesa-cross-device-rebase.patch
+a004452b0f61e6187936e30dd32fd0d132fcd5daf6463ffec637c4d1d151a114 0008-mesa-cross-device-rebase.patch
 PATCHES
 if test -z "$(git -C "$source_dir" status --porcelain)"; then
     git -C "$source_dir" apply "$patch_dir/0008-mesa-cross-device-rebase.patch"
@@ -62,7 +62,7 @@ file "$output_dir/lib/libvulkan_gfxstream.so" | rg 'ARM aarch64|AArch64' >/dev/n
     printf 'schema=1\nrevision=%s\narchitecture=aarch64-linux-gnu\nbuildtype=release\n' "$revision"
     docker image inspect --format 'builder_image_id={{.Id}}' "$image"
     shasum -a 256 "$0" "$project_dir/tools/venus-guest-builder.Dockerfile" "$project_dir/tools/debian-trixie.sources"
-    shasum -a 256 "$patch_dir/0008-mesa-cross-device-rebase.patch"
+    python3 "$project_dir/tools/patch_identity.py" "$patch_dir/0008-mesa-cross-device-rebase.patch"
 } >"$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 lib/libvulkan_gfxstream.so icd.d/gfxstream_icd.json >artifacts.sha256)
 cat "$output_dir/build.lock" "$output_dir/artifacts.sha256"

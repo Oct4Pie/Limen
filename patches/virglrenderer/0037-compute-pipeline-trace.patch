@@ -1,8 +1,9 @@
 From: Limen contributors
 Subject: [PATCH] vkr: opt-in compute protocol ID to operation trace
 
-Join Venus compute object IDs with existing operation/future timing.
-Off by default; no creation or priority changes.
+Join Venus compute object IDs with the existing operation/future timing
+when LIMEN_VKR_COMPUTE_TRACE=1. Off by default; no creation or priority
+changes.
 
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c

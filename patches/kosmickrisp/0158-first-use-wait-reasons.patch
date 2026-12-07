@@ -1,12 +1,14 @@
 Subject: [PATCH] kk: label first-use waits and audit query scopes
 
 Record reason and command-buffer recording identity at every deferred first
-use. Query scopes and draw-admission counters are an off-by-default diagnostic.
-No draw/query behavior changes. These metrics distinguish held logical DXVK
-queries from driver/transport scheduling, without changing DXVK itself.
+use. Query scopes and draw-admission counters are an off-by-default
+diagnostic (LIMEN_KK_QUERY_AUDIT=1). No draw or query behaviour changes.
+The metrics separate held logical DXVK queries from driver and transport
+scheduling without changing DXVK.
 
-DXVK cbd2206d keeps active logical queries across Vulkan render-pass segments;
-the Part 12 report records sources and links.
+Upstream: no matching KK diagnostic in open or recent query MRs, Mesa main
+69e0bf9e5177. DXVK cbd2206d keeps active logical queries across Vulkan
+render-pass segments. ---
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -234,6 +234,13 @@

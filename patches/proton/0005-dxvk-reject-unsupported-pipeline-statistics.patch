@@ -1,5 +1,10 @@
-Tracks-upstream: https://github.com/KhronosGroup/MoltenVK/issues/1907 Upstream-status:
-no matching DXVK fix in master or open PR search
+d3d11: Reject pipeline statistics queries without device support.
+
+Return E_INVALIDARG for D3D11_QUERY_PIPELINE_STATISTICS when the Vulkan
+device lacks the pipelineStatisticsQuery feature.
+
+Tracks-upstream: https://github.com/KhronosGroup/MoltenVK/issues/1907
+Upstream-status: no matching DXVK fix in master or open PRs
 
 diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
 --- a/src/d3d11/d3d11_device.cpp

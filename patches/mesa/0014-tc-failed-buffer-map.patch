@@ -1,19 +1,19 @@
-From: Limen local patch
+From: Limen contributors
 Subject: [PATCH] gallium/tc: don't touch the transfer after a failed buffer map
 
 A driver's buffer_map can fail and leave *transfer unset. tc_buffer_map
-then stored valid_buffer_range and cpu_storage_mapped through that
+then stores valid_buffer_range and cpu_storage_mapped through that
 uninitialized pointer. Firefox ESR 140 hit this on Zink over Venus
 (Mozilla report bp-10620a7f-d38d-41d9-bf0d-0a6fe0261011): the store at
 tc_buffer_map+0x200 used the unset transfer from glBufferData's
-tc_buffer_subdata path. Only initialize the threaded metadata after a
+tc_buffer_subdata path. Initialize the threaded metadata only after a
 successful map; driver-thread cleanup still runs either way.
-LIMEN_TC_FAILED_MAP_LOG=1 adds a diagnostic only marker on the failed
-map branch, so background Firefox acceptance can report whether it was hit.
-The diagnostic is disabled by default and does not change failure handling.
 
+LIMEN_TC_FAILED_MAP_LOG=1 logs a diagnostic marker on the failed-map
+branch. It is off by default and does not change failure handling.
 
----
+Upstream: Mesa main and staging/26.2 have the unguarded stores and no open
+MR. ---
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
 @@ -2854,8 +2854,12 @@

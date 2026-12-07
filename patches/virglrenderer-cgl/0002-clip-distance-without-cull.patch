@@ -1,11 +1,16 @@
-From: Limen local integration
+From: Limen contributors
 Subject: [PATCH] Declare vertex clip-distance temporary without cull support
 
-Apply after 0001-cgl-core-context.patch. CGL GL 4.1 supports clip distances,
-but not ARB_cull_distance. UZDoom's vertex shader writes the temporary and
-failed with five undeclared-identifier errors. The declaration must also
-cover explicit clip output in this case.
+CGL GL 4.1 supports clip distances but not ARB_cull_distance. A vertex
+shader that writes clip_dist_temp then fails to compile with
+undeclared-identifier errors. Declare the temporary whenever the shader
+has explicit clip-distance outputs, as well as in the existing
+cull-distance case.
 
+Apply after 0001-cgl-core-context.patch. Upstream: vrend_shader.c at
+aafa9bd234a43c31004ec768ce000b21cf7b99ca has the same condition; !981
+(varying limits) is a different defect.
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/blob/aafa9bd234a43c31004ec768ce000b21cf7b99ca/src/vrend/vrend_shader.c
 ---
 diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
 --- a/src/vrend/vrend_shader.c

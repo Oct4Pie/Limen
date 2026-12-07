@@ -1,7 +1,13 @@
 Subject: [PATCH] kk: read linear input attachments through a typed 2D handle
 
-Keep this fix opt-in alongside !44990. Preserve optimal array/multiview
-reads.
+Mesa !44990 provides linear backing and features, but Metal's array view of
+a buffer-backed linear 2D texture reads zero, so subpass reads of linear
+input attachments return black. Give linear input attachment views a 2D
+handle, flag them in the descriptor padding, and select a non-array typed
+read for them. Optimal, array and multiview reads are unchanged. Applied
+only together with 0037.
+
+Upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44990
 
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
 index ef8e8f1..68a8dcf 100644

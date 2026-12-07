@@ -1,29 +1,26 @@
 From: Limen contributors
 Subject: [PATCH] kk: compile Metal pipelines asynchronously, capture archives in the background
 
-Metal serializes synchronous MTL4Compiler requests per process. Renderer
-samples during a cold Shadow of the Tomb Raider DX12 start (about 13,500
-graphics pipelines) show every compile thread in _dispatch_sync_f_slow and
-a synchronous XPC send under newRenderPipelineStateWithDescriptor. Twelve
-threads or twelve compilers did not help. Asynchronous requests did:
-8,130 pipelines finished in the first two minutes against 1,230.
+Metal serializes synchronous MTL4Compiler requests per process: every
+compile thread waits in _dispatch_sync_f_slow behind a synchronous XPC send
+under newRenderPipelineStateWithDescriptor, and more threads or compilers do
+not help. Asynchronous requests do.
 
 Async requests are unsafe on a compiler that has a pipeline data set
 serializer (macOS 27.0.1 crash in MTLCompilerFunctionRequest). The
-compiler that serves requests now has no serializer and compiles
+compiler that serves requests has no serializer and compiles
 asynchronously by default (LIMEN_KK_METAL_ASYNC=0 restores synchronous
-calls and the old single compiler). Archive lookups still come first. A
+calls and a single compiler). Archive lookups still come first. A
 second compiler with the serializer re-creates each newly compiled
 pipeline on a utility-QoS serial queue so its binaries reach the next
-archive; Metal's own cache makes that repeat cheap (median 3.8 ms on a
-second launch). Binary functions keep compiling synchronously on the
-capture compiler. Final release drops pending captures before saving.
+archive; Metal's own cache makes that repeat cheap. Binary functions keep
+compiling synchronously on the capture compiler. Final release drops
+pending captures before saving.
 
 Pipeline-future threads default to half the cores, up to 12, so a burst
-of new pipelines does not wait minutes in the queue.
+of new pipelines does not wait in the queue.
 
 Runtime only; generated code and cache keys are unchanged.
-
 ---
 diff --git a/src/kosmickrisp/bridge/limen_metal4_cache.h b/src/kosmickrisp/bridge/limen_metal4_cache.h
 index 5e19be0..68ad8ef 100644

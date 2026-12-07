@@ -1,10 +1,10 @@
-From: Limen local integration
+From: Limen contributors
 Subject: [PATCH] kk: per-request converter QoS and live urgency promotion
 
-Keep compiler scheduling separate from AIR identity. The private worker wire
-version changes to 5; helper and driver are bundled together. Sequence-tagged
-notifications cannot promote a recycled worker request. No upstream code copied.
-
+Keep compiler scheduling separate from AIR identity. LIMEN_KK_COMPILE_QOS=1
+enables it. The private worker wire version changes to 5; helper and driver
+are bundled together. Sequence-tagged notifications cannot promote a
+recycled worker request.
 
 --- a/src/kosmickrisp/vulkan/kk_msc_worker_transport.h
 +++ b/src/kosmickrisp/vulkan/kk_msc_worker_transport.h

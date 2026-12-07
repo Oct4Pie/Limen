@@ -1,18 +1,17 @@
 From: Limen contributors
 Subject: [PATCH] kk: mark bindless buffers globally coherent only when a shader needs it
 
-Every MSC shader declared all bindless raw buffers globallycoherent, so
-every buffer load became a coherent device load that bypasses the GPU
-cache. That is only required when the shader relies on cross-workgroup
-visibility within one dispatch: Coherent or Volatile accesses, or a memory
-barrier wider than the workgroup on buffer, global or image memory.
-Shaders with neither keep ordinary loads; visibility between dispatches
-comes from Vulkan barriers and is unchanged. Atomics are unaffected.
+Declaring every bindless raw buffer globallycoherent makes every buffer
+load a coherent device load that bypasses the GPU cache. That is only
+required when the shader relies on cross-workgroup visibility within one
+dispatch: Coherent or Volatile accesses, or a memory barrier wider than the
+workgroup on buffer, global or image memory. Shaders with neither keep
+ordinary loads; visibility between dispatches comes from Vulkan barriers
+and is unchanged. Atomics are unaffected.
 
-LIMEN_KK_MSC_COHERENT=auto (default) | all (previous behaviour) | none
+LIMEN_KK_MSC_COHERENT=auto (default) | all (every buffer coherent) | none
 (diagnostic upper bound, not safe). The mode is part of the MSC cache
 identity. Changes generated code.
-
 ---
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

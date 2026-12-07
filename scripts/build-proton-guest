@@ -8,10 +8,10 @@ build_dir="$project_dir/build/build/proton-arm64"
 output_dir="$project_dir/build/runtime/proton-arm64"
 revision=5b89db940e0ebe3a137a6009a3589232fe084c09
 vkd3d_checkpoint_patch="$project_dir/patches/proton/0013-vkd3d-time-bound-cache-flush.patch"
-vkd3d_checkpoint_patch_sha256=$(shasum -a 256 "$vkd3d_checkpoint_patch" | awk '{print $1}')
+vkd3d_checkpoint_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$vkd3d_checkpoint_patch" | awk '{print $1}')
 vkd3d_overlap_patch="$project_dir/patches/proton/0023-vkd3d-bounded-frame-overlap.patch"
-vkd3d_overlap_patch_sha256=$(shasum -a 256 "$vkd3d_overlap_patch" | awk '{print $1}')
-test "$vkd3d_overlap_patch_sha256" = 4c20ad5e1e28233fdacd3e233fd80697c7de8ae631a53b39bc3bc397a8d53e2f || exit 1
+vkd3d_overlap_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$vkd3d_overlap_patch" | awk '{print $1}')
+test "$vkd3d_overlap_patch_sha256" = 20b3b35caa4b6a6f2bfb8c9f069c32442f07522b6167ffef4456647c945963aa || exit 1
 source_date_epoch=1788504814
 sdk_image=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
 build_name=limen-proton-11.0-2c
@@ -79,23 +79,23 @@ if test "$profile" = fex-2610-candidate; then
     vkd3d_overlap_patch_sha256=none
 elif test "$profile" = exp11-candidate; then
     vkd3d_overlap_patch="$project_dir/patches/proton-exp11/0023-vkd3d-overlap-frame-limiter.patch"
-    vkd3d_overlap_patch_sha256=$(shasum -a 256 "$vkd3d_overlap_patch" | awk '{print $1}')
+    vkd3d_overlap_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$vkd3d_overlap_patch" | awk '{print $1}')
     vkd3d_deadline_patch="$project_dir/patches/proton-exp11/0025-vkd3d-frame-deadline-wait.patch"
-    vkd3d_deadline_patch_sha256=aa960cc3e8f3835fa73d3ac6cbbdc268ecd8755f7144f0fcc24617ed8265e226
-    test "$(shasum -a 256 "$vkd3d_deadline_patch" | awk '{print $1}')" = "$vkd3d_deadline_patch_sha256"
+    vkd3d_deadline_patch_sha256=b21a5f142d1a7cf72910e9ae8d3654e483e5f1624716d42c4fe385005bb03888
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$vkd3d_deadline_patch" | awk '{print $1}')" = "$vkd3d_deadline_patch_sha256"
     wine_socket_completion_patch="$project_dir/patches/proton-exp11/0026-wine-register-first-socket-completion.patch"
-    wine_socket_completion_patch_sha256=a4be9fad989746e777ca838e89c72b4d7eae30bfd2eb6cf216918eb4b74f9f40
-    test "$(shasum -a 256 "$wine_socket_completion_patch" | awk '{print $1}')" = "$wine_socket_completion_patch_sha256"
+    wine_socket_completion_patch_sha256=87353938c7cbe675542ed36fb3b4e7999d3e0b3c66d54cddb1b4dc647fa8f5d5
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$wine_socket_completion_patch" | awk '{print $1}')" = "$wine_socket_completion_patch_sha256"
     wine_iconify_patch="$project_dir/patches/proton-exp11/0027-wine-coalesce-x11-iconify.patch"
-    wine_iconify_patch_sha256=69f0790fa3d1343ca9cf3757748dadda319285f5065ec9d55006d646df1e85b8
-    test "$(shasum -a 256 "$wine_iconify_patch" | awk '{print $1}')" = "$wine_iconify_patch_sha256"
+    wine_iconify_patch_sha256=5338c6e2ba53e9fa0019dc6679b93cf3770cbf8f4c04418266f4c5148ab281b7
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$wine_iconify_patch" | awk '{print $1}')" = "$wine_iconify_patch_sha256"
     wine_fullscreen_output_patch="$project_dir/patches/proton-exp11/0028-wine-follow-fullscreen-output-resize.patch"
-    wine_fullscreen_output_patch_sha256=a148ea985c319b6e977fa12c9edbb83637d6c40fa8401c6995df0ef9aebfcf1b
-    test "$(shasum -a 256 "$wine_fullscreen_output_patch" | awk '{print $1}')" = "$wine_fullscreen_output_patch_sha256"
+    wine_fullscreen_output_patch_sha256=5860c7c3a320ba6585f3ec39b8e3a5adf4503370783b47703b561cab931a03b5
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$wine_fullscreen_output_patch" | awk '{print $1}')" = "$wine_fullscreen_output_patch_sha256"
 fi
 # Explicit overrides isolate builds and runtime staging from the shared cache.
 # Resolve before creating anything so a symlink cannot redirect a destructive
-# cache refresh outside the task-owned results tree.
+# cache refresh outside the results tree.
 results_override() {
     python3 - "$project_dir/build/results" "$1" <<'PY_PATH'
 from pathlib import Path
@@ -133,17 +133,17 @@ fi
 wine_mono_archive="wine-mono-$wine_mono_version-$wine_mono_arch.tar.xz"
 wine_mono_url="https://github.com/madewokherd/wine-mono/releases/download/wine-mono-$wine_mono_version/$wine_mono_archive"
 offline_patch="$project_dir/patches/proton/0001-add-offline-prefix-verb.patch"
-offline_patch_sha256=$(shasum -a 256 "$offline_patch" | awk '{print $1}')
+offline_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$offline_patch" | awk '{print $1}')
 dxvk_clear_upstream=84383189679b3922ffd0d22da68d1be346ef31df
 dxvk_clear_patch="$project_dir/patches/proton/0002-upstream-8438318967-shared-image-clears.patch"
-dxvk_clear_patch_sha256=$(shasum -a 256 "$dxvk_clear_patch" | awk '{print $1}')
+dxvk_clear_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$dxvk_clear_patch" | awk '{print $1}')
 fex_tso_patch="$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
-fex_tso_patch_sha256=$(shasum -a 256 "$fex_tso_patch" | awk '{print $1}')
+fex_tso_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$fex_tso_patch" | awk '{print $1}')
 # Verbatim upstream FEX PR 5794; already present in the 2610 candidate gitlink.
 fex_process_config_path_patch="$project_dir/patches/fex/0013-upstream-fix-process-config-path.patch"
 fex_process_config_path_patch_sha256=none
 if test "$profile" = stable; then
-    fex_process_config_path_patch_sha256=$(shasum -a 256 "$fex_process_config_path_patch" | awk '{print $1}')
+    fex_process_config_path_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$fex_process_config_path_patch" | awk '{print $1}')
 fi
 fex_cache_patch="$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch"
 fex_cache_patch_sha256=none
@@ -152,8 +152,8 @@ if test "$profile" = exp11-candidate; then
     fex_recovery_patch="$project_dir/patches/fex-exp11/0003-damaged-cache-recovery.patch"
 fi
 fex_recovery_patch_sha256=none
-# Candidate-only SMC, anti-tamper and trap patches imported from the Age of
-# Empires IV FEX work (see each file's header). They apply in this order after
+# Non-stable profiles only: SMC, anti-tamper and trap patches from the Age
+# of Empires IV FEX work (see each file's header). They apply in this order after
 # 0002/0003 and are recorded as one combined hash. The local WoW64 context
 # diagnostic (0012) is included only when explicitly requested.
 fex_smc_patches=
@@ -173,9 +173,9 @@ if test "$candidate" = 1; then
         128|512) ;;
         *) echo 'LIMEN_PROTON_FEX_CODE_BUFFER_MIB must be 128 or 512' >&2; exit 2 ;;
     esac
-    fex_cache_patch_sha256=$(shasum -a 256 "$fex_cache_patch" | awk '{print $1}')
-    fex_recovery_patch_sha256=$(shasum -a 256 "$fex_recovery_patch" | awk '{print $1}')
-    # exp11: 0010/0011 are upstream, 0012 isn't ported; see PROTON_RUNTIME.md.
+    fex_cache_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$fex_cache_patch" | awk '{print $1}')
+    fex_recovery_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$fex_recovery_patch" | awk '{print $1}')
+    # exp11: 0010/0011 are upstream, 0012 isn't ported.
     smc_numbers='0004 0005 0006 0007 0008 0009 0010 0011 0012'
     test "$profile" != exp11-candidate || smc_numbers='0004 0005 0006 0007 0008 0009 0014 0015 0016'
     for number in $smc_numbers; do
@@ -197,16 +197,16 @@ if test "$candidate" = 1; then
         }
     done
     # shellcheck disable=SC2086
-    fex_smc_patches_sha256=$(shasum -a 256 $fex_smc_patches | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
+    fex_smc_patches_sha256=$(python3 "$project_dir/tools/patch_identity.py" $fex_smc_patches | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
 fi
 fex_smc_patches_reversed=
 for file in $fex_smc_known_patches; do
     fex_smc_patches_reversed="$file $fex_smc_patches_reversed"
 done
 wine_vao_patch="$project_dir/patches/proton/0004-wine-core-gamma-blit-vao.patch"
-wine_vao_patch_sha256=$(shasum -a 256 "$wine_vao_patch" | awk '{print $1}')
+wine_vao_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$wine_vao_patch" | awk '{print $1}')
 dxvk_query_patch="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch"
-dxvk_query_patch_sha256=$(shasum -a 256 "$dxvk_query_patch" | awk '{print $1}')
+dxvk_query_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$dxvk_query_patch" | awk '{print $1}')
 dxvk_cache_patch="$project_dir/patches/proton/0008-dxvk-flush-cache-on-last-reference.patch"
 if test "$profile" = fex-2610-candidate; then
     dxvk_cache_patch="$project_dir/patches/proton/0009-dxvk-seq-cst-cache-flush.patch"
@@ -214,36 +214,36 @@ elif test "$profile" = exp11-candidate; then
     # Upstream's freeInstance() rewrite fixed the inverted use-count test.
     dxvk_cache_patch="$project_dir/patches/proton-exp11/0024-dxvk-drain-partial-cache-batch.patch"
 fi
-dxvk_cache_patch_sha256=$(shasum -a 256 "$dxvk_cache_patch" | awk '{print $1}')
+dxvk_cache_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$dxvk_cache_patch" | awk '{print $1}')
 dxvk_compute_patch="$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.patch"
-dxvk_compute_patch_sha256=$(shasum -a 256 "$dxvk_compute_patch" | awk '{print $1}')
-test "$dxvk_compute_patch_sha256" = 1f9d19f4029dc4d799faf5a32c5aa6bb66f76134976e06ae4c8bbc383a18022f || exit 1
+dxvk_compute_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$dxvk_compute_patch" | awk '{print $1}')
+test "$dxvk_compute_patch_sha256" = 96f0fec20e29f37b159543a309e96635e21879ae728b7b631603f51cab35ff30 || exit 1
 dxvk_deadline_patch=
 dxvk_deadline_patch_sha256=none
 case "$profile" in
     stable)
         dxvk_deadline_patch="$project_dir/patches/dxvk/0005-legacy-limiter-deadline-wait.patch"
-        dxvk_deadline_patch_sha256=33005e1c0d179d74e0c88c772be8ca49cff6aa63a91998c171af20a25addf3b8
+        dxvk_deadline_patch_sha256=1937c229850ab283ab6a464f3e2d56f4269c5f67778aca779ae3373fc92963c7
         ;;
     exp11-candidate)
         dxvk_deadline_patch="$project_dir/patches/dxvk/0004-presenter-deadline-wait.patch"
-        dxvk_deadline_patch_sha256=a206ccf1fb6dfe6d53d1d16c7dbc5af5b5404542eba92fbc20fff6eee715b65d
+        dxvk_deadline_patch_sha256=70779e333d8b80ee768a4ac5ec3c6924f29ce5b2b0a6da554b9bbef080c3680a
         ;;
 esac
 if test -n "$dxvk_deadline_patch"; then
-    test "$(shasum -a 256 "$dxvk_deadline_patch" | awk '{print $1}')" = "$dxvk_deadline_patch_sha256"
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$dxvk_deadline_patch" | awk '{print $1}')" = "$dxvk_deadline_patch_sha256"
 fi
 wine_msi_patch="$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch"
-wine_msi_patch_sha256=$(shasum -a 256 "$wine_msi_patch" | awk '{print $1}')
+wine_msi_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$wine_msi_patch" | awk '{print $1}')
 wine_system_info_patch="$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch"
-wine_system_info_patch_sha256=$(shasum -a 256 "$wine_system_info_patch" | awk '{print $1}')
+wine_system_info_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$wine_system_info_patch" | awk '{print $1}')
 wine_routes_patch="$project_dir/patches/proton/0010-wine-per-process-d3d-routes.patch"
-wine_routes_patch_sha256=$(shasum -a 256 "$wine_routes_patch" | awk '{print $1}')
+wine_routes_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$wine_routes_patch" | awk '{print $1}')
 wine_output_mode_patch="$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch"
-wine_output_mode_patch_sha256=$(shasum -a 256 "$wine_output_mode_patch" | awk '{print $1}')
+wine_output_mode_patch_sha256=$(python3 "$project_dir/tools/patch_identity.py" "$wine_output_mode_patch" | awk '{print $1}')
 wine_swapchain_chain_patch="$project_dir/patches/proton/0012-wine-keep-swapchain-pnext-chain.patch"
-wine_swapchain_chain_patch_sha256=cda96b6fdaaa8d8a28a3a5222353055ee9f1d723702ecf48b4d534f5bf88e986
-test "$(shasum -a 256 "$wine_swapchain_chain_patch" | awk '{print $1}')" = "$wine_swapchain_chain_patch_sha256" || {
+wine_swapchain_chain_patch_sha256=63daf43d0c731c49311eb58c474810538a45504f169374edbc576f9a2196a546
+test "$(python3 "$project_dir/tools/patch_identity.py" "$wine_swapchain_chain_patch" | awk '{print $1}')" = "$wine_swapchain_chain_patch_sha256" || {
     printf '%s\n' 'Wine swapchain-chain patch checksum mismatch' >&2
     exit 1
 }
@@ -324,6 +324,7 @@ fi
 if git -C "$source_dir/vkd3d-proton" apply --reverse --check "$vkd3d_checkpoint_patch" 2>/dev/null; then
     git -C "$source_dir/vkd3d-proton" apply --reverse "$vkd3d_checkpoint_patch"
 fi
+# Never reverse the process-config fix in non-stable profiles: it is upstream there.
 if test "$profile" = stable &&
    git -C "$source_dir/FEX" apply --reverse --check "$fex_process_config_path_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_process_config_path_patch"

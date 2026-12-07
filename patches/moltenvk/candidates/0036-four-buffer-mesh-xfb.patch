@@ -1,8 +1,16 @@
-Opt-in four-buffer mesh XFB investigation. GPU-address table in reserved slot
-19; four counters, capacities and bases at the existing slots. Archive schema
-4c4d000f after aggregate lowering. Fixed-output mesh geometry only; do not advertise a four-buffer limit
-until vertex/tessellation and variable-emission primitive assembly pass.
+Opt-in four-buffer mesh XFB.
 
+A GPU-address table sits in reserved slot 19; four counters, capacities
+and bases use the existing slots. Archive schema 4c4d000f follows
+aggregate lowering. Fixed-output mesh geometry only. No four-buffer limit
+is advertised, since vertex, tessellation and variable-emission primitive
+assembly are not covered.
+
+Applied only when the experimental Zink MoltenVK build sets
+LIMEN_MOLTENVK_XFB4=1.
+
+Upstream: MoltenVK PR 1943/2786, SPIRV-Cross PR 2169/2654 and
+issue 1573, Mesa KK !44928.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 --- a/External/SPIRV-Cross/spirv_msl.cpp
@@ -34,7 +42,7 @@ diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl
 +			ir.for_each_typed_id<SPIRVariable>([this, &strides](uint32_t id, SPIRVariable &var) {
 +				if (var.storage == StorageClassOutput && has_decoration(id, DecorationXfbBuffer)) {
 +					uint32_t b = get_decoration(id, DecorationXfbBuffer);
-+					if (b >= 4) SPIRV_CROSS_THROW("XFB buffer index exceeds four-buffer candidate");
++					if (b >= 4) SPIRV_CROSS_THROW("XFB buffer index exceeds four-buffer limit");
 +					strides[b] = get_decoration(id, DecorationXfbStride);
 +				}
  			});

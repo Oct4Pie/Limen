@@ -1,7 +1,11 @@
-From: Limen local patches
-Subject: [LOCAL, UNQUALIFIED] expose exact management-to-capture identity
+From: Limen contributors
+Subject: [LOCAL] expose exact management-to-capture identity
 
-No title/app-id association; return the ext identifier of the exact live view.
+Return the ext identifier of the exact live view, with no title or
+app-id matching.
+
+Base: labwc 6ab9d3fe464b, after labwc-capture-candidate.patch.
+Upstream: labwc #2968 (capture) and #3519 (protocol review).
 
 --- a/include/foreign-toplevel/foreign.h
 +++ b/include/foreign-toplevel/foreign.h

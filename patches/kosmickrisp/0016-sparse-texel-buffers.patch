@@ -1,6 +1,15 @@
-Limen local patch: coherent GPU-address sparse texel-buffer views. Limen local
-candidate; Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus accepted patches through
-0015.
+Subject: kk: texel buffer views of sparse buffers
+
+Metal cannot make a texture from a placement sparse buffer. Views of sparse
+buffers keep the buffer's GPU address and Vulkan format in the descriptor,
+and shaders access them as raw buffer loads and stores with Mesa's format
+conversion. Narrow accesses never touch a neighboring texel. Advertise
+sparseResidencyBuffer when placement sparse is supported. The lowering is
+part of the shader key when sparseBinding is enabled.
+
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus 0001-0015. Upstream: no
+matching implementation in kk: MRs or wish list #14251.
+https://gitlab.freedesktop.org/mesa/mesa/-/issues/14251
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.h b/src/kosmickrisp/vulkan/kk_buffer_view.h
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.h

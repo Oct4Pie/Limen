@@ -1,18 +1,15 @@
-Reference-commit: 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
-
-From: Limen local patches
+From: Limen contributors
 Subject: [LOCAL EXPERIMENT] Query renderability before choosing native WSI images
 
-
-
-Opt-in LIMEN_VENUS_WSI_RENDERABLE_MODIFIERS=1. Query each compositor
+Opt-in with LIMEN_VENUS_WSI_RENDERABLE_MODIFIERS=1. Query each compositor
 modifier with the actual swapchain usage, mutable formats and compression
-parameters. Select existing prime buffer blit only if every offered modifier
-returns VK_ERROR_FORMAT_NOT_SUPPORTED and LINEAR is offered for the export.
-Do not mask OOM/device errors, fake linear attachment features, or change
-native WSI when a renderable modifier exists. This is a local prototype,
-not desktop qualification or a runtime default.
+parameters. Use the existing PRIME buffer blit only if every offered
+modifier returns VK_ERROR_FORMAT_NOT_SUPPORTED and LINEAR is offered for
+the export. OOM and device errors are not masked, linear attachment
+features are not faked, and native WSI is unchanged when a renderable
+modifier exists. Off by default.
 
+Base: Mesa 26.2.3 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
 ---
 diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
 index a51c985..1dd3052 100644

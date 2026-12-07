@@ -1,26 +1,21 @@
 Subject: [PATCH] kk: keep vk_meta shaders on MSL when MSC is selected
 
 vk_meta's fill-buffer, update-buffer and copy kernels store through
-vk_buffer_address() on buffers that need not have the device-address usage.
-The MSC path resolves addresses only through its directory of
-device-address buffers (0084), so those stores were silently dropped:
-vkCmdFillBuffer and vkCmdUpdateBuffer wrote nothing while the command buffer
-completed normally.
+vk_buffer_address() on buffers that need not have the device-address
+usage. The MSC path resolves addresses only through its directory of
+device-address buffers (0084), so those stores are silently dropped:
+vkCmdFillBuffer and vkCmdUpdateBuffer write nothing while the command
+buffer completes normally.
 
 Venus reports fence, semaphore and event completion to the guest through
-exactly these writes. With MSC selected the guest never observed completion
-and waited for its own timeouts: Warframe logged Dx11State::WaitForFrameFence
-time-outs every ~6.4 s with a black screen, although every host fence retired
-within 287 ms. A host probe reads back 0 for all 200 fill/update writes on
-builds 20, 22 and 29 in MSC mode and the correct values on MSL.
+exactly these writes. With MSC selected the guest never observes
+completion and waits for its own timeouts, although the host fences
+retire.
 
-Route shaders whose NIR name starts with "vk-meta-" through the existing MSL
-preparation and log them as path=meta-msl, so strict-MSC checks on
-application shaders keep their meaning. These shaders are compiled once per
-device.
-
-
-
+Route shaders whose NIR name starts with "vk-meta-" through the existing
+MSL preparation and log them as path=meta-msl, so strict-MSC checks on
+application shaders keep their meaning. These shaders are compiled once
+per device.
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c

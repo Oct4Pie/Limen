@@ -8,7 +8,7 @@ license for its patches (MIT for Mesa); the surrounding launcher repository is
 Apache-2.0. The unmodified patch does not apply after Limen's existing MSC
 admission guards; retain those guards while covering depth/stencil formats,
 attachment mappings, multisample alpha, view mask and depth clip/clamp for every
-graphics stage set. Local review copy; never submit directly upstream.
+graphics stage set. Upstream: Mesa !41842 and the steamac PR #18 discussion.
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c

@@ -1,40 +1,29 @@
 Subject: [PATCH 0210] kk: retain unchanged MSC raster state across pipeline binds
 
-What: stop treating every ordinary MSC vertex-shader change as a change of
-cull/fill/winding/depth-bias/clip state. Continue using Vulkan dynamic dirty
+Stop treating every ordinary MSC vertex-shader change as a change of
+cull/fill/winding/depth-bias/clip state, and keep using Vulkan dynamic dirty
 bits. Restore viewport/scissor state after front-and-back cull, but do not
-re-encode it solely because front/back cull selection changed.
+re-encode it only because front/back cull selection changed. Ordinary MSC
+shaders do not alter this derived state, yet each bind re-enters the Metal
+viewport and raster setters. The generic path's shader-dirty triggers also
+handle point and geometry/tessellation emulation; those paths keep their
+behaviour.
 
-Why: the pipeline-switch suite profile spends about 20% inclusive in graphics
-state flush and repeatedly enters Metal viewport/raster setters. Ordinary
-MSC shaders do not alter this derived state. The generic path's shader-dirty
-triggers also handle point and geometry/tessellation emulation; those paths
-must retain their original behavior.
-
-Switch: LIMEN_KK_MSC_RASTER_STATE_REUSE=1. Default OFF. Only the literal 1
-activates the change. Apply after 0208 (and compatible with 0209 disabled).
+LIMEN_KK_MSC_RASTER_STATE_REUSE=1 enables it; default off, and only the
+literal 1 activates it. Apply after 0208 (compatible with 0209 disabled).
 The cache becomes valid only after a normal MSC flush. Non-MSC, point,
 geometry or tessellation draws clear eligibility. New render encoders,
 meta restoration and dirty-all clear it before the next draw.
 
-Classification: runtime only. No shader/compiler output, graphics ABI,
-feature exposure or cache key is changed. No frame or timing acceptance
-is claimed by this source patch; the integration run must measure it.
+Runtime only; no shader/compiler output, graphics ABI, feature exposure or
+cache key change.
 
-Feature wish list #14209 checked.
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests?scope=all&state=opened&search=kk%3A
-https://gitlab.freedesktop.org/mesa/mesa/-/issues/14209 Read public
-discussions of !45831 (linked vertex prologs; prior inline-decode NAK),
-!46361 (indirect ICBs depend on !46247), !46247 (barriers) and !46515 (pass
-stitching). This patch changes none of those paths or designs.
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45831
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46361
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46247
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46515 Local review
-only. The human submitter must review the code and write any published prose
-personally.
-
----
+Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9. Upstream: no
+matching ordinary-MSC raster-state fix in Mesa main afcfe21a2b90, open
+kk: MRs, recently merged kk: MRs or wish list #14209. This patch does not
+touch the paths of !45831 (linked vertex prologs; inline format decoding
+was NAKed there), !46361 (indirect ICBs, depends on !46247), !46247
+(barriers) or !46515 (pass stitching). ---
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -322,6 +322,7 @@

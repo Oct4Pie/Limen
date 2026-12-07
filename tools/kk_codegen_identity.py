@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Declared KK code generation identity, independent of Mach-O link UUIDs.
 
-Codegen patches are hashed whole, including context and hunk destinations.
-Only reviewed exact cache hooks and 0149's two diagnostic-context lines are
-normalized below. Both raw and normalized SHA values are recorded. Unknown
-inputs always affect codegen.
+A patch is hashed by its diff body (tools/patch_identity.py), including
+context and hunk destinations; its header is not part of the identity. Only
+reviewed exact cache hooks and 0149's two diagnostic-context lines are
+normalized below. Both the input and the normalized SHA values are recorded.
+Unknown inputs always affect codegen.
 
 The shader-local class is for admission policies enforced before cache reads.
 Those inputs keep their raw SHA in the build record without changing every
@@ -16,15 +17,24 @@ import json
 from pathlib import Path
 import re
 
+try:
+    from tools import patch_identity
+except ImportError:
+    import patch_identity
+
 ROOT = Path(__file__).resolve().parents[1]
-FORMAT = 2
+# 3: patches are identified by their diff body, not the whole file.
+FORMAT = 3
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-# Only this exact block is removed; any edit to it changes the identity.
+# Chooses Metal's synchronous call instead of an
+# MTL4CompilerTask while a pipeline data set serializer is attached (macOS
+# 27.0.1 crash). Both calls produce the same pipeline binaries. Only this exact
+# block is removed; any edit to it changes the identity.
 METAL_ASYNC_SERIALIZER_GUARD = b'''         /* macOS 27.0.1: an async task on a compiler with a pipeline data set
           * serializer crashes Metal's request encoder (MTLHashKey::getHashTools
           * in MTLCompilerFunctionRequest::serializedRequest). The synchronous
@@ -39,10 +49,11 @@ METAL_ASYNC_SERIALIZER_GUARD = b'''         /* macOS 27.0.1: an async task on a 
 '''
 
 
-# The hooks write files and swap a source library for the byte-identical library
-# Metal serializes for it; pipelines compile from the same AIR. Each exact hook
-# (with its expected count) is removed only when every hook matches; any other edit
-# to them changes the identity.
+# Opt-in metal-tt input capture (tools/limen_metal4_capture.h,
+# classified diagnostic). The hooks write files and swap a source library for
+# the byte-identical library Metal serializes for it; pipelines compile from the
+# same AIR. Each exact hook (with its expected count) is removed only when every
+# hook matches; any other edit to them changes the identity.
 METAL_CAPTURE_HOOKS = (
     (b'#include "limen_metal4_capture.h"\n\n', 1),
     (b'   limen_metal4_capture_open(self);\n', 1),
@@ -52,8 +63,10 @@ METAL_CAPTURE_HOOKS = (
     (b'   limen_metal4_capture_binary(cache, desc);\n', 1),
 )
 
+# Cache the same executable AIR bytes used by capture.
 # Exact substitutions restore the previous bridge; changed hooks remain bound.
-# Library source/options, game code and ABI are unchanged.
+# Library source/options, game code and ABI are unchanged. The v2 local
+# namespace uses the same archive-budget hook as v1.
 METAL_SOURCE_DISK_REPLACEMENTS = (
     (b'#include "limen_metal4_source_disk.h"\n', b''),
     (b'static inline void limen_metal4_source_log(LimenMetal4Cache *cache, NSString *key,\n   NSString *source, const char *phase, double started, int success);\n', b''),
@@ -75,6 +88,8 @@ METAL_SOURCE_DISK_REPLACEMENTS = (
 
 
 def codegen_bytes(name, data):
+    if patch_identity.is_patch(name):
+        data = patch_identity.body(data)
     if name == 'tools/limen_metal4_cache.h':
         old = METAL_SOURCE_DISK_REPLACEMENTS[4][0]
         new = old.replace(b'source-libraries-v1', b'source-libraries-v2')
@@ -102,7 +117,8 @@ def identity(revision, converter, inputs, classifications):
         classification = classifications.get(name, "codegen")
         if classification not in {"codegen", "diagnostic", "shader-local"}:
             raise ValueError(f"invalid codegen classification: {name}")
-        records.append(dict(path=name, classification=classification, sha256=sha(data),
+        records.append(dict(path=name, classification=classification,
+                            sha256=patch_identity.digest(name, data),
                             codegen_sha256=sha(codegen_bytes(name, data))))
     declared = dict(key_format=FORMAT, mesa_revision=revision, converter_sha256=converter,
                     inputs=[(r["path"], r["codegen_sha256"]) for r in records if r["classification"] == "codegen"])

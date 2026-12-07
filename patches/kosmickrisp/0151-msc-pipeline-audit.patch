@@ -1,10 +1,9 @@
 Subject: [PATCH] kk: bind diagnostic shader policy and AIR to compile futures
 
-Record actual process lean environment, selected emulation, UAB and shader
+Record the process lean environment, selected emulation, UAB and shader
 flags together with the stage key and future. Optional AIR copies and NIR
 counts around each texture lowering support per-pipeline Metal cost diagnosis.
-Diagnostics do not alter compiler/cache identity or shader semantics.
-
+Diagnostics do not alter compiler or cache identity or shader semantics.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 --- a/src/kosmickrisp/vulkan/kk_msc.m

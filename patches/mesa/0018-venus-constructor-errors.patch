@@ -1,11 +1,14 @@
-Venus: return host creation/allocation and binding errors. Current primary
-source retains these async constructors. Review of !42501 rejects masking fatal
-ring errors, so use existing synchronous replies and free only guest state after
-native failure. Preserve descriptor accounting, layout references, feedback
-lifetime and all-or-nothing allocation cleanup. Pipeline calls remain on the
-per-thread route from 0013; no locks are dropped. Ray tracing deferred
-operations are unchanged and not enabled/qualified here. Creation/binding cost
-qualification remains quiet.
+Venus: return host creation/allocation and binding errors.
+
+Use the existing synchronous replies for these constructors and free only
+guest state after a native failure. Descriptor accounting, layout
+references, feedback lifetime and all-or-nothing allocation cleanup are
+kept. Pipeline calls stay on the per-thread route from 0013, and no locks
+are dropped. Ray tracing deferred operations are unchanged.
+
+Upstream: Mesa main 5f63d33f95d0fcd463d8f547f61de53b7d8e3748 keeps these
+constructors async. The review of !42501 rejects masking fatal ring
+errors.
 
 --- a/src/virtio/vulkan/vn_acceleration_structure.c
 +++ b/src/virtio/vulkan/vn_acceleration_structure.c

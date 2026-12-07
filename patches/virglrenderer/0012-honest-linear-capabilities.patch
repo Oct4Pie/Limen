@@ -1,7 +1,12 @@
-Apply after: 0010 and 0011; upstream main does not emulate DRM modifiers.
-Forward original image usage, derive LINEAR modifier features from host,
-and query external host-pointer capability rather than non-external
-images.
+vkr: report LINEAR and host-pointer capabilities from the host
+
+Forward the original image usage, derive LINEAR modifier features from
+the host, and query external host-pointer capability instead of
+non-external images. This corrects UTM-only DRM modifier emulation;
+upstream main does not emulate DRM modifiers.
+
+Apply after 0010 and 0011. Tracks-upstream:
+https://github.com/utmapp/virglrenderer/commit/ff7f47a94d4bc1e1439319ef411c09e69db26e6b
 
 diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
 index c52fea54..f43e7122 100644

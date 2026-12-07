@@ -1,7 +1,8 @@
 From: Limen contributors
-Subject: [PATCH] kk: private test build file-triggered GPU capture
+Subject: [PATCH] kk: test build file-triggered GPU capture
 
-Built only with LIMEN_KK_TEST_GPU_TRIGGER. No shader changes.
+Built only with LIMEN_KK_TEST_GPU_TRIGGER, which also sets
+MTL_CAPTURE_ENABLED=1 at device creation. No shader changes.
 ---
 diff --git a/src/kosmickrisp/bridge/mtl_command_buffer.m b/src/kosmickrisp/bridge/mtl_command_buffer.m
 index 2b342a0..6dfa6a4 100644

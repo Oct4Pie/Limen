@@ -1,7 +1,6 @@
-Subject: fill mode nonsolid advertisement
+Subject: kk: advertise fillModeNonSolid
 
-
-
+Polygon LINE and POINT modes are implemented by 0003 through 0006.
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
 index b3f3077c..937fa0d4 100644

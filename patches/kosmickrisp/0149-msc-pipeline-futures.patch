@@ -1,9 +1,15 @@
-KosmicKrisp: optional whole-pipeline futures with retained compile inputs. Base:
-Limen KK through 0148. Scheduling stays off by default pending qualification. First
-use waits for its own future. Keep synchronous compile-required/early-return
-handling and existing MSL fallback. Helper sources are copied and separately hashed
-by the reproducible builder. No Asahi, DXMT, FEX or converter dylib changes. Local
-review copy only.
+KosmicKrisp: optional whole-pipeline futures with retained compile inputs.
+
+MSC conversion and final Metal creation run on a pool; pending shaders
+keep inline bind metadata and depth/stencil state. First use waits for its
+own future. Synchronous compile-required/early-return handling and the
+existing MSL fallback are kept. Scheduling is off by default. The helper
+sources are copied in and hashed separately by the reproducible builder.
+
+Base: Limen KK through 0148. Upstream: Mesa !41842 and the steamac PR
+#18 review.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41842
+https://github.com/fxgl/steamac/pull/18
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c

@@ -1,17 +1,20 @@
 Subject: [PATCH] kk: identify compiler path observations by process and thread
 
-Local observability only. Counts describe shader-stage selection, including
-cache reuse, not the number of converter invocations. Keep the old diagnostic
-with its detailed rejection text; emit only fixed reason classes in JSON.
-The renderer's pipeline begin/end records associate these thread-local
-observations with a context. No process-global "current pipeline" state.
+Observability only. Counts describe shader-stage selection, including
+cache reuse, not the number of converter invocations. Keep the existing
+diagnostic with its detailed rejection text; emit only fixed reason
+classes in JSON. The renderer's pipeline begin/end records associate these
+thread-local observations with a context. There is no process-global
+"current pipeline" state.
 
 "MSC supports vertex/fragment stages only" (a geometry or tessellation
 stage, such as Zink's quad emulation) counts as unsupported, not other.
 
 No scheduling or compiler API changes.
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41842
 
+Upstream: Mesa main 18879c94176c; the !41842 discussion keeps
+the shared Metal compiler.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41842
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c

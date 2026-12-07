@@ -1,7 +1,11 @@
-Subject: polygon point bounded production
+Subject: kk: draw VK_POLYGON_MODE_POINT for direct non-tessellated draws
 
-
-
+Run the polygon POINT lowering from 0004 as a software pre-raster stage for
+direct, non-tessellated draws. The vertex shader runs in compute, the
+synthetic POINT geometry stage writes per-source records, and a raster-copy
+vertex shader draws them as Metal points on the parent encoder. Front and
+back faces use folded depth/stencil states and their own stencil references.
+The internal stage does not count toward geometry-shader statistics.
 
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
 index f0f6a612..81fcd0e1 100644

@@ -1,5 +1,10 @@
-From: Limen local development
+From: Limen contributors
 Subject: [PATCH] kk: Opt-in MSC geometry and tessellation emulation conversion probe
+
+With LIMEN_KK_MSC_EMULATION_PROBE=1, pipelines with tessellation or
+geometry stages also try each linked stage through the converter's
+emulation path and log the result. LIMEN_KK_MSC_EMULATION_PROBE_DIR=<path>
+writes the probe output there. The pipeline still compiles through MSL.
 
 Tracks-upstream: none
 

@@ -1,3 +1,8 @@
+Subject: [PATCH] kk: stop rejecting image-view minLOD on the MSC path
+
+Remove the MSC preflight rejection of non-buffer texture operations when
+the minLod feature is enabled. Superseded by 0100, which carries the same
+change together with the minLOD lowering.
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 --- a/src/kosmickrisp/vulkan/kk_msc.m

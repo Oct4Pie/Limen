@@ -1,6 +1,13 @@
-Local KK memory-class adaptation, not an upstream Mesa patch. Apply after:
-0001-mtlbuffer-import-export.patch. Keep optimal-image pointer rejection and the separate
-device-local memory type.
+Subject: kk: allow host pointer imports in the device-local memory type
+
+Report and accept the device-local memory type for host pointer imports as
+well as the host-visible one. Such memory backs buffers and linear images;
+optimal images still need a heap and are rejected by the query and bind
+paths. The device-local type stays separate.
+
+Apply after 0001.
+Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1685
+Related-upstream: https://github.com/KhronosGroup/MoltenVK/pull/2834
 
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
 index 3b3ef69..98ff168 100644

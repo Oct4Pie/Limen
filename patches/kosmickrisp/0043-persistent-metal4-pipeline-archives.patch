@@ -1,10 +1,14 @@
 KK: retain Metal 4 binary pipeline archives across compiler/worker lifetimes.
-Use Apple's MTL4PipelineDataSetSerializer and exact-descriptor archive lookup
-with bounded process-safe disk segments. Keep shared compiler ownership and
-parallel creates. Checkpoint after 128 new PSOs by draining active compiler
-calls, briefly blocking new entries only for serialization, and flush the
-remainder at final release. Source-library calls participate in that gate too
-and are logged separately, not eliminated. Local only.
+
+Use Apple's MTL4PipelineDataSetSerializer and exact-descriptor archive
+lookup with bounded, process-safe disk segments. Shared compiler ownership
+and parallel creates are kept. After 128 new PSOs, checkpoint by draining
+active compiler calls and briefly blocking new ones only for serialization;
+flush the remainder at final release. Source-library calls go through the
+same gate and are logged separately.
+
+Upstream: no binary-archive persistence in Mesa main, KK MRs or the wish
+list.
 
 --- a/src/kosmickrisp/bridge/mtl_compiler.h
 +++ b/src/kosmickrisp/bridge/mtl_compiler.h

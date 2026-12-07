@@ -2,14 +2,13 @@ Subject: [PATCH] kk: honor dynamic negative-one-to-one clipping in MSC vertices
 
 MSC bypasses kk_lower_hw_vs(), including nir_lower_clip_halfz_dynamic().
 Zink uses VK_EXT_depth_clip_control and its dynamic state for ordinary GL
-coordinates. Negative-Z vertices therefore reached Metal unconverted and
-were clipped, including Drag Racing's first fullscreen UI quad.
+coordinates, so negative-Z vertices reach Metal unconverted and are clipped.
 
 Read the current clip coefficient from the command-owned MSC runtime block.
 Keep the default Vulkan zero-to-one convention unchanged, and snapshot the
 coefficient on every draw so dynamic changes do not specialize a pipeline.
 Word 27 is below vertex metadata at word 28 and descriptor counts at word 32.
-The builder includes this patch in converted-shader/cache identity.
+This patch is part of the converted-shader cache identity.
 
 Move outputs through temporaries before converting clip depth. An
 individual store may write Z without W (including across control flow), so
@@ -17,7 +16,7 @@ its unused W source is not the final position W. Converting that store can
 propagate undefined values even with the default coefficient zero. Only the
 complete output copied from the temporary is a valid input to the lerp.
 
-Local MSC backend repair; upstream MSL already performs this conversion.
+Upstream's MSL path already performs this conversion; the MSC path is local.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

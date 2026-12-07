@@ -1,13 +1,19 @@
 Recognize an already-TSO memory model in the Linux interpreter and probe.
 
-GitHub issue search for hardware TSO / already TSO found no matching
-pending fix. https://github.com/FEX-Emu/FEX/pull/5613
-https://github.com/FEX-Emu/FEX/blob/3648ee97e8354bb2e6757da8bdb00c48439a561d/Source/Tools/FEXInterpreter/FEXInterpreter.cpp
-
-Match Windows UnixLib's existing PR_GET_MEM_MODEL_TSO handling. Keep
-TSOEnabled() as the interpreter gate and keep the unsupported/error path.
+FEXInterpreter and the FEXGetConfig probe only handle a DEFAULT memory
+model. When PR_GET_MEM_MODEL already reports TSO, the interpreter sets
+hardware TSO support and the probe reports it available. This matches
+Windows UnixLib's existing PR_GET_MEM_MODEL_TSO handling. TSOEnabled()
+stays the interpreter gate and the unsupported/error path is unchanged.
 No environment bypass and no changes to emulated ordering instructions.
 
+Base: 395b132f346b1a45def246d10c52245edba1ef02
+Upstream:
+3648ee97e8354bb2e6757da8bdb00c48439a561d still
+has the same DEFAULT-only logic in these two
+functions; no matching pending fix found.
+https://github.com/FEX-Emu/FEX/pull/5613
+https://github.com/FEX-Emu/FEX/blob/3648ee97e8354bb2e6757da8bdb00c48439a561d/Source/Tools/FEXInterpreter/FEXInterpreter.cpp
 
 --- a/Source/Tools/FEXGetConfig/Main.cpp
 +++ b/Source/Tools/FEXGetConfig/Main.cpp

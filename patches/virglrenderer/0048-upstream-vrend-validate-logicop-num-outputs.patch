@@ -4,11 +4,18 @@ Subject: [PATCH] vrend/shader: validate num_outputs in emit_fragment_logicop
 
 Part-of: <https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1686>
 
-Limen backport of an upstream virglrenderer hardening commit. Base:
-utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus
-patches 0001-0047. Adaptation: none; the upstream diff applies unchanged
-on top of 0047 (upstream a9b8ddcb), whose context it needs. ---
-src/vrend/vrend_shader.c | 7 +++++++ 1 file changed, 7 insertions(+)
+Backport of an upstream virglrenderer hardening commit. Upstream
+MR:
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1686
+(merged 2026-10-05) Upstream commit:
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/e6143f4f3ade175c35bc2f639616691b12544baf
+Upstream state: on main e0a1caf3b147 with no revert, follow-up or
+objection in the MR discussion. Base: utmapp/virglrenderer
+a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e plus patches 0001-0047.
+Adaptation: none; the upstream diff applies unchanged on top of
+0047 (upstream a9b8ddcb), whose context it needs. ---
+src/vrend/vrend_shader.c | 7 +++++++ 1 file changed, 7
+insertions(+)
 
 diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
 index 35b0a885..a48d5836 100644

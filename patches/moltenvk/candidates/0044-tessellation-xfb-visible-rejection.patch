@@ -1,16 +1,18 @@
-From: Limen local research
+From: Limen contributors
 Subject: [PATCH] Reject tessellation XFB visibly until the ordered adapter exists
 
-Opt-in XFB4 only. TES+GS currently succeeds without capturing any output.
-TES-only emits invalid MSL. Fail the selected XFB entry point explicitly
-instead. No generated MSL or shader archive layout changes; schema stays
-4c4d0013.
+Without this patch, TES+GS pipelines succeed without capturing any output
+and TES-only pipelines emit invalid MSL. Fail the selected XFB entry point
+explicitly instead. A non-XFB TES+GS pipeline also produces zero GS
+primitives, so reject that unsupported pipeline visibly too; a successful
+pipeline must not silently skip the geometry stage. No generated MSL or
+shader archive layout change; schema stays 4c4d0013.
 
-Reject that unsupported pipeline visibly too; a successful pipeline must not
-silently skip the geometry stage. Rechecked MoltenVK #2820/#1943, SPIRV-Cross
-#2200 and KK !44928 discussion.
+Applied only when the experimental Zink MoltenVK build sets
+LIMEN_MOLTENVK_XFB4=1.
 
----
+Upstream: MoltenVK #2820 (open, no reviews), #1943, SPIRV-Cross #2200
+and tessellation/XFB work, KK !44928. ---
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm

@@ -1,14 +1,15 @@
-From: Limen local patches
-Subject: [LOCAL EXPERIMENT] defer host-blob page flips until source-read completion
+From: Limen contributors
+Subject: [LOCAL] defer host-blob page flips until source-read completion
 
-Linux 6.18.52, opt-in virtio_gpu.limen_scanout_release=1 only. RESOURCE_FLUSH
-response contract: completion follows Metal source reads. Other virtio-gpu
-hosts must not enable it. Deferred events own their callback storage, leaving
-the atomic state free to retire after the event is sent. No timeout is turned
-into a successful flip. Host failure/reset qualification is still required;
-this patch remains off by default.
+Linux 6.18.52, opt-in with virtio_gpu.limen_scanout_release=1 only. The
+host's RESOURCE_FLUSH response completes after Metal has read the source,
+so page-flip events for host-blob framebuffers wait for that response.
+Other virtio-gpu hosts must not enable it. Deferred events own their
+callback storage, leaving the atomic state free to retire after the event
+is sent. No timeout is turned into a successful flip. Off by default.
 
----
+Upstream: torvalds/master keeps the host-blob early return and the ignored
+50 ms flush wait. ---
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
 index 2f35319..5979b83 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h

@@ -1,15 +1,19 @@
-Contain null/failed pipeline binds as logical-device loss, without killing the worker.
-Base: a2c0dbad + Limen 0019/0021/0025/0026. No successful pipeline is changed. Read
-!568/!890/!1045. https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/568
-https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1045
+Contain null/failed pipeline binds as logical-device loss, without killing the worker
 
-Known failed async identities may reach only DestroyPipeline or CmdBindPipeline.
-The bind latches a logical-device failure; all later recording skips native
-calls and synchronous end/submit/fence paths report DEVICE_LOST. Async submits are
-consumed without host execution; their next status query reports the loss. Other logical devices and
-the worker remain alive. Arbitrary IDs and wrong types remain fatal protocol
-errors. Never ignore a failed bind and execute draws against a stale pipeline.
-Local review copy only; the human rewrites published prose.
+Known failed async identities may reach only DestroyPipeline or
+CmdBindPipeline. The bind latches a logical-device failure: all later
+recording skips native calls, and synchronous end/submit/fence paths
+report DEVICE_LOST. Async submits are consumed without host execution,
+and their next status query reports the loss. Other logical devices and
+the worker stay alive. Arbitrary IDs and wrong types remain fatal
+protocol errors. A failed bind is never ignored, so draws never run
+against a stale pipeline. No successful pipeline is changed.
+
+Base: a2c0dbad plus 0019, 0021, 0025 and 0026. Upstream: virglrenderer
+main 07a5bc398dfffdc36ad20a3476348753aa10a322; pipeline/submit MR
+searches show no equivalent containment; !568, !890 and !1045 reviewed.
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/568
+https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1045
 
 diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
 index 1c22bad..863f3eb 100644

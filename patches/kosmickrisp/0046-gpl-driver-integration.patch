@@ -1,6 +1,15 @@
-Subject: gpl driver integration
-Reference-commit: 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a
+Subject: kk: gpl driver integration
 
+Add graphics_library and graphics_library_destroy hooks to the common
+Vulkan pipeline code. KosmicKrisp uses them to compile vertex and fragment
+library stages to binary bodies when the library is created and to link
+them when the executable pipeline is built, reusing prepared shaders where
+it can. Stages it cannot handle fall back to full compilation: emulated
+stages, clip/cull distances or transform feedback, input attachments,
+non-32-bit or indirect I/O, and polygon-mode emulation. Each decision logs a
+LIMEN_GPL line to stderr.
+
+Apply after 0045.
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index a5d83db8..03c9cf20 100644

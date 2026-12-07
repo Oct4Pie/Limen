@@ -1,5 +1,5 @@
 #!/bin/sh
-# Reproduce/qualify the smallest guest Venus shared-memory path through the
+# Exercise the smallest guest Venus shared-memory path through the
 # app-local KosmicKrisp ICD. This is intentionally headless and does not use
 # DXVK or WSI: upload -> exportable device-local memory -> readback.
 set -eu
@@ -78,7 +78,7 @@ cp -c "$source_disk" "$disk" 2>/dev/null || cp "$source_disk" "$disk"
     cat "$runtime/build.lock"
     printf 'renderer_source_revision=%s\n' "$(git -C "$project_dir/build/upstream/virglrenderer" rev-parse HEAD)"
     for patch in "$project_dir"/patches/virglrenderer/000{1,2,3,4,5,6,7,8,9}-*.patch; do
-        shasum -a 256 "$patch"
+        python3 "$project_dir/tools/patch_identity.py" "$patch"
     done
 } >"$identity"
 

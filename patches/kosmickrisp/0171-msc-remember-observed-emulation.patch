@@ -1,10 +1,11 @@
 Subject: [PATCH] kk: remember an application's lean MSC emulation across runs
 
 Lean MSC compiles only the texture/sparse emulation whose trigger objects the
-device has created, and that mask is part of every AIR and Metal cache key. A
-Fossilize replay holds no buffers or image views, so a launch-time replay
-never sees the triggers and builds lean variants the game cannot reuse: the
-game creates them at startup (VKD3D-Proton's sparse buffers).
+device has created, and that mask is part of every AIR and Metal cache key.
+A Fossilize replay holds no buffers or image views, so a launch-time replay
+never sees the triggers and builds lean variants the game cannot reuse when
+the game creates them at startup (for example VKD3D-Proton's sparse buffers).
+Apple's compiler then rebuilds those pipelines when the game starts.
 
 Record the observed mask beside the per-application Metal archive
 (LIMEN_KK_METAL_CACHE_DIR/msc-observed-emulation) whenever it grows, and seed
@@ -14,7 +15,7 @@ correct, so a lost or stale record only costs a lean variant; the mask stays
 in the cache key, so existing converted stages keep their meaning. Lean mode
 off (LIMEN_KK_MSC_LEAN=0) is unchanged.
 
-MSC lowering is Limen-only; no upstream equivalent to check.
+MSC lowering is local; there is no upstream equivalent.
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m

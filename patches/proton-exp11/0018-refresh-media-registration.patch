@@ -8,15 +8,12 @@ that connects while the server is exiting is reset. A failed refresh is
 logged and retried on the next launch; it never stops the game. Prefix locks
 serialize refresh with normal Proton updates; no prefix reset is performed.
 
-The prefix's GStreamer registry is cleared in the same refresh. GStreamer
-rescans a plugin only when the plugin file itself changes, so a registry
-written while Steam's restricted FFmpeg 58 was first on the library path
-kept advertising only its 12 decoders after the update.
+The same refresh clears the prefix's GStreamer registry. GStreamer rescans
+a plugin only when the plugin file itself changes, so a registry written
+while Steam's restricted FFmpeg 58 was first on the library path keeps
+advertising only its 12 decoders, without avdec_wmv3, after the update.
 
-
-Exp11 candidate port of 0018: the same change rebased onto the
-renamed steam_linux_path variable and the new sync_appcache()
-call.
+Base: Proton experimental_11.0 7d2df865ff88.
 
 diff --git a/proton b/proton
 --- a/proton

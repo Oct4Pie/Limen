@@ -1,6 +1,11 @@
-Venus: preserve partial pipeline success and log failed creation object IDs.
-Use init/create/add explicitly for all three pipeline APIs; null outputs are
-removed by the existing add helper. Local only.
+Venus: preserve partial pipeline success and log failed creation object IDs
+
+The generated negative-result cleanup discards non-null pipeline
+handles. Use init/create/add explicitly for all three pipeline APIs; the
+existing add helper removes null outputs.
+
+Upstream: main c8e3fc3bd2f367d92fb1027061fe51afeec5136e still discards
+them; !568 and !890 discussions reviewed.
 
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c

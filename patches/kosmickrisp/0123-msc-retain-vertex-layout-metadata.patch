@@ -1,18 +1,15 @@
-Reference-commit: 69f1f21f0258a77046dbaeb8ed7a8ad37a683006
-
 Subject: [PATCH] kk: retain MSC vertex layouts across binding changes
 
-Separate immutable format/layout metadata from compact draw binding snapshots.
-Offset/range-only changes no longer decode formats or upload the 3 KiB layout.
-Capture binding bounds and raw descriptors in fresh command-owned heap slots;
-recorded draws never observe a later bind. The shader remains layout independent.
+Separate immutable format/layout metadata from compact draw binding
+snapshots. Offset/range-only changes do not decode formats or upload the
+3 KiB layout. Capture binding bounds and raw descriptors in fresh
+command-owned heap slots; recorded draws never observe a later bind. The
+shader stays layout independent.
 
-Use a two-slot heap alignment for the 16-byte-aligned draw data, and retain a
-zero binding record for absent attributes. Preserve full-width bounds, null
-bindings, partial logical tails, instance divisors and all channel conversions.
-
-
-
+Use a two-slot heap alignment for the 16-byte-aligned draw data, and keep a
+zero binding record for absent attributes. Preserve full-width bounds,
+null bindings, partial logical tails, instance divisors and all channel
+conversions.
 
 --- a/src/kosmickrisp/vulkan/kk_msc_vertex.h
 +++ b/src/kosmickrisp/vulkan/kk_msc_vertex.h

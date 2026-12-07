@@ -1,16 +1,18 @@
-Fix legacy DXVK fixed-function MSL compilation without enabling candidate 0025.
+Fix MSL compilation of legacy DXVK fixed-function shaders.
 
-The first hunk backports its struct-zero expression (Type{} rather than Type(0)).
+The first hunk backports the struct-zero expression from utmapp/SPIRV-Cross
+PR 1 (Type{} instead of Type(0)).
+
+The second hunk is local. Block decorations also occur on stage IO blocks,
+and only Uniform and StorageBuffer variables have descriptor buffer sizes.
+Checking the decorated data type without the variable's storage class
+instruments gl_ClipDistance stores as buffer accesses and emits a nonexistent
+BufferSize. Keep stage IO out of descriptor robustness tracking. No
+descriptor-array robustness redesign or feature advertisement change.
+
 UTM geometry-shaders remains at our pin 939b40b33a44443c404c4078823c406e3c94866f.
-https://github.com/KhronosGroup/SPIRV-Cross/pull/2691 fixes a different captured
-clip-distance declaration; it does not fix the undeclared BufferSize here.
-
-The second hunk is local: Block decorations also occur on stage IO blocks.
-Only Uniform/StorageBuffer variables have descriptor buffer sizes. Looking at
-the decorated data type without checking variable storage class accidentally
-instruments gl_ClipDistance stores as buffer accesses, emitting a nonexistent
-BufferSize. Keep stage IO out of descriptor robustness tracking.
-No descriptor-array robustness redesign or feature advertisement changes.
+https://github.com/KhronosGroup/SPIRV-Cross/pull/2691 fixes a different
+clip-distance declaration and does not fix the undeclared BufferSize.
 
 --- a/External/SPIRV-Cross/spirv_msl.cpp
 +++ b/External/SPIRV-Cross/spirv_msl.cpp

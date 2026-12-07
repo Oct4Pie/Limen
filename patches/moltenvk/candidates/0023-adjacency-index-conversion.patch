@@ -1,12 +1,13 @@
-Subject: [LOCAL CANDIDATE] GPU assembly of adjacency draws without geometry
+Subject: [LOCAL EXPERIMENT] GPU assembly of adjacency draws without geometry
 
-Base: UTM MoltenVK ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384 plus the builder's
-existing local patches. Apply with LIMEN_MOLTENVK_EXTRA_PATCH. PR 2851
-(effective triangle-fan topology) and PR 2858 (experimental vertex
-capture/replay) remain open and do not replace this conversion.
+Opt-in; apply with LIMEN_MOLTENVK_EXTRA_PATCH.
+
+Base: UTM MoltenVK ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384 plus the
+builder's existing local patches. Upstream: no matching adjacency
+implementation in Khronos main fae55a18779ee59da2cc5373a367a0282779c171.
+Open PR 2851 (effective triangle-fan topology) and PR 2858 (experimental
+vertex capture/replay) do not replace this conversion.
 https://github.com/KhronosGroup/MoltenVK/pull/2851
-
-
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 index ea656405..156ac7fb 100644

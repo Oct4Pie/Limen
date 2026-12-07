@@ -1,3 +1,11 @@
+Subject: kk: implement VK_EXT_transform_feedback
+
+Advertise VK_EXT_transform_feedback with transformFeedback, geometryStreams
+and transformFeedbackStreamsLinesTriangles. Captures and the
+transform-feedback stream queries run through the poly software geometry
+stage, which writes the bound buffers, their counters and the
+primitives-generated and primitives-written counts.
+
 Tracks-upstream: none
 
 diff --git a/src/kosmickrisp/libkk/kk_geometry.cl b/src/kosmickrisp/libkk/kk_geometry.cl
