@@ -72,7 +72,8 @@ pub struct VmController {
     force_stop_offered: bool,
     clean_guest_poweroff: bool,
     program_renderer_failure: Option<limen_core::GraphicsContextFailure>,
-    desktop_restarting: bool,
+    program_window_failure: Option<limen_core::GraphicsImportFailure>,
+    desktop_recovery: DesktopRecovery,
     shader_activity: crate::shader_activity::ShaderActivity,
     last_shader_notice: Option<String>,
     disk_space: Option<limen_core::DiskSpaceReport>,
@@ -94,7 +95,7 @@ impl VmController {
         if self.telemetry_upload.is_none() {
             self.telemetry_upload = crate::telemetry_upload::UploadWorker::start(
                 store,
-                crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT,
+                crate::telemetry_upload::summary_endpoint(),
             )?;
         }
         self.wake_telemetry_upload();
@@ -111,6 +112,18 @@ impl VmController {
         self.window_report_at
             .filter(|at| at.elapsed() < Duration::from_secs(5))?;
         self.windows.as_ref().filter(|report| !report.error)
+    }
+
+    /// # Errors
+    /// Returns an error when the owned VM control pipe is unavailable.
+    pub fn set_background_frame_rate(
+        &mut self,
+        rate: limen_protocol::BackgroundFrameRate,
+    ) -> Result<()> {
+        self.process
+            .as_mut()
+            .context("Limen isn’t running.")?
+            .window_request(&limen_protocol::WindowRequest::SetBackgroundFrameRate { rate })
     }
 
     /// Controls are independent of the compositor's window-list health.
@@ -545,17 +558,50 @@ impl VmController {
         if let Some(notice) = self.desktop_restart_notice() {
             return Some(notice.into());
         }
-        self.program_renderer_failure.as_ref().map(|failure| {
-            format!(
-                "A program’s graphics stopped working (context {}). The desktop is still running.",
-                failure.context
+        if let Some(failure) = &self.program_renderer_failure {
+            return Some(match failure.owner.as_deref().map(notice_program_name) {
+                _ if failure.desktop => "The desktop’s graphics stopped working.".into(),
+                // Xwayland's clients lose their connection when it restarts.
+                Some("Xwayland") => {
+                    "Some windows closed after a graphics error. The desktop is still running."
+                        .into()
+                }
+                // A pre-launch shader replay has its own context; the game
+                // launches with the partial cache.
+                Some(owner) if is_shader_replay_owner(owner) => {
+                    "Shader preparation stopped early. The game will finish preparing shaders while it runs."
+                        .into()
+                }
+                Some(owner) => {
+                    format!("Graphics stopped working in {owner}. The desktop is still running.")
+                }
+                None => {
+                    "A program’s graphics stopped working. The desktop is still running.".into()
+                }
+            });
+        }
+        self.program_window_failure.as_ref().map(|failure| {
+            failure.producer.as_deref().map_or_else(
+                || "A window couldn’t be shown. The desktop is still running.".into(),
+                |producer| {
+                    format!(
+                        "A window from {} couldn’t be shown. The desktop is still running.",
+                        notice_program_name(producer)
+                    )
+                },
             )
         })
     }
 
     #[must_use]
     pub fn desktop_restart_notice(&self) -> Option<&'static str> {
-        self.desktop_restarting.then_some("Desktop is restarting")
+        match self.desktop_recovery {
+            DesktopRecovery::Running => None,
+            DesktopRecovery::Restarting => Some("Desktop is restarting"),
+            DesktopRecovery::GaveUp => {
+                Some("The desktop couldn’t restart. Quit Limen and open it again.")
+            }
+        }
     }
 
     #[must_use]
@@ -919,7 +965,7 @@ impl VmController {
         if self.telemetry_upload.is_none() {
             self.telemetry_upload = match crate::telemetry_upload::UploadWorker::start(
                 telemetry_store.clone(),
-                crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT,
+                crate::telemetry_upload::summary_endpoint(),
             ) {
                 Ok(worker) => worker,
                 Err(error) => {
@@ -1155,6 +1201,12 @@ impl VmController {
             .stdin(Stdio::null())
             .env("LIMEN_VMM_OWNER_PID", std::process::id().to_string())
             .env("LIMEN_HOST_WINDOW_CONTROL", "1");
+        self.record_session_diagnostic(&crate::session_log::host_settings_line(
+            command
+                .get_envs()
+                .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned()))),
+            std::env::vars_os(),
+        ));
         let window_commands = crate::vm_process::WindowCommandPipe::configure(&mut command)
             .map_err(|error| self.fail(FailureStage::Vm, &error))?;
         if let Some(session) = disk_session.as_mut()
@@ -1260,7 +1312,8 @@ impl VmController {
         self.quit_requested_at = None;
         self.clean_guest_poweroff = false;
         self.program_renderer_failure = None;
-        self.desktop_restarting = false;
+        self.program_window_failure = None;
+        self.desktop_recovery = DesktopRecovery::Running;
         self.shader_activity = crate::shader_activity::ShaderActivity::default();
         self.last_shader_notice = None;
         self.disk_space = None;
@@ -1330,8 +1383,12 @@ impl VmController {
     ///
     /// Returns an error if process observation itself fails.
     pub fn poll(&mut self) -> Result<VmProcessObservation> {
-        self.poll_session_telemetry();
+        anyhow::ensure!(self.owns_process(), "Limen has no VMM child to observe");
+        if let Some(status) = self.reap_exited_process()? {
+            return Ok(VmProcessObservation::Exited(status));
+        }
         self.drain_logs()?;
+        self.poll_session_telemetry();
         if let Some((id, started)) = &self.window_close {
             if self
                 .guest_windows()
@@ -1349,33 +1406,69 @@ impl VmController {
         }
         self.update_shader_notice_at(Instant::now());
         self.update_stop_timeout_at(Instant::now());
-        let Some(process) = self.process.as_mut() else {
-            bail!("Limen has no VMM child to observe");
+        if self.quit_deadline_reached(Instant::now()) {
+            return self
+                .force_stop_with_status()
+                .map(VmProcessObservation::Exited);
+        }
+        Ok(VmProcessObservation::Running)
+    }
+
+    /// Probe again at the quit decision, after processing any live reports.
+    /// The timer and synchronous actions share the same exit cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if observing the child or completing disk cleanup fails.
+    pub fn reap_exited_process(&mut self) -> Result<Option<ExitStatus>> {
+        let Some(process) = &mut self.process else {
+            return Ok(None);
         };
         let status = process
             .try_wait()
             .context("could not observe VMM process")?;
-        let Some(status) = status else {
-            if self.quit_deadline_reached(Instant::now()) {
-                return self
-                    .force_stop_with_status()
-                    .map(VmProcessObservation::Exited);
-            }
-            return Ok(VmProcessObservation::Running);
-        };
-        let final_lines = self
-            .process
-            .as_mut()
-            .context("observed VMM process ownership disappeared before final output drain")?
-            .drain_output_after_exit();
-        self.apply_output_batch(final_lines)?;
-        self.finish_session_telemetry(status.success() || self.clean_guest_poweroff);
-        let had_recorded_failure =
-            matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. });
-        let process = self
+        if let Some(status) = status {
+            self.finish_process_exit(status, false)?;
+        }
+        Ok(status)
+    }
+
+    fn finish_process_exit(&mut self, status: ExitStatus, forced: bool) -> Result<()> {
+        let mut process = self
             .process
             .take()
             .context("observed VMM process ownership disappeared before cleanup")?;
+        if let Err(error) = self.apply_output_batch(process.drain_output_after_exit()) {
+            self.record_session_diagnostic(&format!("Could not apply final VMM output: {error:#}"));
+        }
+        // A VMM killed by a signal it didn't ask for crashed; its .ips follows later.
+        if !forced
+            && std::os::unix::process::ExitStatusExt::signal(&status).is_some()
+            && let Some(telemetry) = &mut self.session_telemetry
+        {
+            telemetry.report_unattributed(
+                crate::incidents::IncidentClass::AppCrash,
+                crate::incidents::IncidentDetail::Vmm,
+            );
+        }
+        self.finish_session_telemetry(!forced && (status.success() || self.clean_guest_poweroff));
+        self.windows = None;
+        self.window_report_at = None;
+        self.window_close = None;
+        self.display_report = None;
+        self.bump_revision();
+        let had_recorded_failure =
+            matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. });
+        if forced {
+            process.finish_uncertain();
+            self.transition_to_stopped()?;
+            self.persist_session_summary(&format!(
+                "{}\nVMM {status}\nForce-stopped; disk quarantined.",
+                self.session_selection
+            ));
+            eprintln!("Limen force-stopped VMM process: {status}");
+            return Ok(());
+        }
         if self.clean_guest_poweroff || (status.success() && !had_recorded_failure) {
             if let Err(error) = process.finish_clean() {
                 return Err(self.fail(FailureStage::Disk, &error));
@@ -1414,9 +1507,7 @@ impl VmController {
                 _ => "Guest shutdown completed.".into(),
             }
         ));
-        // Home must repaint its stopped/failure state after the VMM disappears.
-        self.bump_revision();
-        Ok(VmProcessObservation::Exited(status))
+        Ok(())
     }
 
     /// Record a guest readiness observation from the future control/log bridge.
@@ -1505,9 +1596,10 @@ impl VmController {
     }
 
     fn force_stop_with_status(&mut self) -> Result<ExitStatus> {
-        if self.process.is_none() {
-            bail!("Limen isn’t running.");
+        if let Some(status) = self.reap_exited_process()? {
+            return Ok(status);
         }
+        anyhow::ensure!(self.process.is_some(), "Limen isn’t running.");
         if let Some(telemetry) = &mut self.session_telemetry {
             telemetry.mark_force_stopping();
         }
@@ -1528,24 +1620,7 @@ impl VmController {
                 return Err(self.fail(FailureStage::Vm, &error));
             }
         };
-        let final_lines = self
-            .process
-            .as_mut()
-            .context("force-stopped VMM process ownership disappeared before final output drain")?
-            .drain_output_after_exit();
-        self.apply_output_batch(final_lines)?;
-        let process = self
-            .process
-            .take()
-            .context("force-stopped VMM process ownership disappeared before cleanup")?;
-        process.finish_uncertain();
-        self.finish_session_telemetry(false);
-        self.transition_to_stopped()?;
-        self.persist_session_summary(&format!(
-            "{}\nVMM {status}\nForce-stopped; disk quarantined.",
-            self.session_selection
-        ));
-        eprintln!("Limen force-stopped VMM process: {status}");
+        self.finish_process_exit(status, true)?;
         Ok(status)
     }
 
@@ -1625,6 +1700,14 @@ impl VmController {
         self.session_telemetry
             .as_ref()
             .map_or_else(Vec::new, |telemetry| telemetry.active_records())
+    }
+
+    /// Problems first detected since the last call, for a player notice.
+    pub fn take_new_incidents(&mut self) -> Vec<crate::incidents::IncidentEvent> {
+        self.session_telemetry.as_mut().map_or_else(
+            Vec::new,
+            crate::telemetry_runtime::SessionTelemetry::take_new_incidents,
+        )
     }
 
     /// Nonblocking native-termination gate, called after VM/session finalization.
@@ -1714,6 +1797,10 @@ impl VmController {
             self.program_renderer_failure = Some(failure);
             return true;
         }
+        if let Some(failure) = limen_core::GraphicsImportFailure::from_log_line(&line.line) {
+            self.program_window_failure = Some(failure);
+            return true;
+        }
         if let Some(event) = limen_core::PipelineEvent::from_log_line(&line.line) {
             self.shader_activity.pipeline(event, Instant::now());
             return true;
@@ -1726,6 +1813,14 @@ impl VmController {
                     .is_some_and(|failure| failure.context == event.context)
             {
                 self.program_renderer_failure = None;
+            }
+            // The window's program (or its importer) has gone; so has the window.
+            if event.kind == limen_core::RendererActivityKind::Destroyed
+                && self.program_window_failure.as_ref().is_some_and(|failure| {
+                    failure.producer_context.unwrap_or(failure.importer_context) == event.context
+                })
+            {
+                self.program_window_failure = None;
             }
             self.shader_activity.renderer(event, Instant::now());
             return true;
@@ -1812,10 +1907,19 @@ impl VmController {
     fn observe_desktop_recovery(&mut self, line: &str) -> bool {
         let line = line.trim_start_matches("\u{1b}[0m");
         if line.starts_with("LIMEN_DESKTOP_RESTARTING:") {
-            self.desktop_restarting = true;
+            // A later restart attempt does not hide that the guest gave up.
+            if self.desktop_recovery == DesktopRecovery::Running {
+                self.desktop_recovery = DesktopRecovery::Restarting;
+            }
+        } else if line
+            .strip_prefix("LIMEN_DESKTOP_FAILED:")
+            .is_some_and(|reason| reason.contains("restart-limit"))
+        {
+            // The guest gave up restarting its compositor; Linux keeps running.
+            self.desktop_recovery = DesktopRecovery::GaveUp;
         } else if line == "LIMEN_DESKTOP_RECOVERED" || crate::vm_output::is_desktop_ready_line(line)
         {
-            self.desktop_restarting = false;
+            self.desktop_recovery = DesktopRecovery::Running;
         } else {
             return false;
         }
@@ -2050,6 +2154,27 @@ impl VmController {
         }
         error
     }
+}
+
+/// Guest compositor supervision as reported by its markers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum DesktopRecovery {
+    #[default]
+    Running,
+    Restarting,
+    /// The guest stopped restarting its compositor after repeated failures.
+    GaveUp,
+}
+
+/// Guest process names are untrusted text; keep a notice to one short line.
+fn is_shader_replay_owner(owner: &str) -> bool {
+    owner.starts_with("limen-fossilize-replay") || owner == "fossilize_replay"
+}
+
+fn notice_program_name(name: &str) -> &str {
+    name.char_indices()
+        .nth(48)
+        .map_or(name, |(end, _)| &name[..end])
 }
 
 #[cfg(test)]
@@ -3043,7 +3168,9 @@ while True:
             })
             .stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        // A loaded CI runner can take seconds to start Python; this only waits
+        // for readiness and times nothing.
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !ready.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
@@ -3348,14 +3475,109 @@ while True:
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(
-            controller
-                .program_renderer_failure_notice()
-                .unwrap()
-                .contains("context 24")
+        assert_eq!(
+            controller.program_renderer_failure_notice().as_deref(),
+            Some("A program’s graphics stopped working. The desktop is still running.")
         );
         assert!(!controller.force_stop_available());
         controller.force_stop().unwrap();
+    }
+
+    fn host_line(line: &str) -> VmLogLine {
+        VmLogLine {
+            stream: VmLogStream::StandardError,
+            line: line.into(),
+        }
+    }
+
+    #[test]
+    fn context_and_window_failures_name_the_program_not_internal_ids() {
+        let mut controller = booting_controller();
+        for (line, notice) in [
+            (
+                r#"LIMEN_GRAPHICS_CONTEXT_LOST:{"context":24,"owner":"re4demo.exe"}"#,
+                "Graphics stopped working in re4demo.exe. The desktop is still running.",
+            ),
+            (
+                r#"LIMEN_GRAPHICS_CONTEXT_LOST:{"context":9,"owner":"Xwayland"}"#,
+                "Some windows closed after a graphics error. The desktop is still running.",
+            ),
+            (
+                r#"LIMEN_GRAPHICS_CONTEXT_LOST:{"context":4,"owner":"labwc","desktop":true}"#,
+                "The desktop’s graphics stopped working.",
+            ),
+            (
+                r#"LIMEN_GRAPHICS_CONTEXT_LOST:{"context":19,"owner":"limen-fossilize-replay-exact","desktop":false}"#,
+                "Shader preparation stopped early. The game will finish preparing shaders while it runs.",
+            ),
+            (
+                r#"LIMEN_GRAPHICS_CONTEXT_LOST:{"context":19,"owner":"fossilize_replay"}"#,
+                "Shader preparation stopped early. The game will finish preparing shaders while it runs.",
+            ),
+        ] {
+            controller.apply_log_lines(vec![host_line(line)]).unwrap();
+            assert_eq!(
+                controller.program_renderer_failure_notice().as_deref(),
+                Some(notice)
+            );
+            controller.program_renderer_failure = None;
+        }
+        controller
+            .apply_log_lines(vec![host_line(
+                r#"LIMEN_GRAPHICS_IMPORT_UNSUPPORTED:{"resource":33,"reason":"classic-resource-not-exportable","producer":"explorer.exe","producer_context":12,"importer":"Xwayland","importer_context":9,"count":1}"#,
+            )])
+            .unwrap();
+        assert_eq!(
+            controller.program_renderer_failure_notice().as_deref(),
+            Some("A window from explorer.exe couldn’t be shown. The desktop is still running.")
+        );
+        // Another program exiting leaves the notice; the producer exiting clears it.
+        for (context, cleared) in [(9, false), (12, true)] {
+            controller
+                .apply_log_lines(vec![host_line(&format!(
+                    r#"{}{{"context":{context},"kind":"destroyed"}}"#,
+                    limen_core::RENDERER_ACTIVITY_PREFIX
+                ))])
+                .unwrap();
+            assert_eq!(controller.program_window_failure.is_none(), cleared);
+        }
+        // Guest output cannot forge a host import report.
+        controller
+            .apply_log_lines(vec![VmLogLine {
+                stream: VmLogStream::StandardOutput,
+                line: r#"LIMEN_GRAPHICS_IMPORT_UNSUPPORTED:{"resource":3,"reason":"x","importer_context":9}"#.into(),
+            }])
+            .unwrap();
+        assert!(controller.program_window_failure.is_none());
+    }
+
+    #[test]
+    fn desktop_restart_limit_is_reported_until_the_desktop_recovers() {
+        let mut controller = booting_controller();
+        for marker in [
+            "LIMEN_LINUX_SHELL_READY",
+            "LIMEN_DESKTOP_RESTARTING:labwc:status=134:delay=2",
+            "LIMEN_DESKTOP_FAILED:labwc-restart-limit:attempts=10:status=134",
+        ] {
+            controller
+                .apply_log_lines(vec![VmLogLine {
+                    stream: VmLogStream::StandardOutput,
+                    line: marker.into(),
+                }])
+                .unwrap();
+        }
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::DesktopReady);
+        assert_eq!(
+            controller.desktop_restart_notice(),
+            Some("The desktop couldn’t restart. Quit Limen and open it again.")
+        );
+        controller
+            .apply_log_lines(vec![VmLogLine {
+                stream: VmLogStream::StandardOutput,
+                line: "LIMEN_DESKTOP_RECOVERED".into(),
+            }])
+            .unwrap();
+        assert!(controller.desktop_restart_notice().is_none());
     }
 
     #[test]
@@ -3591,6 +3813,124 @@ while True:
         );
         assert!(!controller.owns_process());
         assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
+    }
+
+    fn assert_exit_finalizes_game(host_shutdown: bool, crash: bool) {
+        use crate::telemetry::{Outcome, RouteSummary};
+        use crate::telemetry_runtime::SessionTelemetry;
+        use crate::telemetry_store::TelemetryStore;
+        use std::fs;
+
+        let directory = tempdir().unwrap();
+        let game_logs = directory.path().join("game-logs");
+        let game_sessions = game_logs.join("sessions");
+        fs::create_dir_all(&game_sessions).unwrap();
+        let store = TelemetryStore::open(directory.path()).unwrap();
+        let mut controller = booting_controller();
+        controller.session_telemetry = Some(
+            SessionTelemetry::new(store.clone(), &game_logs, "test", RouteSummary::default())
+                .unwrap(),
+        );
+        let trigger = directory.path().join("exit");
+        let ready = directory.path().join("ready");
+        let status = i32::from(crash);
+        let mut plan = shell_plan(&format!(
+            "trap 'echo {} >&2; exit 0' TERM; touch \"$2\"; \
+             while [ ! -e \"$1\" ]; do sleep 0.01; done; echo {} >&2; exit {status}",
+            limen_core::CLEAN_GUEST_POWEROFF_MARKER,
+            if crash {
+                "crash"
+            } else {
+                limen_core::CLEAN_GUEST_POWEROFF_MARKER
+            },
+        ));
+        plan.arguments.extend([
+            "fixture".into(),
+            trigger.clone().into_os_string(),
+            ready.clone().into_os_string(),
+        ]);
+        controller.start_plan(&plan).unwrap();
+        controller.report_desktop_ready().unwrap();
+        let id = "a".repeat(32);
+        let handoff = serde_json::json!({
+            "schema_version": 1, "session_id": id, "started_unix_seconds": 100,
+            "duration_ms": 1000, "steam_app_id": 12210, "executable_name": "GTAIV.exe",
+            "process_role": "game", "requested_route": "composed", "status": null
+        });
+        fs::write(
+            game_sessions.join(format!("{id}.json")),
+            handoff.to_string(),
+        )
+        .unwrap();
+        controller.poll().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ready.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "child never installed its signal handler"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(controller.owns_process());
+        assert!(!controller.active_session_records()[0].finalized);
+        assert!(!store.sessions().unwrap()[0].finalized);
+        let revision = controller.revision();
+        if host_shutdown {
+            controller.request_graceful_stop().unwrap();
+        } else {
+            fs::write(trigger, []).unwrap();
+        }
+        let status = if host_shutdown {
+            let VmProcessObservation::Exited(status) = poll_until_exit(&mut controller) else {
+                panic!("the VMM must have exited");
+            };
+            status
+        } else {
+            // Quit can be delivered before the next lifecycle timer.
+            loop {
+                if let Some(status) = controller.reap_exited_process().unwrap() {
+                    break status;
+                }
+                assert!(Instant::now() < deadline, "child did not exit");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(status.success(), !crash);
+        assert!(!controller.owns_process());
+        assert!(controller.active_session_records().is_empty());
+        assert!(controller.revision() > revision);
+        assert_eq!(controller.clean_guest_poweroff, !crash);
+        let saved = store.sessions().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].finalized);
+        assert_eq!(
+            saved[0].primary_outcome(),
+            Some(if crash {
+                Outcome::VmFailure
+            } else {
+                Outcome::Interrupted
+            })
+        );
+        assert_eq!(
+            matches!(controller.lifecycle(), VmLifecycleState::Failed { .. }),
+            crash
+        );
+        assert!(controller.reap_exited_process().unwrap().is_none());
+    }
+
+    #[test]
+    fn guest_poweroff_reaps_child_and_finalizes_game() {
+        assert_exit_finalizes_game(false, false);
+    }
+
+    #[test]
+    fn host_shutdown_reaps_child_and_finalizes_game() {
+        assert_exit_finalizes_game(true, false);
+    }
+
+    #[test]
+    fn vmm_crash_reaps_child_and_finalizes_game() {
+        assert_exit_finalizes_game(false, true);
     }
 
     #[test]

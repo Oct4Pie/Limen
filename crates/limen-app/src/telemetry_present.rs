@@ -64,6 +64,9 @@ pub(crate) struct PresentStreams {
     // (launchers, overlays) that keep presenting after the game stops.
     focused_choice: Option<String>,
     watchdog_sequence: Option<(String, u64)>,
+    // Proton sets every game window's class to steam_app_<id>, which labwc
+    // reports as the focused app instead of the executable name.
+    steam_app: Option<String>,
 }
 
 /// Match the producer's bounded basename to labwc's focused app identity only.
@@ -73,6 +76,27 @@ fn same_app(a: &str, b: &str) -> bool {
 }
 
 impl PresentStreams {
+    pub fn for_steam_app(id: Option<u32>) -> Self {
+        Self {
+            steam_app: id.map(|id| format!("steam_app_{id}")),
+            ..Self::default()
+        }
+    }
+
+    fn focused(&self, foreground: &str, app_name: &str) -> bool {
+        same_app(foreground, app_name)
+            || self
+                .steam_app
+                .as_deref()
+                .is_some_and(|id| foreground.eq_ignore_ascii_case(id))
+    }
+
+    pub fn any_app(&self, matches: impl Fn(&str) -> bool) -> bool {
+        self.streams
+            .values()
+            .any(|stream| matches(&stream.snapshot.app_name))
+    }
+
     pub fn matches_app(&self, name: &str) -> bool {
         self.streams
             .values()
@@ -242,7 +266,7 @@ impl PresentStreams {
         let focused = presenting
             .iter()
             .filter(|(_, stream)| {
-                foreground.is_some_and(|app| same_app(app, &stream.snapshot.app_name))
+                foreground.is_some_and(|app| self.focused(app, &stream.snapshot.app_name))
             })
             .copied()
             .collect::<Vec<_>>();
@@ -316,7 +340,7 @@ impl PresentStreams {
         // Host presentation separately records whether this launch reached
         // a displayed drawable. Present-call snapshots cannot overwrite it.
         unavailable.retain(|v| v != "game-present producer" && v != "ambiguous present streams");
-        let foreground = foreground.is_some_and(|app| same_app(app, &snapshot.app_name));
+        let foreground = foreground.is_some_and(|app| self.focused(app, &snapshot.app_name));
         let alive =
             !snapshot.completed && now.saturating_sub(stream.received) <= Duration::from_secs(3);
         if !foreground || !alive {
@@ -424,6 +448,39 @@ mod tests {
                 .observe(&name, snapshot(id, 42, 99, 9), Duration::from_secs(22))
                 .is_err()
         );
+    }
+    #[test]
+    fn proton_window_class_is_the_games_foreground_identity() {
+        // labwc reports Proton windows as steam_app_<id>.
+        let id = "0123456789abcdef0123456789abcdef";
+        let name = format!("{id}.42.0.present.json");
+        for (steam_app, foreground, hang) in [
+            (Some(230_410), "steam_app_230410", true),
+            (Some(230_410), "steam_app_570", false),
+            (None, "steam_app_230410", false),
+        ] {
+            let mut streams = PresentStreams::for_steam_app(steam_app);
+            let mut performance = Performance::default();
+            let mut unavailable = Vec::new();
+            let mut watchdog = HangWatchdog::default();
+            for second in (0..=12).step_by(2) {
+                streams
+                    .observe(
+                        &name,
+                        snapshot(id, 42, 100, second / 2 + 1),
+                        Duration::from_secs(second),
+                    )
+                    .unwrap();
+                streams.apply(
+                    &mut performance,
+                    &mut unavailable,
+                    &mut watchdog,
+                    Duration::from_secs(second),
+                    Some(foreground),
+                );
+            }
+            assert_eq!(watchdog.poll(Duration::from_secs(12)), hang, "{foreground}");
+        }
     }
     #[test]
     fn neptune_uses_a_distinct_namespace_and_cannot_claim_foreground_or_display() {

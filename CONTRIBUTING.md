@@ -12,13 +12,8 @@ machine disks while testing.
 
 User-facing pages are `README.md`, the Markdown files at the top of `docs/`,
 `CONTRIBUTING.md`, `SECURITY.md` and `CHANGELOG.md`. They are also published
-as a website; [Building from source](docs/BUILDING.md#documentation-site)
-explains how it's made. `docs/site/SUMMARY.md` is its sidebar, so add new
-pages there, using each page's title as its label. Keep links relative so they
-work on both. Give each topic one home page and link to it from elsewhere
-rather than repeating it. Run `scripts/build-docs-site check` (or
-`scripts/build-docs-site` with Node.js installed) before submitting a
-documentation change. Write for someone who knows Steam but not Linux or
+as a website, so keep links relative. Give each topic one home page and link
+to it from elsewhere rather than repeating it. Write for someone who knows Steam but not Linux or
 graphics drivers, and keep technical detail in
 [How it works](docs/HOW_IT_WORKS.md).
 

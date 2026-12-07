@@ -7,7 +7,7 @@ This page takes you from download to your first game in about five steps.
 
 - A Mac with Apple silicon (M1 or later). Intel Macs aren't supported.
   Limen doesn't need Rosetta.
-- macOS 26 or later.
+- macOS 27 or later.
 - An internet connection for setup, Steam and game downloads.
 - Free storage. Setup needs about 7 GB free: Limen itself takes about 5 GB,
   and the rest keeps room for your Mac. The game disk starts at about 34 GB,
@@ -33,10 +33,15 @@ protections to run a copy from somewhere else.
 
 ## 2. Set up
 
-The first time Limen opens, it asks **Help improve Limen?**: whether to share
-anonymous summaries of how games run. Choose **Share** or **Don't Share**. You
-can change your answer later in Settings (see
-[Sharing anonymous summaries](USER_GUIDE.md#sharing-anonymous-summaries)).
+The first time Limen opens, it asks two questions. **Help improve Limen?**
+is whether to share anonymous summaries of how games run. **Share shaders?**
+is whether to share the shaders your games prepare, so games stutter less for
+other players. Choose **Share** or **Don't Share** for each. If you choose
+**Don't Share** for both, Limen uploads nothing; it still downloads updates
+and other players' shaders, which you can also turn off in Settings. You can change either
+answer later in Settings (see
+[Sharing anonymous summaries](USER_GUIDE.md#sharing-anonymous-summaries) and
+[Prepared shaders](USER_GUIDE.md#prepared-shaders)).
 
 Next, Limen downloads and checks the software it needs to run your games.
 This can be several gigabytes. Progress shows how much has arrived. If your

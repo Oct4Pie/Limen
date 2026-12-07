@@ -1249,6 +1249,59 @@ impl VirglRenderer {
         Ok(MetalScanoutHandle { handle })
     }
 
+    pub(crate) fn read_cursor_blob(
+        &self,
+        resource_id: u32,
+        size: u32,
+        stride: usize,
+        pixels: &mut [u8],
+    ) -> Result<()> {
+        use objc2::runtime::ProtocolObject;
+        use objc2_metal::{
+            MTLOrigin, MTLPixelFormat, MTLRegion, MTLResource, MTLSize, MTLStorageMode, MTLTexture,
+        };
+
+        let extent = size as usize;
+        if extent.checked_mul(4) != Some(stride) || stride.checked_mul(extent) != Some(pixels.len())
+        {
+            bail!("invalid cursor pixel buffer layout");
+        }
+        // Virtio's cursor plane uses packed, premultiplied BGRA. Reuse the
+        // scanout import so the renderer verifies the shared backing bounds.
+        let handle =
+            self.create_scanout_handle(resource_id, size, size, 1, 0, stride.try_into()?, 0)?;
+        // SAFETY: A successful Metal scanout handle retains an id<MTLTexture>.
+        let texture = unsafe { &*handle.as_ptr().cast::<ProtocolObject<dyn MTLTexture>>() };
+        if texture.storageMode() != MTLStorageMode::Shared
+            || texture.pixelFormat() != MTLPixelFormat::BGRA8Unorm
+            || texture.width() != extent
+            || texture.height() != extent
+        {
+            bail!("cursor blob does not export a shared BGRA8 texture of the expected size");
+        }
+        // The cursor update hands over a completed image. Linux atomic KMS
+        // waits for the cursor framebuffer's producer fence before updating
+        // its plane. Snapshot the pixels while the imported resource is live.
+        // SAFETY: The rectangle fits the shared texture and the slice holds
+        // exactly one packed BGRA row for every row in the rectangle.
+        unsafe {
+            texture.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                ptr::NonNull::from(pixels).cast(),
+                stride,
+                MTLRegion {
+                    origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                    size: MTLSize {
+                        width: extent,
+                        height: extent,
+                        depth: 1,
+                    },
+                },
+                0,
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn create_fence(
         &self,
         context_id: u32,
@@ -1508,16 +1561,9 @@ fn register_context_fence(
             "renderer context fence {fence_id} is already pending or completed on context {context_id} ring {ring_index}"
         );
     }
-    fences
-        .pending
-        .entry((context_id, ring_index))
-        .or_default()
-        .push_back(fence_id);
-    let pending_count = fences
-        .pending
-        .get(&(context_id, ring_index))
-        .map_or(0, VecDeque::len);
-    trace_context_fence("register", context_id, ring_index, fence_id, pending_count);
+    let pending = fences.pending.entry((context_id, ring_index)).or_default();
+    pending.push_back(fence_id);
+    trace_context_fence("register", context_id, ring_index, fence_id, pending.len());
     Ok(())
 }
 
@@ -1554,29 +1600,21 @@ fn retire_context_fences(
     callback_fence_id: u64,
 ) {
     let key = (context_id, ring_index);
-    let mut retired = Vec::new();
-    let remove_queue = if let Some(pending) = fences.pending.get_mut(&key) {
-        let Some(position) = pending.iter().position(|value| *value == callback_fence_id) else {
-            return;
-        };
-        for _ in 0..=position {
-            if let Some(fence_id) = pending.pop_front() {
-                retired.push(fence_id);
-            }
-        }
-        pending.is_empty()
-    } else {
+    let Some(pending) = fences.pending.get_mut(&key) else {
         return;
     };
-    if remove_queue {
-        fences.pending.remove(&key);
-    }
-    let retired_count = retired.len();
+    let Some(position) = pending.iter().position(|value| *value == callback_fence_id) else {
+        return;
+    };
+    let retired_count = position + 1;
     fences.completed.extend(
-        retired
-            .into_iter()
+        pending
+            .drain(..retired_count)
             .map(|fence_id| (context_id, ring_index, fence_id)),
     );
+    if pending.is_empty() {
+        fences.pending.remove(&key);
+    }
     trace_context_fence(
         "retire",
         context_id,

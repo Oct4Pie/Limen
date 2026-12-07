@@ -16,6 +16,8 @@ limen-core = { path = "../limen-core" }
 limen-protocol = { path = "../limen-protocol" }
 clap.workspace = true
 serde_json.workspace = true
+base64.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

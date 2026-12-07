@@ -33,9 +33,87 @@ pub enum WindowRequest {
     SetGamepads {
         pads: GamepadSnapshot,
     },
+    /// Renew a short compositor pacing lease. Zero restores normal pacing.
+    SetBackgroundFrameRate {
+        rate: BackgroundFrameRate,
+    },
     List,
     Activate {
         id: String,
+    },
+    /// Send only when app window controls advertise correlated activation.
+    AppWindowActivate {
+        version: u16,
+        id: String,
+        request_id: u64,
+    },
+    /// Send only after a fresh report advertises this version of app window controls.
+    AppWindowOperation {
+        version: u16,
+        id: String,
+        operation: AppWindowOperation,
+    },
+    /// Send only when the report advertises `stream_version`.
+    AppWindowStream {
+        version: u16,
+        id: String,
+        stream_action: AppWindowStreamAction,
+    },
+    /// Move the window so its capture origin is at this guest layout point.
+    AppWindowMove {
+        version: u16,
+        id: String,
+        x: i32,
+        y: i32,
+    },
+    /// Resize the window so its capture image is this many layout units.
+    /// Send only when the report advertises `resize_supported`.
+    AppWindowResize {
+        version: u16,
+        id: String,
+        width: u32,
+        height: u32,
+    },
+    /// Which windows the guest exports on its own. Send only when the
+    /// report advertises `policy_supported`.
+    AppWindowPolicy {
+        version: u16,
+        policy: AppWindowExportPolicy,
+    },
+    /// Click a guest tray item's menu entry, or activate the item when
+    /// `menu` is `None`.
+    TrayAction {
+        version: u16,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        menu: Option<i32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        activate: bool,
+    },
+    /// Stop the guest's current window move where it is, without snapping.
+    /// Send only when the report advertises `drag_supported`.
+    AppWindowEndMove {
+        version: u16,
+    },
+    /// Hide a window on the guest desktop while its Mac window shows it;
+    /// it keeps its input. Send only when the report advertises
+    /// `drag_supported`.
+    AppWindowConceal {
+        version: u16,
+        id: String,
+        hidden: bool,
+    },
+    /// Open files from shared folders in the app that owns the window.
+    /// Guest paths under `/mnt/mac`; at most eight.
+    AppWindowOpenFiles {
+        version: u16,
+        id: String,
+        paths: Vec<String>,
+    },
+    /// Redraw the whole guest desktop once. Home skips desktop frames while
+    /// it is hidden and asks for this when it shows the desktop again.
+    DesktopRepaint {
+        version: u16,
     },
     Close {
         id: String,
@@ -79,6 +157,211 @@ pub enum WindowRequest {
     Overview,
 }
 
+/// Version of the window-state operations. Surface export negotiates separately.
+pub const APP_WINDOW_CONTROL_VERSION: u16 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppWindowOperation {
+    Minimize,
+    Unminimize,
+    Maximize,
+    Unmaximize,
+}
+
+/// Version of per-window frame streams; independent of the state operations.
+pub const APP_WINDOW_STREAM_VERSION: u16 = 1;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestTray {
+    pub items: Vec<TrayItem>,
+    /// Recent guest notifications; Home shows each serial once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notifications: Vec<GuestNotification>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestNotification {
+    pub serial: u64,
+    #[serde(default)]
+    pub app: String,
+    #[serde(default)]
+    pub desktop_entry: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrayItem {
+    /// Bus name and object path; stable while the item lives.
+    pub key: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub tooltip: String,
+    /// `Active`, `Passive` (hidden) or `NeedsAttention`.
+    #[serde(default)]
+    pub status: String,
+    /// Base64 PNG or SVG, sent in the first few reports after it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub icon_id: String,
+    #[serde(default)]
+    pub menu: Vec<TrayMenuEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrayMenuEntry {
+    pub id: i32,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub separator: bool,
+    /// Present for check and radio items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub radio: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<TrayMenuEntry>,
+}
+
+/// `Always` exports every window (Always on Mac). `Requested` exports only
+/// those Home asks for and returns the rest to the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppWindowExportPolicy {
+    Requested,
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppWindowStreamAction {
+    Export,
+    Unexport,
+    /// Resend the last completed frame.
+    Refresh,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Capability flags on the wire.
+pub struct AppWindowControls {
+    pub version: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub activation_supported: bool,
+    pub windows: Vec<AppWindowState>,
+    /// Present only while the guest exporter runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_version: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<AppWindowStream>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resize_supported: bool,
+    /// Moves are reported and `AppWindowEndMove`/`AppWindowConceal` work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drag_supported: bool,
+    /// `AppWindowPolicy` works.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub policy_supported: bool,
+    /// Name and icon of each app with an exported window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppWindowApp>,
+}
+
+/// A guest app as the Mac shows it. The icon comes in the app's first few
+/// reports only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppWindowApp {
+    /// Same as `GuestWindow::app_id`.
+    pub app_id: String,
+    pub name: String,
+    /// Base64 PNG or SVG, at most `MAX_APP_ICON_BYTES` decoded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+pub const MAX_APP_ICON_BYTES: usize = 256 * 1024;
+
+/// One exported window. Frames name `stream`, `generation` and one of `resources`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppWindowStream {
+    /// Same key as `GuestWindow::id`.
+    pub id: String,
+    pub stream: u32,
+    pub generation: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    /// DRM fourcc.
+    pub format: u32,
+    /// virtio-gpu resource IDs of the capture buffers.
+    pub resources: Vec<u32>,
+    /// Guest layout position of pixel (0, 0).
+    pub x: i32,
+    pub y: i32,
+    /// Window size in guest layout units; 0 when unknown. X11 clients draw
+    /// at 1x, so it can differ from the buffer size.
+    #[serde(default)]
+    pub layout_width: u32,
+    #[serde(default)]
+    pub layout_height: u32,
+    /// Window this one belongs to: a dialog's owner or a popup's window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// A menu, tooltip or list: no frame, never activated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub popup: bool,
+}
+
+impl AppWindowStream {
+    /// XRGB8888/ARGB8888, linear, one plane, at most four buffers.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        const XR24: u32 = u32::from_le_bytes(*b"XR24");
+        const AR24: u32 = u32::from_le_bytes(*b"AR24");
+        self.stream != 0
+            && (1..=8192).contains(&self.width)
+            && (1..=8192).contains(&self.height)
+            && u64::from(self.stride) >= u64::from(self.width) * 4
+            && self.stride <= 8192 * 4 * 2
+            && matches!(self.format, XR24 | AR24)
+            && (1..=4).contains(&self.resources.len())
+            && self.resources.iter().all(|resource| *resource != 0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppWindowActivation {
+    pub request_id: u64,
+    pub id: String,
+    /// The compositor reported this exact window active after the request.
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppWindowState {
+    /// Same connection-scoped key as `GuestWindow::id`.
+    pub id: String,
+    pub minimized: bool,
+    pub maximized: bool,
+    /// Exact `ext-foreign-toplevel-list` identifier when the guest's capture lane provides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_id: Option<String>,
+    /// Managed transient parent in the same window report, if one was published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// The player is dragging it on the guest desktop: where the
+    /// pointer took hold, from the capture origin in layout units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<(i32, i32)>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent optional services on the versioned wire.
 pub struct WindowReport {
@@ -89,7 +372,16 @@ pub struct WindowReport {
     /// Set by the VMM only after negotiating the uinput bridge with the agent.
     #[serde(default)]
     pub gamepads_supported: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_frame_rate_supported: bool,
     pub windows: Vec<GuestWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_window_controls: Option<AppWindowControls>,
+    /// Guest tray icons (`StatusNotifierItem`s) for the Mac menu bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray: Option<GuestTray>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_window_activation: Option<AppWindowActivation>,
     pub message: String,
     #[serde(default)]
     pub error: bool,
@@ -129,6 +421,60 @@ impl WindowReport {
         } else {
             self.display_mode_owned
         }
+    }
+}
+
+/// Display pacing request. Limit the wire range before dispatching it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct BackgroundFrameRate(u8);
+
+impl TryFrom<u8> for BackgroundFrameRate {
+    type Error = &'static str;
+
+    fn try_from(hz: u8) -> Result<Self, Self::Error> {
+        if hz <= 30 {
+            Ok(Self(hz))
+        } else {
+            Err("background frame rate must be 0–30 Hz")
+        }
+    }
+}
+
+impl From<BackgroundFrameRate> for u8 {
+    fn from(rate: BackgroundFrameRate) -> Self {
+        rate.0
+    }
+}
+
+impl BackgroundFrameRate {
+    pub const NORMAL: Self = Self(0);
+    pub const DEFAULT_HIDDEN: Self = Self(10);
+}
+
+#[cfg(test)]
+mod background_frame_rate_tests {
+    use super::{BackgroundFrameRate, WindowReport, WindowRequest};
+
+    #[test]
+    fn round_trip_and_validate_background_frame_rate() {
+        for hz in [0, 1, 10, 30] {
+            let request = WindowRequest::SetBackgroundFrameRate {
+                rate: BackgroundFrameRate::try_from(hz).unwrap(),
+            };
+            let wire = format!(r#"{{"action":"set-background-frame-rate","rate":{hz}}}"#);
+            assert_eq!(serde_json::to_string(&request).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_str::<WindowRequest>(&wire).unwrap(),
+                request
+            );
+        }
+        for rate in ["31", "-1", "256", "10.5", "\"10\"", "null"] {
+            let wire = format!(r#"{{"action":"set-background-frame-rate","rate":{rate}}}"#);
+            assert!(serde_json::from_str::<WindowRequest>(&wire).is_err());
+        }
+        let old: WindowReport = serde_json::from_str(r#"{"windows":[],"message":""}"#).unwrap();
+        assert!(!old.background_frame_rate_supported);
     }
 }
 
@@ -358,6 +704,9 @@ pub enum RequestCommand {
         /// but cannot decode a new enum value in `requested_features`.
         #[serde(default)]
         gamepad_forwarding: bool,
+        /// Opt in to `ClipboardImage` and its commands.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clipboard_images: bool,
     },
     GetCapabilities,
     GetSteamLibrary,
@@ -365,6 +714,19 @@ pub enum RequestCommand {
     GetDisplayReport,
     SetClipboardText {
         text: String,
+    },
+    /// One chunk of the guest clipboard image named by its SHA-256.
+    GetClipboardImage {
+        sha256: String,
+        offset: u64,
+    },
+    /// One chunk of a Mac clipboard image; the last one publishes it.
+    SetClipboardImage {
+        sha256: String,
+        total: u64,
+        offset: u64,
+        /// Base64, at most `CLIPBOARD_IMAGE_CHUNK_BYTES` decoded.
+        data: String,
     },
     Shutdown,
     Ping {
@@ -385,6 +747,20 @@ pub enum AgentFeature {
     SteamLibrary,
     ClipboardText,
     DisplayReport,
+    /// PNG clipboard images, in chunks. Only after `clipboard_images`.
+    ClipboardImage,
+}
+
+/// Decoded bytes per clipboard image chunk; base64 keeps a frame under 1 MiB.
+pub const CLIPBOARD_IMAGE_CHUNK_BYTES: usize = 384 * 1024;
+/// Largest clipboard image either side sends.
+pub const MAX_CLIPBOARD_IMAGE_BYTES: u64 = 16 << 20;
+
+/// A PNG on the guest clipboard with no plain text offered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardImageInfo {
+    pub bytes: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,8 +798,17 @@ pub enum ResponsePayload {
     },
     ClipboardText {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<ClipboardImageInfo>,
     },
     ClipboardTextSet,
+    ClipboardImageChunk {
+        /// Base64.
+        data: String,
+    },
+    ClipboardImageSet {
+        complete: bool,
+    },
     DisplayReport {
         report: Option<Box<GuestDisplayReport>>,
     },
@@ -757,6 +1142,274 @@ mod tests {
     }
 
     #[test]
+    fn app_window_controls_round_trip_without_changing_older_reports() {
+        let old: WindowReport = serde_json::from_str(r#"{"windows":[],"message":""}"#).unwrap();
+        assert!(old.app_window_controls.is_none());
+        assert!(
+            !serde_json::to_string(&old)
+                .unwrap()
+                .contains("app_window_controls")
+        );
+
+        let report = WindowReport {
+            app_window_controls: Some(AppWindowControls {
+                version: APP_WINDOW_CONTROL_VERSION,
+                activation_supported: true,
+                windows: vec![
+                    AppWindowState {
+                        id: "session:7".into(),
+                        minimized: false,
+                        maximized: true,
+                        capture_id: Some("compositor-capture-id".into()),
+                        parent_id: Some("session:2".into()),
+                        moving: None,
+                    },
+                    AppWindowState {
+                        id: "session:2".into(),
+                        minimized: false,
+                        maximized: false,
+                        capture_id: None,
+                        parent_id: None,
+                        moving: None,
+                    },
+                ],
+                stream_version: None,
+                streams: Vec::new(),
+                resize_supported: false,
+                drag_supported: false,
+                policy_supported: false,
+                apps: Vec::new(),
+            }),
+            ..old
+        };
+        let request = WindowRequest::AppWindowOperation {
+            version: APP_WINDOW_CONTROL_VERSION,
+            id: "session:7".into(),
+            operation: AppWindowOperation::Unmaximize,
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["action"], "app-window-operation");
+        assert_eq!(json["operation"], "unmaximize");
+        let older_state: AppWindowState =
+            serde_json::from_str(r#"{"id":"session:7","minimized":false,"maximized":true}"#)
+                .unwrap();
+        assert!(older_state.parent_id.is_none());
+        for message in [
+            Message::Request(Request {
+                id: 42,
+                command: RequestCommand::WindowControl { request },
+            }),
+            Message::Response(Response {
+                id: 42,
+                body: ResponseBody::Success {
+                    payload: ResponsePayload::WindowControl {
+                        report: Box::new(report),
+                    },
+                },
+            }),
+        ] {
+            let encoded = encode_message(&message).unwrap();
+            assert_eq!(
+                read_message(&mut Cursor::new(encoded)).unwrap(),
+                Some(message)
+            );
+        }
+    }
+
+    #[test]
+    fn popup_streams_name_their_parent() {
+        let wire = r#"{"id":"session:7/popup:2","stream":4,"generation":1,"width":200,"height":120,"stride":800,"format":875713112,"resources":[9,10],"x":50,"y":60,"layout_width":100,"layout_height":60,"parent_id":"session:7","popup":true}"#;
+        let menu: AppWindowStream = serde_json::from_str(wire).unwrap();
+        assert!(menu.is_valid() && menu.popup);
+        assert_eq!(menu.parent_id.as_deref(), Some("session:7"));
+        assert_eq!(serde_json::to_string(&menu).unwrap(), wire);
+        let window = AppWindowStream {
+            parent_id: None,
+            popup: false,
+            ..menu
+        };
+        assert!(
+            !serde_json::to_string(&window)
+                .unwrap()
+                .contains("parent_id")
+        );
+        assert!(
+            !serde_json::to_string(&window)
+                .unwrap()
+                .contains(r#""popup""#)
+        );
+        let repaint = WindowRequest::DesktopRepaint {
+            version: APP_WINDOW_STREAM_VERSION,
+        };
+        assert_eq!(
+            serde_json::to_string(&repaint).unwrap(),
+            r#"{"action":"desktop-repaint","version":1}"#
+        );
+    }
+
+    #[test]
+    fn app_window_streams_round_trip_and_validate() {
+        let stream = AppWindowStream {
+            id: "session:7".into(),
+            stream: 3,
+            generation: 1,
+            width: 696,
+            height: 494,
+            stride: 2784,
+            format: u32::from_le_bytes(*b"XR24"),
+            resources: vec![128, 130],
+            x: 40,
+            y: -12,
+            layout_width: 348,
+            layout_height: 247,
+            parent_id: None,
+            popup: false,
+        };
+        assert!(stream.is_valid());
+        let controls = AppWindowControls {
+            version: APP_WINDOW_CONTROL_VERSION,
+            activation_supported: true,
+            windows: Vec::new(),
+            stream_version: Some(APP_WINDOW_STREAM_VERSION),
+            streams: vec![stream.clone()],
+            resize_supported: true,
+            drag_supported: false,
+            policy_supported: false,
+            apps: Vec::new(),
+        };
+        let json = serde_json::to_string(&controls).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AppWindowControls>(&json).unwrap(),
+            controls
+        );
+        let older: AppWindowControls =
+            serde_json::from_str(r#"{"version":1,"windows":[]}"#).unwrap();
+        assert!(older.stream_version.is_none() && older.streams.is_empty());
+        assert!(!serde_json::to_string(&older).unwrap().contains("stream"));
+        for invalid in [
+            AppWindowStream {
+                stream: 0,
+                ..stream.clone()
+            },
+            AppWindowStream {
+                width: 0,
+                ..stream.clone()
+            },
+            AppWindowStream {
+                stride: 2783,
+                ..stream.clone()
+            },
+            AppWindowStream {
+                format: u32::from_le_bytes(*b"NV12"),
+                ..stream.clone()
+            },
+            AppWindowStream {
+                resources: Vec::new(),
+                ..stream.clone()
+            },
+            AppWindowStream {
+                resources: vec![1, 0],
+                ..stream.clone()
+            },
+        ] {
+            assert!(!invalid.is_valid(), "{invalid:?}");
+        }
+        for (request, wire) in [
+            (
+                WindowRequest::AppWindowStream {
+                    version: APP_WINDOW_STREAM_VERSION,
+                    id: "session:7".into(),
+                    stream_action: AppWindowStreamAction::Refresh,
+                },
+                r#"{"action":"app-window-stream","version":1,"id":"session:7","stream_action":"refresh"}"#,
+            ),
+            (
+                WindowRequest::AppWindowMove {
+                    version: APP_WINDOW_STREAM_VERSION,
+                    id: "session:7".into(),
+                    x: 0,
+                    y: -4,
+                },
+                r#"{"action":"app-window-move","version":1,"id":"session:7","x":0,"y":-4}"#,
+            ),
+            (
+                WindowRequest::AppWindowResize {
+                    version: APP_WINDOW_STREAM_VERSION,
+                    id: "session:7".into(),
+                    width: 640,
+                    height: 480,
+                },
+                r#"{"action":"app-window-resize","version":1,"id":"session:7","width":640,"height":480}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&request).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_str::<WindowRequest>(wire).unwrap(),
+                request
+            );
+        }
+    }
+
+    #[test]
+    fn guest_tray_and_notifications_parse_from_a_report() {
+        let report: WindowReport = serde_json::from_str(
+            r#"{"windows":[],"message":"","tray":{"items":[{"key":":1.5/StatusNotifierItem","title":"Steam",
+            "status":"Active","icon_id":"a","menu":[{"id":3,"label":"Exit","enabled":true},
+            {"id":4,"separator":true},{"id":5,"label":"Mode","enabled":true,"check":true,
+            "radio":true,"children":[]}],"extra":1}],"notifications":[{"serial":2,"app":"Steam",
+            "desktop_entry":"steam","summary":"Friend online","body":"Alex"}]}}"#,
+        )
+        .unwrap();
+        let tray = report.tray.unwrap();
+        assert_eq!(tray.items[0].menu.len(), 3);
+        assert!(tray.items[0].menu[1].separator);
+        assert_eq!(tray.items[0].menu[2].check, Some(true));
+        assert_eq!(tray.notifications[0].summary, "Friend online");
+    }
+
+    #[test]
+    fn drag_and_policy_requests_round_trip() {
+        for (request, wire) in [
+            (
+                WindowRequest::AppWindowPolicy {
+                    version: APP_WINDOW_STREAM_VERSION,
+                    policy: AppWindowExportPolicy::Requested,
+                },
+                r#"{"action":"app-window-policy","version":1,"policy":"requested"}"#,
+            ),
+            (
+                WindowRequest::TrayAction {
+                    version: 1,
+                    key: ":1.5/StatusNotifierItem".into(),
+                    menu: Some(3),
+                    activate: false,
+                },
+                r#"{"action":"tray-action","version":1,"key":":1.5/StatusNotifierItem","menu":3}"#,
+            ),
+            (
+                WindowRequest::AppWindowEndMove {
+                    version: APP_WINDOW_STREAM_VERSION,
+                },
+                r#"{"action":"app-window-end-move","version":1}"#,
+            ),
+            (
+                WindowRequest::AppWindowConceal {
+                    version: APP_WINDOW_STREAM_VERSION,
+                    id: "session:7".into(),
+                    hidden: true,
+                },
+                r#"{"action":"app-window-conceal","version":1,"id":"session:7","hidden":true}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&request).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_str::<WindowRequest>(wire).unwrap(),
+                request
+            );
+        }
+    }
+
+    #[test]
     fn overview_uses_window_control_without_input_events() {
         let request = Message::Request(Request {
             id: 42,
@@ -815,6 +1468,8 @@ mod tests {
             maximum_protocol: PROTOCOL_VERSION,
             requested_features: vec![AgentFeature::WindowOverview],
             gamepad_forwarding: true,
+            // Older agents ignore the field rather than fail on it.
+            clipboard_images: true,
         };
         let encoded = serde_json::to_vec(&hello).unwrap();
         let OldCommand::Hello {

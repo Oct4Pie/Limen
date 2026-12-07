@@ -31,13 +31,26 @@ pub enum CompilerPath {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// KK's category for a converter-to-MSL fallback (patch 0217 adds the
+/// specific ones; older drivers report only the first five). An unknown
+/// future category counts as `Other` rather than dropping the event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompilerReason {
     None,
     Worker,
     TransformFeedback,
     Unsupported,
+    GeometryTessellation,
+    SampleShading,
+    MetalPipeline,
+    BufferAddress,
+    ResourceEmulation,
+    VertexInput,
+    DescriptorLayout,
+    Builtin,
+    Conversion,
+    #[serde(other)]
     Other,
 }
 
@@ -158,6 +171,10 @@ pub struct CompileCounts {
     pub transform_feedback_fallback: u64,
     pub unsupported_fallback: u64,
     pub other_fallback: u64,
+    /// Every fallback by its specific category; the four fields above keep
+    /// their original grouping for older dashboards.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fallback_reasons: std::collections::BTreeMap<CompilerReason, u64>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub first_use_waits: std::collections::BTreeMap<PipelineWaitReason, PipelineWaitCounts>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -189,6 +206,11 @@ impl CompileCounts {
                 .first_uses_ready
                 .saturating_sub(previous.first_uses_ready),
         );
+        for (reason, stages) in &current.fallback_reasons {
+            let old = previous.fallback_reasons.get(reason).copied().unwrap_or(0);
+            let total = self.fallback_reasons.entry(*reason).or_default();
+            *total = total.saturating_add(stages.saturating_sub(old));
+        }
         for (reason, current) in &current.first_use_waits {
             let old = previous
                 .first_use_waits
@@ -241,14 +263,18 @@ impl CompileCounts {
             CompilerPath::Failed => &mut self.failed,
         };
         *count = count.saturating_add(n);
-        let reason = match event.reason {
+        let legacy = match event.reason {
             CompilerReason::None => return,
             CompilerReason::Worker => &mut self.worker_fallback,
             CompilerReason::TransformFeedback => &mut self.transform_feedback_fallback,
-            CompilerReason::Unsupported => &mut self.unsupported_fallback,
-            CompilerReason::Other => &mut self.other_fallback,
+            CompilerReason::Unsupported | CompilerReason::GeometryTessellation => {
+                &mut self.unsupported_fallback
+            }
+            _ => &mut self.other_fallback,
         };
-        *reason = reason.saturating_add(n);
+        *legacy = legacy.saturating_add(n);
+        let specific = self.fallback_reasons.entry(event.reason).or_default();
+        *specific = specific.saturating_add(n);
     }
 }
 
@@ -298,6 +324,53 @@ impl RendererActivity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_categories_keep_legacy_totals_and_survive_new_names() {
+        let event = |reason: &str| {
+            ShaderCompileEvent::from_log_line(&format!(
+                "LIMEN_SHADER_COMPILE:{{\"worker\":9,\"thread\":3,\"path\":\"msl\",\"stages\":2,\"reason\":\"{reason}\",\"future\":0}}"
+            ))
+            .expect("compile event")
+        };
+        let mut counts = CompileCounts::default();
+        for reason in [
+            "sample-shading",
+            "geometry-tessellation",
+            "unsupported",
+            "worker",
+            "a-future-category",
+        ] {
+            counts.observe(event(reason));
+        }
+        assert_eq!(event("a-future-category").reason, CompilerReason::Other);
+        assert_eq!(
+            (
+                counts.msl,
+                counts.unsupported_fallback,
+                counts.other_fallback,
+                counts.worker_fallback
+            ),
+            (10, 4, 4, 2)
+        );
+        assert_eq!(counts.fallback_reasons[&CompilerReason::SampleShading], 2);
+        assert_eq!(
+            counts.fallback_reasons[&CompilerReason::GeometryTessellation],
+            2
+        );
+        let json = serde_json::to_value(&counts).unwrap();
+        assert_eq!(json["fallback_reasons"]["sample-shading"], 2);
+        let mut total = CompileCounts::default();
+        total.add_delta(&counts, &CompileCounts::default());
+        total.add_delta(&counts, &counts);
+        assert_eq!(total.fallback_reasons, counts.fallback_reasons);
+        let old: CompileCounts = serde_json::from_value(serde_json::json!({
+            "msc": 1, "msl": 0, "meta_msl": 0, "failed": 0, "worker_fallback": 0,
+            "transform_feedback_fallback": 0, "unsupported_fallback": 0, "other_fallback": 0
+        }))
+        .unwrap();
+        assert!(old.fallback_reasons.is_empty());
+    }
 
     #[test]
     fn first_use_reasons_round_trip_and_history_deltas_do_not_recount() {

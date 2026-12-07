@@ -2646,6 +2646,127 @@ mod tests {
         assert_eq!(record["runtime_package_sha256"], requirement.package_sha256);
     }
 
+    /// A Runtime-5 package whose seed (and so whose hash) differs per `n`,
+    /// carrying notices as every package since late October does.
+    fn runtime5_generation(directory: &Path, n: usize) -> RuntimeRequirement {
+        let source = directory.join("source");
+        fs::create_dir_all(&source).unwrap();
+        write_package_source(&source, "5");
+        fs::write(source.join(GUEST_SEED_PATH), format!("seed {n}")).unwrap();
+        let mut manifest: RuntimeManifest =
+            serde_json::from_slice(&fs::read(source.join(MANIFEST_NAME)).unwrap()).unwrap();
+        let record = manifest.files.get_mut("guest_seed").unwrap();
+        record.sha256 = sha256_file(&source.join(GUEST_SEED_PATH)).unwrap();
+        record.size = fs::metadata(source.join(GUEST_SEED_PATH)).unwrap().len();
+        fs::write(
+            source.join(MANIFEST_NAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        write_notice_fixture(&source, b"{\"schema_version\":1,\"original_files\":{}}\n");
+        let package = directory.join("runtime.tar.zst");
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("-C")
+                .arg(&source)
+                .arg("-caf")
+                .arg(&package)
+                .args([
+                    MANIFEST_NAME,
+                    KERNEL_PATH,
+                    INITRD_PATH,
+                    GUEST_SEED_PATH,
+                    NOTICES_PATH,
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        RuntimeRequirement {
+            format_version: RUNTIME_FORMAT_VERSION,
+            runtime_version: "5".to_owned(),
+            package_url: format!("file://{}", package.display()),
+            package_sha256: sha256_file(&package).unwrap(),
+            package_size: fs::metadata(&package).unwrap().len(),
+            package_parts: Vec::new(),
+            package_delta: None,
+        }
+    }
+
+    #[test]
+    fn many_installed_generations_drop_to_current_and_previous() {
+        // A games base once held 21 runtimes although its machine used one.
+        let root = tempdir().unwrap();
+        let support = root.path().join("support");
+        let cache = root.path().join("cache");
+        let mut installed = Vec::new();
+        let mut stores = Vec::new();
+        for n in 0..6 {
+            let directory = root.path().join(format!("generation-{n}"));
+            fs::create_dir(&directory).unwrap();
+            let store =
+                RuntimeStore::new(&support, &cache, runtime5_generation(&directory, n)).unwrap();
+            installed.push(store.ensure_installed().unwrap());
+            stores.push(store);
+        }
+        let (current, previous) = (&installed[5], &installed[4]);
+        let store = &stores[5];
+        let disks = crate::disk_store::DiskStore::new(support).unwrap();
+        let disk = disks.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        fs::write(&disk, vec![7; 4096]).unwrap();
+        let record = |runtime: &RuntimeResources, package: &str| {
+            serde_json::json!({
+                "format_version": 4, "source_runtime_version": "5",
+                "disk_filename": "runtime.ext4",
+                "seed_sha256": runtime.guest_seed_sha256().unwrap(),
+                "runtime_package_sha256": package,
+            })
+        };
+        fs::write(
+            disks.default_machine_record_path(),
+            serde_json::to_vec(&record(current, &store.requirement.package_sha256)).unwrap(),
+        )
+        .unwrap();
+        // The update to the current runtime kept a backup of the disk, which
+        // still needs the previous runtime to start.
+        fs::write(disk.with_file_name("update-backup.ext4"), vec![6; 4096]).unwrap();
+        fs::write(
+            disk.with_file_name("update-backup.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "disk": disk,
+                "machine_record": record(previous, &stores[4].requirement.package_sha256),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // A running machine holds its disk; nothing is removed under it.
+        let running =
+            limen_disk_lease::DiskSession::acquire(&disk, limen_disk_lease::DiskAccess::ReadOnly)
+                .unwrap();
+        assert!(store.maintain_storage(&disks).is_err());
+        assert!(installed.iter().all(|runtime| runtime.root().exists()));
+        drop(running);
+
+        store.maintain_storage(&disks).unwrap();
+        let left: BTreeSet<_> = fs::read_dir(&store.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(
+            left,
+            BTreeSet::from([current.root().to_owned(), previous.root().to_owned()])
+        );
+        assert_eq!(fs::read(&disk).unwrap(), vec![7; 4096]);
+
+        // Once the backup is deleted, only the current runtime is needed.
+        crate::machine_storage::delete_update_backup(&disks).unwrap();
+        store.maintain_storage(&disks).unwrap();
+        assert!(current.root().exists());
+        assert!(!previous.root().exists());
+    }
+
     #[test]
     fn same_version_different_package_is_not_silently_overwritten() {
         let directory = tempdir().unwrap();

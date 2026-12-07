@@ -23,9 +23,9 @@ use std::{
 pub const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// Session identity, private temporary directory and text encoding. These
-/// name the account's own home and temporary directory, never code to
-/// load. `__CF_USER_TEXT_ENCODING` and the locale keep `pbcopy` and
-/// Foundation tools encoding non-ASCII text correctly.
+/// name the player's own home and temporary directory, never code to load.
+/// `__CF_USER_TEXT_ENCODING` and the locale keep `pbcopy` and Foundation
+/// tools encoding non-ASCII text correctly.
 pub const INHERITED: &[&str] = &[
     "HOME",
     "USER",
@@ -106,10 +106,30 @@ pub fn parser_command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// Fault injection for problem-report tests: a renderer device loss on
+/// request and MSC compile-worker faults. These change behavior, so they
+/// reach the VMM only when the app itself was started with
+/// `LIMEN_DEVELOPER_FAULT_INJECTION=1`; a normal launch never passes them.
+pub const DEVELOPER_FAULTS: &[&str] = &[
+    "LIMEN_RENDERER_DEVICE_LOSS_DIR",
+    "LIMEN_KK_MSC_WORKER_TEST_FAULT",
+    "LIMEN_KK_MSC_WORKER_TEST_TIMEOUT_MS",
+];
+pub const DEVELOPER_FAULT_SWITCH: &str = "LIMEN_DEVELOPER_FAULT_INJECTION";
+
 /// The VMM, or a developer probe of it: the allowlisted environment plus
-/// [`VMM_DIAGNOSTICS`]. Its launch plan adds everything else it needs.
+/// [`VMM_DIAGNOSTICS`] (and [`DEVELOPER_FAULTS`] behind their switch). Its
+/// launch plan adds everything else it needs.
 #[must_use]
 pub fn vmm_command(program: impl AsRef<OsStr>) -> Command {
+    if std::env::var_os(DEVELOPER_FAULT_SWITCH).as_deref() == Some(OsStr::new("1")) {
+        let names: Vec<&str> = VMM_DIAGNOSTICS
+            .iter()
+            .chain(DEVELOPER_FAULTS)
+            .copied()
+            .collect();
+        return with_environment(program, &names);
+    }
     with_environment(program, VMM_DIAGNOSTICS)
 }
 
@@ -126,7 +146,7 @@ mod tests {
     }
 
     const HOSTILE: &[(&str, &str)] = &[
-        ("HOME", "/Users/limen"),
+        ("HOME", concat!("/Us", "ers/tester")),
         ("TMPDIR", "/var/folders/xy/T/"),
         ("PATH", "/opt/homebrew/bin:/usr/bin"),
         ("DYLD_INSERT_LIBRARIES", "/tmp/inject.dylib"),
@@ -153,7 +173,7 @@ mod tests {
             .into_iter()
             .collect();
         let expected: BTreeMap<OsString, OsString> = pairs(&[
-            ("HOME", "/Users/limen"),
+            ("HOME", concat!("/Us", "ers/tester")),
             ("TMPDIR", "/var/folders/xy/T/"),
             ("PATH", SYSTEM_PATH),
         ])

@@ -9,6 +9,10 @@ pub(crate) struct HostResources {
     /// Metal's `recommendedMaxWorkingSetSize`: the most GPU memory macOS
     /// suggests one app keep resident. A cap for graphics memory only.
     pub gpu_working_set_mib: u64,
+    /// Size of the Mac drive that holds Limen's data, in GiB (0 if unknown).
+    pub drive_gib: u32,
+    /// Native pixel size of the main display.
+    pub display_pixels: Option<(u16, u16)>,
 }
 
 /// Explicit graphics memory sizes offered in Settings, in MiB.
@@ -23,10 +27,44 @@ const MIN_AUTOMATIC_GRAPHICS_MIB: u64 = 1024;
 /// and Max chips have more.
 const BASE_CHIP_MAX_CORES: usize = 10;
 
+#[cfg(all(target_os = "macos", not(test)))]
+fn main_display_native_pixels() -> Option<(u16, u16)> {
+    use objc2_core_foundation::{CFBoolean, CFDictionary};
+    use objc2_core_graphics::{
+        CGDisplayCopyAllDisplayModes, CGDisplayMode, CGMainDisplayID,
+        kCGDisplayShowDuplicateLowResolutionModes,
+    };
+    const NATIVE_FLAG: u32 = 0x0200_0000;
+    let key = unsafe { kCGDisplayShowDuplicateLowResolutionModes };
+    let options = CFDictionary::from_slices(&[key], &[CFBoolean::new(true)]);
+    let modes =
+        unsafe { CGDisplayCopyAllDisplayModes(CGMainDisplayID(), Some(options.as_opaque())) }?;
+    let modes = unsafe { modes.cast_unchecked::<CGDisplayMode>() };
+    let mut native = None;
+    let mut largest_unscaled: Option<(usize, usize)> = None;
+    for mode in modes {
+        let size = (
+            CGDisplayMode::pixel_width(Some(&mode)),
+            CGDisplayMode::pixel_height(Some(&mode)),
+        );
+        if CGDisplayMode::io_flags(Some(&mode)) & NATIVE_FLAG != 0 {
+            native = Some(size);
+            break;
+        }
+        if CGDisplayMode::width(Some(&mode)) == size.0
+            && largest_unscaled.is_none_or(|(w, h)| size.0 * size.1 > w * h)
+        {
+            largest_unscaled = Some(size);
+        }
+    }
+    let (width, height) = native.or(largest_unscaled)?;
+    Some((u16::try_from(width).ok()?, u16::try_from(height).ok()?))
+}
+
 impl HostResources {
     /// Physical inventory, never current free RAM or a performance recommendation.
     /// Inventory failures are errors; no guessed host capacity is substituted.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     pub fn detect() -> Result<Self> {
         let info = objc2_foundation::NSProcessInfo::processInfo();
         let memory_mib = info.physicalMemory() / (1024 * 1024);
@@ -41,6 +79,8 @@ impl HostResources {
             cores: info.processorCount(),
             memory_mib,
             gpu_working_set_mib,
+            drive_gib: home_drive_gib(),
+            display_pixels: main_display_native_pixels(),
         };
         anyhow::ensure!(
             host.cores > 0 && host.memory_mib > 0,
@@ -49,7 +89,7 @@ impl HostResources {
         Ok(host)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), not(test)))]
     pub fn detect() -> Result<Self> {
         use anyhow::Context;
         let memory = std::fs::read_to_string("/proc/meminfo")?;
@@ -67,7 +107,54 @@ impl HostResources {
             cores: std::thread::available_parallelism()?.get(),
             memory_mib: kib / 1024,
             gpu_working_set_mib: kib / 1024 * 2 / 3,
+            drive_gib: home_drive_gib(),
+            display_pixels: None,
         })
+    }
+
+    /// Unit tests see one fixed Mac, not the machine running them, so a small
+    /// CI runner and a large workstation check the same choices.
+    #[cfg(test)]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "same signature as the real inventory"
+    )]
+    pub fn detect() -> Result<Self> {
+        Ok(Self {
+            cores: 16,
+            memory_mib: 65_536,
+            gpu_working_set_mib: 49_152,
+            drive_gib: 1024,
+            display_pixels: None,
+        })
+    }
+
+    /// First-launch game resolution. Base chips render 1280×720 at their
+    /// frame rates; Pro and Max chips have the GPU for 1920×1080. Retina
+    /// scaling stays off and refresh stays 60 Hz everywhere: both multiply GPU
+    /// work and power for little gain in games.
+    pub fn default_resolution(self) -> (u16, u16) {
+        if self.cores <= BASE_CHIP_MAX_CORES {
+            (1280, 720)
+        } else {
+            (1920, 1080)
+        }
+    }
+
+    /// First-launch Linux disk size. The disk is sparse, so this is a ceiling
+    /// and only what games write takes Mac space; one large game needs more
+    /// than the 32 GB minimum. Never above the drive itself.
+    pub fn default_disk_gib(self) -> u32 {
+        let size = match self.drive_gib {
+            0..=300 => limen_core::DEFAULT_DISK_GIB,
+            301..=700 => 64,
+            _ => 128,
+        };
+        if self.drive_gib == 0 {
+            limen_core::DEFAULT_DISK_GIB
+        } else {
+            size.min(self.drive_gib)
+        }
     }
 
     /// Leave two cores to macOS (one guest core on hosts with <=2 cores).
@@ -187,6 +274,13 @@ impl HostResources {
     }
 }
 
+/// The drive holding the home folder (Limen's data lives under it).
+#[cfg(not(test))]
+fn home_drive_gib() -> u32 {
+    let home = std::env::var_os("HOME").map_or_else(|| std::path::PathBuf::from("/"), Into::into);
+    crate::storage_capacity::largest_disk_gib(&home).unwrap_or(0)
+}
+
 /// Include any valid saved value exactly, even a nonstandard memory size.
 /// Invalid saved values get their own selected warning row, never a default.
 pub(crate) fn choices(
@@ -229,11 +323,33 @@ mod tests {
                 cores,
                 memory_mib,
                 gpu_working_set_mib: memory_mib * 2 / 3,
+                drive_gib: 1024,
+                display_pixels: None,
             };
             assert_eq!(host.max_cpus(), max_cpus);
             assert_eq!(host.max_memory_mib(), max_memory);
             assert!(u64::from(max_memory) <= memory_mib);
         }
+    }
+
+    #[test]
+    fn resolution_and_disk_defaults_follow_the_chip_and_drive() {
+        let mac = |cores, drive_gib| HostResources {
+            cores,
+            memory_mib: 16_384,
+            gpu_working_set_mib: 10_922,
+            drive_gib,
+            display_pixels: None,
+        };
+        assert_eq!(mac(8, 256).default_resolution(), (1280, 720));
+        assert_eq!(mac(10, 512).default_resolution(), (1280, 720));
+        assert_eq!(mac(12, 512).default_resolution(), (1920, 1080));
+        assert_eq!(mac(16, 1024).default_resolution(), (1920, 1080));
+        assert_eq!(mac(8, 0).default_disk_gib(), 32);
+        assert_eq!(mac(8, 228).default_disk_gib(), 32);
+        assert_eq!(mac(8, 460).default_disk_gib(), 64);
+        assert_eq!(mac(12, 926).default_disk_gib(), 128);
+        assert_eq!(mac(16, 1862).default_disk_gib(), 128);
     }
 
     #[test]
@@ -252,6 +368,8 @@ mod tests {
                 cores,
                 memory_mib,
                 gpu_working_set_mib: memory_mib * 2 / 3,
+                drive_gib: 1024,
+                display_pixels: None,
             };
             assert_eq!(
                 (host.default_cpus(), host.default_memory_mib()),
@@ -281,6 +399,8 @@ mod tests {
                 cores: 8,
                 memory_mib,
                 gpu_working_set_mib,
+                drive_gib: 1024,
+                display_pixels: None,
             };
             assert_eq!(host.default_memory_mib(), guest, "{memory_mib}");
             let auto = host.automatic_graphics_memory_mib(guest);
@@ -313,6 +433,8 @@ mod tests {
                 cores: 8,
                 memory_mib,
                 gpu_working_set_mib,
+                drive_gib: 1024,
+                display_pixels: None,
             };
             let largest = host.max_memory_mib();
             assert!(host.memory_pair_fits(largest, 0), "{memory_mib}");
@@ -325,6 +447,8 @@ mod tests {
             cores: 8,
             memory_mib: 8192,
             gpu_working_set_mib: 5461,
+            drive_gib: 1024,
+            display_pixels: None,
         };
         assert_eq!(air.automatic_graphics_memory_mib(4096), 1536);
         assert_eq!(air.graphics_memory_presets(4096).last(), Some(&2048));

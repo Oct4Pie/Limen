@@ -27,7 +27,7 @@ description = "Two can feel more responsive · three is the default"
 kind = "integer"
 values = [2, 3]
 default = 3
-restart_required = true
+restart_required = false
 
 [options.frame-rate-limit]
 label = "Frame rate"
@@ -87,6 +87,9 @@ msc_lean = true
 msc_warm_workers = true
 msc_prune = true
 msc_observed = true
+msc_tess = true
+vertex_release = true
+sparse_queue_order = "vertex"
 compile_qos = true
 query_audit = false
 draw_skip = "skip-until-ready"

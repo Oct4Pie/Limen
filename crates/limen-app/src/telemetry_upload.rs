@@ -13,8 +13,51 @@ use std::{
 
 /// The Cloudflare service's `/v1/events` URL, fixed when the app is built
 /// (`LIMEN_TELEMETRY_ENDPOINT`, checked by `scripts/build-macos-app`). Without
-/// it nothing uploads. Neither the guest nor the app's environment can set it.
+/// it nothing uploads. The guest can't set it; see [`summary_endpoint`].
 pub(crate) const APPROVED_SUMMARY_ENDPOINT: Option<&str> = option_env!("LIMEN_TELEMETRY_ENDPOINT");
+/// Developer switch for tests against a local service (`wrangler dev`).
+pub(crate) const DEVELOPER_ENDPOINT_ENV: &str = "LIMEN_DEVELOPER_SERVICE_ENDPOINT";
+
+/// The service's `/v1/events` URL for this process: the developer loopback
+/// override when set, else the built-in address.
+pub(crate) fn summary_endpoint() -> Option<&'static str> {
+    static ENDPOINT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ENDPOINT
+        .get_or_init(|| {
+            resolve_endpoint(
+                std::env::var(DEVELOPER_ENDPOINT_ENV).ok().as_deref(),
+                APPROVED_SUMMARY_ENDPOINT,
+            )
+        })
+        .as_deref()
+}
+fn resolve_endpoint(developer: Option<&str>, built_in: Option<&str>) -> Option<String> {
+    match developer {
+        Some(value) => {
+            (loopback_url(value) && value.ends_with("/v1/events")).then(|| value.to_owned())
+        }
+        None => built_in.map(str::to_owned),
+    }
+}
+/// `http://` to this Mac's loopback address with an explicit port.
+pub(crate) fn loopback_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    let Some((name, port)) = host.rsplit_once(':') else {
+        return false;
+    };
+    matches!(name, "127.0.0.1" | "[::1]" | "localhost")
+        && !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && rest.len() > host.len()
+}
+/// curl's `--proto` value for a service URL.
+pub(crate) fn curl_protocol(url: &str) -> &'static str {
+    if loopback_url(url) { "=http" } else { "=https" }
+}
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
@@ -261,7 +304,7 @@ mod tests {
         std::fs::create_dir_all(&source).unwrap();
         let event = serde_json::json!({
             "schema_version":1, "session_id":ID, "started_unix_seconds":100,
-            "started_monotonic_ns":1000, "duration_ms":1234, "steam_app_id":230_410,
+            "started_monotonic_ns":1000, "duration_ms":120_000, "steam_app_id":230_410,
             "executable_name":"Warframe.exe", "process_role":"game",
             "requested_route":"dxvk-kosmickrisp", "lean":true,
             "graphics_pipeline_library":false, "status":0, "windows_exception":null
@@ -304,6 +347,30 @@ mod tests {
             APPROVED_SUMMARY_ENDPOINT
                 .is_none_or(|url| url.starts_with("https://") && url.ends_with("/v1/events"))
         );
+    }
+    #[test]
+    fn developer_endpoint_is_loopback_only_and_never_falls_back() {
+        const LIVE: Option<&str> = Some("https://service.example/v1/events");
+        assert_eq!(resolve_endpoint(None, LIVE).as_deref(), LIVE);
+        assert_eq!(
+            resolve_endpoint(Some(concat!("http://", "127.0.0.1:8787/v1/events")), LIVE).as_deref(),
+            Some(concat!("http://", "127.0.0.1:8787/v1/events"))
+        );
+        for bad in [
+            "https://other.example/v1/events",
+            concat!("http://", "192.168.1.2:8787/v1/events"),
+            concat!("http://", "127.0.0.1/v1/events"),
+            concat!("http://", "127.0.0.1:8787@evil.example/v1/events"),
+            concat!("http://", "127.0.0.1:8787/v1/reports"),
+            "",
+        ] {
+            assert_eq!(resolve_endpoint(Some(bad), LIVE), None, "{bad}");
+        }
+        assert_eq!(
+            curl_protocol("http://[::1]:9000/v1/shaders/index2"),
+            "=http"
+        );
+        assert_eq!(curl_protocol("http://example.com:80/v1/events"), "=https");
     }
     #[test]
     fn undecided_and_declined_cannot_schedule_transport() {

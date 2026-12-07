@@ -6,15 +6,19 @@
   acceptance test does not mean the source implementation is absent.
 - `docs/USER_GUIDE.md`, `docs/TROUBLESHOOTING.md` and `docs/STATUS.md` are
   the tester-facing docs; update them when user-visible behavior changes.
-- The public pages, exported by `config/public-export.json` and published as
+- The public pages, exported by `internal/config/public-export.json` and published as
   the Starlight docs site, each have one editable source: `README.md`,
   `docs/GETTING_STARTED.md`, `USER_GUIDE.md`, `COMPATIBILITY.md`,
   `TROUBLESHOOTING.md`, `HOW_IT_WORKS.md`, `BUILDING.md`, `RELEASING.md`, `PROFILING_GUIDE.md`, and
   `public/CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`. Keep private-only
   exact labels, give each topic one home page and link to it, and add new
   pages to `docs/site/SUMMARY.md` under their titles. The builder
-  (`tools/docs_site.py`) derives everything else from the pages. Run
-  `scripts/build-docs-site check` after editing them.
+  (`internal/tools/docs_site.py`) derives everything else from the pages. Run
+  `internal/scripts/build-docs-site check` after editing them.
+- `internal/` holds private-only tooling: the export, its manifest and
+  privacy scan, and the docs-site builder. Nothing under it is exported, and
+  no exported file may call or mention it; builders do not scan. Scan release
+  outputs with `internal/tools/check_public_leaks.py` before publishing.
 - Read the relevant runtime document before changing its builder or launcher.
   Keep these documents consistent when behavior or status changes.
 - Do not extend an obsolete runtime when the accepted plans have already

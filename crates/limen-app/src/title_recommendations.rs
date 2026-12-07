@@ -558,7 +558,7 @@ fn fetch(root: &Path, endpoint: &str, token: Option<&str>) -> Result<()> {
             "--silent",
             "--fail",
             "--proto",
-            "=https",
+            crate::telemetry_upload::curl_protocol(endpoint),
             "--connect-timeout",
             "5",
             "--max-time",
@@ -603,8 +603,8 @@ fn fetch(root: &Path, endpoint: &str, token: Option<&str>) -> Result<()> {
 /// sharing is off. Startup and subsequent attempts are at most once per day;
 /// failures retain the last good document. No UI or launch waits on curl.
 pub fn start(root: PathBuf) {
-    let Some(base) = crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT
-        .and_then(|s| s.strip_suffix("/v1/events"))
+    let Some(base) =
+        crate::telemetry_upload::summary_endpoint().and_then(|s| s.strip_suffix("/v1/events"))
     else {
         return;
     };
@@ -657,7 +657,7 @@ fn developer_token() -> Option<String> {
 #[cfg(feature = "developer-tools")]
 pub fn developer_refresh(root: &Path) -> Result<()> {
     ensure!(root.is_absolute(), "provide an absolute app-state root");
-    let base = crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT
+    let base = crate::telemetry_upload::summary_endpoint()
         .and_then(|s| s.strip_suffix("/v1/events"))
         .ok_or_else(|| anyhow::anyhow!("build has no service address"))?;
     let admin = developer_token();

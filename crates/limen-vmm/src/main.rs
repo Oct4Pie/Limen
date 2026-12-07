@@ -408,7 +408,7 @@ fn main() -> Result<()> {
                 retina_scale: parse_retina_scale(&display_retina),
                 refresh_hz: display_refresh_hz,
                 resize_policy: parse_resize_policy(&display_resize_policy),
-                display_id: None,
+                ..DisplayPreferences::default()
             });
             if let Some(configuration) = &display {
                 configuration.validate()?;
@@ -466,15 +466,22 @@ fn main() -> Result<()> {
                 .context("VMM probe could not connect to the presentation broker")?;
             eprintln!("VMM probe presentation broker pid: {}", client.peer_pid());
             if expect_refresh {
+                let events = limen_xpc::VmmEventPump::start(client.clone(), session.clone())
+                    .map_err(anyhow::Error::msg)?;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 for expected in [
                     limen_xpc::VmmEvent::Resize { width, height },
                     limen_xpc::VmmEvent::RefreshRate { hz: 120 },
                     limen_xpc::VmmEvent::ClipboardMode { mode: 2 },
                 ] {
-                    let event = client
-                        .poll_vmm_event(&session)
-                        .map_err(anyhow::Error::msg)?;
-                    if event != Some(expected) {
+                    let event = loop {
+                        if let Some(event) = events.try_next().map_err(anyhow::Error::msg)? {
+                            break event;
+                        }
+                        anyhow::ensure!(std::time::Instant::now() < deadline, "host event missed");
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    };
+                    if event != expected {
                         bail!("live refresh broker event was lost or reordered: {event:?}");
                     }
                 }

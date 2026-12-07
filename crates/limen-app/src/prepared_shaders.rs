@@ -25,6 +25,10 @@ pub struct Preferences {
     pub share_default: bool,
     /// Per-game Library choices; a game absent here uses `share_default`.
     pub sharing: BTreeMap<u32, bool>,
+    /// The player answered the first-start sharing question or chose in
+    /// Settings. Nothing is uploaded before that.
+    #[serde(default)]
+    pub share_decided: bool,
 }
 const fn share_by_default() -> bool {
     true
@@ -36,6 +40,7 @@ impl Default for Preferences {
             download: true,
             share_default: share_by_default(),
             sharing: BTreeMap::new(),
+            share_decided: false,
         }
     }
 }
@@ -43,10 +48,17 @@ impl Preferences {
     /// Whether this game's prepared shaders may be uploaded.
     #[must_use]
     pub fn shares(&self, app: u32) -> bool {
-        self.sharing
-            .get(&app)
-            .copied()
-            .unwrap_or(self.share_default)
+        self.share_decided
+            && self
+                .sharing
+                .get(&app)
+                .copied()
+                .unwrap_or(self.share_default)
+    }
+    /// Records the player's answer for every game without its own choice.
+    pub fn decide(&mut self, share: bool) {
+        self.share_default = share;
+        self.share_decided = true;
     }
 }
 /// # Errors
@@ -65,6 +77,8 @@ pub fn preferences(root: &Path) -> Result<Preferences> {
     // Choices are kept across notice versions: an explicit Off must never
     // turn back on because the notice changed.
     p.privacy_version = crate::telemetry::PRIVACY_VERSION;
+    // A saved Off predates the first-start question and was a choice.
+    p.share_decided |= !p.share_default;
     Ok(p)
 }
 /// # Errors
@@ -73,7 +87,7 @@ pub fn save(root: &Path, p: &Preferences) -> Result<()> {
     crate::telemetry_store::atomic_json(&root.join("shader-preferences.json"), p)?;
     crate::telemetry_store::atomic_json(&input(root).join("preferences.json"), p)
 }
-fn input(root: &Path) -> PathBuf {
+pub(crate) fn input(root: &Path) -> PathBuf {
     root.join("machines/default/prepared-shaders")
 }
 fn read_handoff(root: &Path, relative: &Path, limit: u64) -> Result<Vec<u8>> {
@@ -110,27 +124,27 @@ static CHANGED: AtomicBool = AtomicBool::new(false);
 pub fn take_changed() -> bool {
     CHANGED.swap(false, Ordering::AcqRel)
 }
-fn cache(root: &Path) -> PathBuf {
+pub(crate) fn cache(root: &Path) -> PathBuf {
     root.join("cache").join("prepared-shaders")
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Builds {
+pub(crate) struct Builds {
     schema_version: u32,
     games: BTreeMap<u32, String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct State {
-    package: String,
-    key: PackageKey,
-    progress: u8,
-    ready: bool,
+pub(crate) struct State {
+    pub(crate) package: String,
+    pub(crate) key: PackageKey,
+    pub(crate) progress: u8,
+    pub(crate) ready: bool,
 }
-fn state_path(root: &Path, game: u32) -> PathBuf {
+pub(crate) fn state_path(root: &Path, game: u32) -> PathBuf {
     cache(root).join(format!("{game}.json"))
 }
-fn state(root: &Path, game: u32) -> Option<State> {
+pub(crate) fn state(root: &Path, game: u32) -> Option<State> {
     let bytes = fs::read(state_path(root, game)).ok()?;
     if bytes.len() > 8192 {
         return None;
@@ -145,19 +159,12 @@ pub fn status(root: &Path, title: &str) -> Option<String> {
         return None;
     }
     let identity = codegen()?;
-    let runtime: String =
-        serde_json::from_slice(&fs::read(cache(root).join("runtime.json")).ok()?).ok()?;
+    let runtime = RuntimeIdentity::read(&cache(root).join("runtime.json"))?;
     let builds: Builds = serde_json::from_slice(
         &read_handoff(&shared(root), Path::new("builds.json"), 256 * 1024).ok()?,
     )
     .ok()?;
-    let entry = IndexEntry {
-        key: s.key.clone(),
-        sha256: s.package.clone(),
-        size: 0,
-        pipeline_count: 0,
-    };
-    if !matches(root, &entry, &builds, &runtime, &identity) {
+    if !matches(root, &s.key, &builds, &runtime, &identity) {
         return None;
     }
     let result = shared(root)
@@ -191,8 +198,79 @@ pub fn status(root: &Path, title: &str) -> Option<String> {
         Some(format!("Preparing shaders… {}%", s.progress))
     }
 }
+/// What a package's `runtime_sha256` may name. Older keys name the whole
+/// runtime package; current keys name the route's shader runtime identity,
+/// which only the graphics components that shape shaders change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeIdentity {
+    pub package_sha256: String,
+    /// Route → identity, from `guest-graphics-provenance.json`.
+    #[serde(default)]
+    pub shader: BTreeMap<String, String>,
+}
+impl RuntimeIdentity {
+    /// The bundle's identity. A bundle without a valid shader runtime record
+    /// matches only packages keyed on its exact runtime package.
+    #[must_use]
+    pub fn new(package_sha256: String, provenance: &Path) -> Self {
+        let shader = fs::read(provenance)
+            .ok()
+            .filter(|b| b.len() <= 4 * 1024 * 1024)
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| Self::shader_routes(v.get("shader_runtime")?))
+            .unwrap_or_default();
+        Self {
+            package_sha256,
+            shader,
+        }
+    }
+    fn shader_routes(value: &serde_json::Value) -> Option<BTreeMap<String, String>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Record {
+            schema_version: u32,
+            routes: BTreeMap<String, String>,
+        }
+        let record: Record = serde_json::from_value(value.clone()).ok()?;
+        (record.schema_version == 1
+            && record.routes.len() == ROUTES.len()
+            && record.routes.iter().all(|(route, id)| {
+                ROUTES.contains(&route.as_str())
+                    && id.len() == 64
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            }))
+        .then_some(record.routes)
+    }
+    /// Reads the worker's record; a bare string is the older package-only form.
+    fn read(path: &Path) -> Option<Self> {
+        let bytes = fs::read(path).ok().filter(|b| b.len() <= 64 * 1024)?;
+        serde_json::from_slice(&bytes).ok().or_else(|| {
+            Some(Self {
+                package_sha256: serde_json::from_slice(&bytes).ok()?,
+                shader: BTreeMap::new(),
+            })
+        })
+    }
+    /// The route's shader identity, for tagging shared recordings.
+    #[must_use]
+    pub fn shader_for(&self, route: &str) -> Option<&str> {
+        self.shader.get(route).map(String::as_str)
+    }
+    fn accepts(&self, key: &PackageKey) -> bool {
+        key.runtime_sha256 == self.package_sha256
+            || self.shader_for(&key.route) == Some(key.runtime_sha256.as_str())
+    }
+}
+const ROUTES: [&str; 3] = [
+    "dxvk-kosmickrisp",
+    "vkd3d-proton-kosmickrisp",
+    "venus-kosmickrisp",
+];
 #[derive(Deserialize)]
-struct Codegen {
+pub(crate) struct Codegen {
     codegen_identity: String,
     converter_sha256: String,
 }
@@ -235,18 +313,18 @@ fn route_matches(root: &Path, key: &PackageKey) -> bool {
             == Some(&key.route)
     })
 }
-fn matches(
+pub(crate) fn matches(
     root: &Path,
-    entry: &IndexEntry,
+    key: &PackageKey,
     builds: &Builds,
-    runtime: &str,
+    runtime: &RuntimeIdentity,
     identity: &Codegen,
 ) -> bool {
-    entry.key.runtime_sha256 == runtime
-        && entry.key.codegen_identity == identity.codegen_identity
-        && entry.key.converter_sha256 == identity.converter_sha256
-        && builds.games.get(&entry.key.steam_app_id) == Some(&entry.key.build_id)
-        && route_matches(root, &entry.key)
+    runtime.accepts(key)
+        && key.codegen_identity == identity.codegen_identity
+        && key.converter_sha256 == identity.converter_sha256
+        && builds.games.get(&key.steam_app_id) == Some(&key.build_id)
+        && route_matches(root, key)
 }
 fn name_key(name: &str) -> String {
     let hash = name.bytes().fold(14_695_981_039_346_656_037u64, |h, b| {
@@ -254,7 +332,23 @@ fn name_key(name: &str) -> String {
     });
     format!("app-{hash:016x}")
 }
-fn air_root(root: &Path, name: &str) -> Result<PathBuf> {
+/// The captured program's name selects the AIR cache directory.
+pub(crate) fn application_name(profile: &[u8]) -> Result<String> {
+    let profile: serde_json::Value = serde_json::from_slice(profile)?;
+    let name = profile
+        .get("application")
+        .and_then(|v| v.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .context("missing shader application")?;
+    ensure!(
+        !name.is_empty()
+            && name.len() <= 255
+            && name.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
+        "invalid shader application"
+    );
+    Ok(name.to_owned())
+}
+pub(crate) fn air_root(root: &Path, name: &str) -> Result<PathBuf> {
     let parent = root.join("machines/default/shader-caches/mesa");
     let stem = name_key(name);
     crate::private_storage::private_dir(&parent)?;
@@ -319,19 +413,7 @@ fn install(
             && format!("{:x}", Sha256::digest(&profile)) == entry.key.device_profile_sha256,
         "device profile mismatch"
     );
-    let profile: serde_json::Value = serde_json::from_slice(&profile)?;
-    let name = profile
-        .get("application")
-        .and_then(|v| v.get("name"))
-        .and_then(serde_json::Value::as_str)
-        .context("missing shader application")?;
-    ensure!(
-        !name.is_empty()
-            && name.len() <= 255
-            && name.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
-        "invalid shader application"
-    );
-    let air = air_root(root, name)?;
+    let air = air_root(root, &application_name(&profile)?)?;
     let package = input(root).join("packages").join(&entry.sha256);
     for (member, offset) in manifest.files.iter().zip(offsets) {
         ensure!(allowed(), "prepared shader operation cancelled");
@@ -367,10 +449,15 @@ fn install(
     Ok(())
 }
 #[allow(clippy::too_many_lines)] // Authenticate index, select, stream, authenticate, then install.
-fn cycle(root: &Path, runtime: &str, identity: &Codegen, stopped: &AtomicBool) -> Result<()> {
+fn cycle(
+    root: &Path,
+    runtime: &RuntimeIdentity,
+    identity: &Codegen,
+    stopped: &AtomicBool,
+) -> Result<()> {
     let pref = preferences(root)?;
     save(root, &pref)?;
-    if let Err(error) = upload_shares(root, stopped) {
+    if let Err(error) = upload_shares(root, stopped, Some(runtime)) {
         eprintln!("Shader sharing: {error:#}");
     }
     if !pref.download {
@@ -396,16 +483,41 @@ fn cycle(root: &Path, runtime: &str, identity: &Codegen, stopped: &AtomicBool) -
         .ok()
         .and_then(|b| serde_json::from_slice::<u64>(&b).ok())
         .unwrap_or(0);
+    let pieced_path = directory.join("index2.json");
     if now.saturating_sub(last) >= 3600 {
         crate::telemetry_store::atomic_json(&attempt, &now)?;
-        let file = crate::service_download::fetch(
+        // The piece index lets updates fetch only what is new; a service
+        // without it keeps serving whole packages.
+        if let Ok(file) = crate::service_download::fetch(
             &directory,
-            "/v1/shaders/index",
+            "/v1/shaders/index2",
             2 * 1024 * 1024,
             &allowed,
-        )?;
-        shader_package::verify_index(&fs::read(file.path())?, shader_package::PUBLIC_KEY)?;
-        file.persist(&index_path)?;
+        ) && shader_package::verify_pieced_index(
+            &fs::read(file.path())?,
+            shader_package::PUBLIC_KEY,
+        )
+        .is_ok()
+        {
+            file.persist(&pieced_path)?;
+        } else {
+            let file = crate::service_download::fetch(
+                &directory,
+                "/v1/shaders/index",
+                2 * 1024 * 1024,
+                &allowed,
+            )?;
+            shader_package::verify_index(&fs::read(file.path())?, shader_package::PUBLIC_KEY)?;
+            file.persist(&index_path)?;
+        }
+    }
+    if let Ok(pieced) = fs::read(&pieced_path)
+        .map_err(anyhow::Error::from)
+        .and_then(|b| shader_package::verify_pieced_index(&b, shader_package::PUBLIC_KEY))
+    {
+        return crate::prepared_pieces::run(
+            root, &directory, &pieced, &builds, runtime, identity, &allowed,
+        );
     }
     let index = shader_package::verify_index(&fs::read(index_path)?, shader_package::PUBLIC_KEY)?;
     // One best package per game/route. Do not alternate forever between two
@@ -414,7 +526,7 @@ fn cycle(root: &Path, runtime: &str, identity: &Codegen, stopped: &AtomicBool) -
     for entry in index
         .packages
         .iter()
-        .filter(|e| matches(root, e, &builds, runtime, identity))
+        .filter(|e| matches(root, &e.key, &builds, runtime, identity))
     {
         if selected.get(&entry.key.steam_app_id).is_none_or(|old| {
             (entry.pipeline_count, &entry.sha256) > (old.pipeline_count, &old.sha256)
@@ -478,7 +590,7 @@ fn cycle(root: &Path, runtime: &str, identity: &Codegen, stopped: &AtomicBool) -
 /// downloads use the same verifier and installer, with the signed index key.
 /// # Errors
 /// Refuses personal roots, mismatched builds/routes/components or bad packages.
-pub fn install_package(root: &Path, path: &Path, runtime: &str) -> Result<()> {
+pub fn install_package(root: &Path, path: &Path, runtime: &RuntimeIdentity) -> Result<()> {
     ensure!(
         root.is_absolute() && root.is_dir() && !root.join(".limen-personal-state").exists(),
         "curator installation requires a disposable application-support root"
@@ -521,7 +633,7 @@ pub fn install_package(root: &Path, path: &Path, runtime: &str) -> Result<()> {
         256 * 1024,
     )?)?;
     ensure!(
-        matches(root, &entry, &builds, runtime, &identity),
+        matches(root, &entry.key, &builds, runtime, &identity),
         "shader package doesn't match this game build, route or runtime"
     );
     install(root, path, &entry, shader_package::PUBLIC_KEY, &|| true)?;
@@ -649,9 +761,50 @@ fn share_metadata(bytes: &[u8]) -> Result<Share> {
     ensure!(offset == bytes.len(), "shader share trailing bytes");
     Ok(metadata)
 }
-fn upload_shares(root: &Path, stopped: &AtomicBool) -> Result<()> {
+/// One bounded upload of a shared recording, tagged with the sender's shader
+/// runtime identity for its route when known.
+fn share_command(endpoint: &str, tag: Option<&str>) -> std::process::Command {
+    let mut command = limen_host_tools::env::command("/usr/bin/curl");
+    command.args([
+        "--disable",
+        "--silent",
+        "--fail",
+        "--proto",
+        crate::telemetry_upload::curl_protocol(endpoint),
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "120",
+        "--max-redirs",
+        "0",
+        "--request",
+        "POST",
+        "--header",
+        "Content-Type: application/octet-stream",
+        "--data-binary",
+        "@-",
+        "--write-out",
+        "%{http_code}",
+        "--output",
+        "/dev/null",
+    ]);
+    // The curator keeps recordings whose translator matches the runtime
+    // it prepares for; untagged ones are left out by default.
+    if let Some(id) = tag {
+        command
+            .arg("--header")
+            .arg(format!("X-Limen-Shader-Runtime: {id}"));
+    }
+    command.arg(endpoint);
+    command
+}
+fn upload_shares(
+    root: &Path,
+    stopped: &AtomicBool,
+    runtime: Option<&RuntimeIdentity>,
+) -> Result<()> {
     let directory = shared(root).join("uploads");
-    if !directory.try_exists()? {
+    if crate::telemetry_store::uploads_disabled(root) || !directory.try_exists()? {
         return Ok(());
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -689,7 +842,15 @@ fn upload_shares(root: &Path, stopped: &AtomicBool) -> Result<()> {
             !stopped.load(Ordering::Acquire)
                 && preferences(root).is_ok_and(|p| p.shares(metadata.steam_app_id))
         };
-        if !allowed() {
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        let pref = preferences(root)?;
+        if !pref.shares(metadata.steam_app_id) {
+            // A "no" discards what was waiting; before any answer it waits.
+            if pref.share_decided {
+                unlink_share(root, &item.file_name())?;
+            }
             continue;
         }
         let receipt = cache(root).join("shared").join(format!("{hash}.json"));
@@ -703,32 +864,10 @@ fn upload_shares(root: &Path, stopped: &AtomicBool) -> Result<()> {
             "{}/v1/shaders/uploads",
             crate::service_download::base().context("service unavailable")?
         );
-        let mut command = limen_host_tools::env::command("/usr/bin/curl");
-        command
-            .args([
-                "--disable",
-                "--silent",
-                "--fail",
-                "--proto",
-                "=https",
-                "--connect-timeout",
-                "5",
-                "--max-time",
-                "120",
-                "--max-redirs",
-                "0",
-                "--request",
-                "POST",
-                "--header",
-                "Content-Type: application/octet-stream",
-                "--data-binary",
-                "@-",
-                "--write-out",
-                "%{http_code}",
-                "--output",
-                "/dev/null",
-            ])
-            .arg(endpoint);
+        let mut command = share_command(
+            &endpoint,
+            runtime.and_then(|r| r.shader_for(&metadata.route)),
+        );
         ensure!(
             crate::telemetry_store::run_curl(
                 &mut command,
@@ -750,7 +889,7 @@ struct Control {
     finished: AtomicBool,
 }
 static WORKERS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Control>>>> = OnceLock::new();
-pub fn start(root: PathBuf, runtime: String) {
+pub fn start(root: PathBuf, runtime: RuntimeIdentity) {
     let Some(identity) = codegen() else { return };
     if crate::service_download::base().is_none() {
         return;
@@ -771,8 +910,21 @@ pub fn start(root: PathBuf, runtime: String) {
             let _ =
                 crate::telemetry_store::atomic_json(&cache(&root).join("runtime.json"), &runtime);
             let mut previous = Vec::new();
+            let mut last_error = String::new();
             while !control.stop.load(Ordering::Acquire) {
-                let _ = cycle(&root, &runtime, &identity, &control.stop);
+                // Report each new failure once; offline retries stay quiet.
+                match cycle(&root, &runtime, &identity, &control.stop) {
+                    Ok(()) => last_error.clear(),
+                    // Quitting cancels transfers; that isn't a failure.
+                    Err(_) if control.stop.load(Ordering::Acquire) => {}
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        if message != last_error {
+                            eprintln!("Prepared shaders: {message}");
+                            last_error = message;
+                        }
+                    }
+                }
                 let current: Vec<_> = fs::read_dir(cache(&root))
                     .into_iter()
                     .flatten()
@@ -843,17 +995,15 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         let stopped = AtomicBool::new(false);
         let mut p = Preferences::default();
-        assert!(p.share_default && p.shares(570));
-        p.share_default = false;
+        // Before the first-start answer nothing is sent and nothing is lost.
+        assert!(p.share_default && !p.shares(570));
         save(root.path(), &p).unwrap();
-        upload_shares(root.path(), &stopped).unwrap();
+        upload_shares(root.path(), &stopped, None).unwrap();
         assert!(path.exists());
-        p.share_default = true;
+        p.decide(true);
         p.sharing.insert(570, false);
-        save(root.path(), &p).unwrap();
-        upload_shares(root.path(), &stopped).unwrap();
-        assert!(path.exists());
-        p.share_default = false;
+        assert!(!p.shares(570) && p.shares(730));
+        p.decide(false);
         p.sharing.insert(570, true);
         p.privacy_version -= 1;
         save(root.path(), &p).unwrap();
@@ -861,8 +1011,15 @@ mod tests {
         assert!(loaded.shares(570) && !loaded.shares(730));
         assert_eq!(loaded.privacy_version, crate::telemetry::PRIVACY_VERSION);
         stopped.store(true, Ordering::Release);
-        upload_shares(root.path(), &stopped).unwrap();
+        upload_shares(root.path(), &stopped, None).unwrap();
         assert!(path.exists());
+        assert!(!cache(root.path()).join("share-attempt.json").exists());
+        // A "no" discards the waiting recording instead of keeping it.
+        stopped.store(false, Ordering::Release);
+        p.sharing.clear();
+        save(root.path(), &p).unwrap();
+        upload_shares(root.path(), &stopped, None).unwrap();
+        assert!(!path.exists());
         assert!(!cache(root.path()).join("share-attempt.json").exists());
         let mut compressed = b"\x81FOSSILIZEDB\0\0\0\x06".to_vec();
         compressed.extend([b'0'; 40]);
@@ -870,6 +1027,43 @@ mod tests {
             compressed.extend(n.to_le_bytes());
         }
         assert!(uncompressed_recording(&compressed).is_err());
+    }
+    #[test]
+    fn shares_carry_the_route_identity_when_known() {
+        let args = |tag| {
+            share_command("https://example.invalid/v1/shaders/uploads", tag)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let tag = "7".repeat(64);
+        let tagged = args(Some(&tag));
+        assert!(tagged.contains(&format!("X-Limen-Shader-Runtime: {tag}")));
+        assert_eq!(
+            tagged.last().map(String::as_str),
+            Some("https://example.invalid/v1/shaders/uploads")
+        );
+        assert!(!args(None).iter().any(|a| a.starts_with("X-Limen")));
+    }
+    #[test]
+    fn no_uploads_marker_keeps_shares_local() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = shared(root.path()).join("uploads");
+        fs::create_dir_all(&directory).unwrap();
+        let bytes = share_fixture();
+        let path = directory.join(format!("{:x}.upload", Sha256::digest(&bytes)));
+        fs::write(&path, bytes).unwrap();
+        let mut p = Preferences::default();
+        p.decide(true);
+        save(root.path(), &p).unwrap();
+        fs::write(
+            root.path().join(crate::telemetry_store::NO_UPLOADS_MARKER),
+            b"",
+        )
+        .unwrap();
+        upload_shares(root.path(), &AtomicBool::new(false), None).unwrap();
+        assert!(path.exists());
+        assert!(!cache(root.path()).join("share-attempt.json").exists());
     }
     fn entry() -> IndexEntry {
         serde_json::from_str(include_str!(
@@ -882,10 +1076,11 @@ mod tests {
         crate::telemetry_store::atomic_json(&root.join("machines/default/guest-settings/graphics-title-routes.json"),&serde_json::json!({"profiles":defaults,"titles":title.map_or_else(||serde_json::json!({}),|t|serde_json::json!({"570":t}))})).unwrap();
     }
     #[test]
-    fn sharing_is_on_by_default_and_a_new_notice_keeps_explicit_off() {
+    fn sharing_defaults_on_after_an_answer_and_a_new_notice_keeps_explicit_off() {
         let root = tempfile::tempdir().unwrap();
         let mut p = preferences(root.path()).unwrap();
-        assert!(p.download && p.share_default && p.sharing.is_empty());
+        assert!(p.download && p.share_default && !p.share_decided && p.sharing.is_empty());
+        p.decide(true);
         p.download = false;
         p.sharing.insert(570, false);
         p.privacy_version = crate::telemetry::PRIVACY_VERSION - 1;
@@ -899,7 +1094,14 @@ mod tests {
         )
         .unwrap();
         let old = preferences(root.path()).unwrap();
-        assert!(old.share_default && old.shares(730) && old.shares(570));
+        assert!(old.share_default && !old.share_decided && !old.shares(730));
+        fs::write(
+            &path,
+            br#"{"privacy_version":7,"download":true,"share_default":false,"sharing":{}}"#,
+        )
+        .unwrap();
+        let off = preferences(root.path()).unwrap();
+        assert!(off.share_decided && !off.shares(570));
         assert!(shutdown_complete(root.path()));
     }
     #[test]
@@ -915,46 +1117,24 @@ mod tests {
             codegen_identity: "a".repeat(64),
             converter_sha256: "b".repeat(64),
         };
-        assert!(matches(
-            root.path(),
-            &e,
-            &builds,
-            &"1".repeat(64),
-            &identity
-        ));
-        assert!(!matches(
-            root.path(),
-            &e,
-            &builds,
-            &"2".repeat(64),
-            &identity
-        ));
+        let legacy = RuntimeIdentity {
+            package_sha256: "1".repeat(64),
+            shader: BTreeMap::new(),
+        };
+        let other = RuntimeIdentity {
+            package_sha256: "2".repeat(64),
+            shader: BTreeMap::new(),
+        };
+        assert!(matches(root.path(), &e.key, &builds, &legacy, &identity));
+        assert!(!matches(root.path(), &e.key, &builds, &other, &identity));
         e.key.codegen_identity = "c".repeat(64);
-        assert!(!matches(
-            root.path(),
-            &e,
-            &builds,
-            &"1".repeat(64),
-            &identity
-        ));
+        assert!(!matches(root.path(), &e.key, &builds, &legacy, &identity));
         e.key.codegen_identity = "a".repeat(64);
         e.key.converter_sha256 = "d".repeat(64);
-        assert!(!matches(
-            root.path(),
-            &e,
-            &builds,
-            &"1".repeat(64),
-            &identity
-        ));
+        assert!(!matches(root.path(), &e.key, &builds, &legacy, &identity));
         e.key.converter_sha256 = "b".repeat(64);
         e.key.build_id = "124".into();
-        assert!(!matches(
-            root.path(),
-            &e,
-            &builds,
-            &"1".repeat(64),
-            &identity
-        ));
+        assert!(!matches(root.path(), &e.key, &builds, &legacy, &identity));
         e.key.build_id = "123".into();
         profiles(
             root.path(),
@@ -966,6 +1146,71 @@ mod tests {
             Some(serde_json::json!({"profiles":{"LIMEN_API_D3D11_PROFILE":"dxvk-moltenvk"}})),
         );
         assert!(!route_matches(root.path(), &e.key));
+    }
+    #[test]
+    fn shader_runtime_identity_matches_its_route_and_keeps_package_keys() {
+        let root = tempfile::tempdir().unwrap();
+        profiles(root.path(), None);
+        let builds = Builds {
+            schema_version: 1,
+            games: BTreeMap::from([(570, "123".into())]),
+        };
+        let identity = Codegen {
+            codegen_identity: "a".repeat(64),
+            converter_sha256: "b".repeat(64),
+        };
+        let routes = serde_json::json!({
+            "dxvk-kosmickrisp": "7".repeat(64),
+            "vkd3d-proton-kosmickrisp": "8".repeat(64),
+            "venus-kosmickrisp": "9".repeat(64),
+        });
+        let provenance = root.path().join("guest-graphics-provenance.json");
+        let write = |value: serde_json::Value| {
+            fs::write(
+                &provenance,
+                serde_json::to_vec(&serde_json::json!({"components":{},"shader_runtime":value}))
+                    .unwrap(),
+            )
+            .unwrap();
+        };
+        write(serde_json::json!({"schema_version":1,"routes":routes}));
+        // A rebuilt runtime package with the same graphics components.
+        let runtime = RuntimeIdentity::new("5".repeat(64), &provenance);
+        let mut e = entry();
+        e.key.runtime_sha256 = "7".repeat(64);
+        assert!(matches(root.path(), &e.key, &builds, &runtime, &identity));
+        // Another route's identity never stands in.
+        e.key.runtime_sha256 = "8".repeat(64);
+        assert!(!matches(root.path(), &e.key, &builds, &runtime, &identity));
+        // Older keys still match the exact runtime package.
+        e.key.runtime_sha256 = "5".repeat(64);
+        assert!(matches(root.path(), &e.key, &builds, &runtime, &identity));
+        // Codegen still gates an identity match.
+        e.key.runtime_sha256 = "7".repeat(64);
+        e.key.codegen_identity = "c".repeat(64);
+        assert!(!matches(root.path(), &e.key, &builds, &runtime, &identity));
+        e.key.codegen_identity = "a".repeat(64);
+        // Malformed or partial records fall back to package-only matching.
+        for bad in [
+            serde_json::json!({"schema_version":2,"routes":routes}),
+            serde_json::json!({"schema_version":1,"routes":{"dxvk-kosmickrisp":"7".repeat(64)}}),
+            serde_json::json!({"schema_version":1,"routes":routes,"extra":1}),
+            serde_json::json!({"schema_version":1,"routes":{"dxvk-kosmickrisp":"short","vkd3d-proton-kosmickrisp":"8".repeat(64),"venus-kosmickrisp":"9".repeat(64)}}),
+        ] {
+            write(bad);
+            let runtime = RuntimeIdentity::new("5".repeat(64), &provenance);
+            assert!(runtime.shader.is_empty());
+            assert!(!matches(root.path(), &e.key, &builds, &runtime, &identity));
+        }
+        // The worker's record round-trips; the older bare string still reads.
+        let path = root.path().join("runtime.json");
+        write(serde_json::json!({"schema_version":1,"routes":routes}));
+        let runtime = RuntimeIdentity::new("5".repeat(64), &provenance);
+        crate::telemetry_store::atomic_json(&path, &runtime).unwrap();
+        assert_eq!(RuntimeIdentity::read(&path), Some(runtime));
+        fs::write(&path, format!("\"{}\"", "5".repeat(64))).unwrap();
+        let old = RuntimeIdentity::read(&path).unwrap();
+        assert!(old.package_sha256 == "5".repeat(64) && old.shader.is_empty());
     }
     #[test]
     fn installs_verified_bytes_outside_launch_barrier_and_rejects_before_writing() {

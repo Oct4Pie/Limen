@@ -15,6 +15,8 @@
 )]
 
 use crate::iosurface::IOSurfaceRef;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::MTLSharedEvent;
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     ptr,
@@ -29,6 +31,8 @@ type EGLContext = *mut c_void;
 type EGLConfig = *mut c_void;
 type EGLClientBuffer = *mut c_void;
 type EGLImageKHR = *mut c_void;
+type EglCreateSync = unsafe extern "C" fn(EGLDisplay, EGLenum, *const isize) -> *mut c_void;
+type EglDestroySync = unsafe extern "C" fn(EGLDisplay, *mut c_void) -> EGLBoolean;
 
 const RTLD_NOW: i32 = 2;
 
@@ -64,6 +68,10 @@ const EGL_IOSURFACE_PLANE_ANGLE: EGLint = 0x345A;
 const EGL_TEXTURE_TYPE_ANGLE: EGLint = 0x345C;
 const EGL_TEXTURE_INTERNAL_FORMAT_ANGLE: EGLint = 0x345D;
 const EGL_METAL_TEXTURE_ANGLE: EGLenum = 0x34A7;
+const EGL_SYNC_METAL_SHARED_EVENT_ANGLE: EGLenum = 0x34D8;
+const EGL_SYNC_METAL_SHARED_EVENT_OBJECT_ANGLE: isize = 0x34D9;
+const EGL_SYNC_METAL_SHARED_EVENT_SIGNAL_VALUE_LO_ANGLE: isize = 0x34DA;
+const EGL_SYNC_METAL_SHARED_EVENT_SIGNAL_VALUE_HI_ANGLE: isize = 0x34DB;
 
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -303,6 +311,7 @@ struct AngleCopySession {
     egl_create_image_khr: EglCreateImageKHR,
     egl_destroy_image_khr: EglDestroyImageKHR,
     egl_get_error: EglGetError,
+    shared_event_sync: Option<(EglCreateSync, EglDestroySync)>,
 
     gl_gen_textures: GlGenTextures,
     gl_bind_texture: GlBindTexture,
@@ -469,6 +478,17 @@ impl AngleCopySession {
             return None;
         }
 
+        let shared_event_sync = extensions
+            .split_ascii_whitespace()
+            .any(|extension| extension == "EGL_ANGLE_metal_shared_event_sync")
+            .then(|| unsafe {
+                Option::zip(
+                    symbol(egl_lib, "eglCreateSync"),
+                    symbol(egl_lib, "eglDestroySync"),
+                )
+            })
+            .flatten();
+
         if unsafe { egl_bind_api(EGL_OPENGL_ES_API) } == EGL_FALSE {
             eprintln!("angle_egl_copy: eglBindAPI failed err=0x{:x}", unsafe {
                 egl_get_error()
@@ -561,6 +581,7 @@ impl AngleCopySession {
             egl_create_image_khr,
             egl_destroy_image_khr,
             egl_get_error,
+            shared_event_sync,
 
             gl_gen_textures,
             gl_bind_texture,
@@ -806,9 +827,12 @@ impl AngleCopySession {
         target_surface: IOSurfaceRef,
         source_size: (u32, u32),
         source_rect: (u32, u32, u32, u32),
+        target_size: (u32, u32),
+        signal: Option<(&ProtocolObject<dyn MTLSharedEvent>, u64)>,
     ) -> bool {
         let (source_width, source_height) = source_size;
         let (source_x, source_y, width, height) = source_rect;
+        let (target_width, target_height) = target_size;
 
         if source_texture.is_null()
             || target_surface.is_null()
@@ -854,7 +878,7 @@ impl AngleCopySession {
         };
 
         let Some((target_tex, fbo, target_pbuffer)) =
-            (unsafe { self.ensure_target_cache(target_surface, width, height) })
+            (unsafe { self.ensure_target_cache(target_surface, target_width, target_height) })
         else {
             return false;
         };
@@ -888,7 +912,7 @@ impl AngleCopySession {
 
         unsafe {
             (self.gl_bind_framebuffer)(GL_FRAMEBUFFER, fbo);
-            (self.gl_viewport)(0, 0, width as i32, height as i32);
+            (self.gl_viewport)(0, 0, target_width as i32, target_height as i32);
             (self.gl_use_program)(self.program);
             (self.gl_active_texture)(GL_TEXTURE0);
             (self.gl_bind_texture)(GL_TEXTURE_2D, source_tex);
@@ -915,18 +939,54 @@ impl AngleCopySession {
 
             (self.gl_draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
 
-            (self.egl_release_tex_image)(self.display, target_pbuffer, EGL_BACK_BUFFER);
-
-            // The IOSurface is consumed by a Metal command buffer that Limen
-            // submits on its own presentation queue, which has no dependency on
-            // ANGLE's. Nothing but a completed copy makes the surface safe to
-            // read, so wait for it here. Replacing this with an MTLSharedEvent
-            // shared between ANGLE and the presentation queue is the
-            // optimization to make once the pipeline is proven correct.
-            let _profile = crate::profiling::span("present.angle_gl_finish", 0);
-            (self.gl_finish)();
+            if (self.egl_release_tex_image)(self.display, target_pbuffer, EGL_BACK_BUFFER)
+                == EGL_FALSE
+            {
+                // The draw may already have queued a source read. Complete it
+                // before returning an error to the caller and releasing it.
+                (self.gl_finish)();
+                eprintln!("angle_egl_copy: could not release the target IOSurface");
+                return false;
+            }
         }
 
+        if let Some((event, value)) = signal
+            && let Some((create_sync, destroy_sync)) = self.shared_event_sync
+        {
+            let attrs = [
+                EGL_SYNC_METAL_SHARED_EVENT_OBJECT_ANGLE,
+                std::ptr::from_ref(event) as isize,
+                EGL_SYNC_METAL_SHARED_EVENT_SIGNAL_VALUE_LO_ANGLE,
+                (value & u64::from(u32::MAX)) as isize,
+                EGL_SYNC_METAL_SHARED_EVENT_SIGNAL_VALUE_HI_ANGLE,
+                (value >> 32) as isize,
+                EGL_NONE as isize,
+            ];
+            let sync = unsafe {
+                create_sync(
+                    self.display,
+                    EGL_SYNC_METAL_SHARED_EVENT_ANGLE,
+                    attrs.as_ptr(),
+                )
+            };
+            if !sync.is_null() {
+                // The fence is queued after the IOSurface release. Submit the
+                // producer so the presentation queue can wait for the event.
+                let _profile = crate::profiling::span("present.angle_event_flush", 0);
+                unsafe {
+                    (self.gl_flush)();
+                    destroy_sync(self.display, sync);
+                }
+                return true;
+            }
+            eprintln!("angle_egl_copy: shared event fence failed, finishing the copy");
+        }
+
+        let _profile = crate::profiling::span("present.angle_gl_finish", 0);
+        unsafe { (self.gl_finish)() };
+        if let Some((event, value)) = signal {
+            event.setSignaledValue(value);
+        }
         true
     }
 }
@@ -1120,6 +1180,8 @@ impl AngleCopy {
         source_size: (u32, u32),
         target_surface: IOSurfaceRef,
         source_rect: (u32, u32, u32, u32),
+        target_size: (u32, u32),
+        signal: Option<(&ProtocolObject<dyn MTLSharedEvent>, u64)>,
     ) -> bool {
         let Some(sess) = self.session.as_mut() else {
             return false;
@@ -1137,6 +1199,8 @@ impl AngleCopy {
                 target_surface,
                 source_size,
                 source_rect,
+                target_size,
+                signal,
             )
         };
 
@@ -1158,5 +1222,81 @@ impl AngleCopy {
         }
 
         ok
+    }
+}
+
+#[cfg(all(test, feature = "venus", not(feature = "virgl-cgl")))]
+mod tests {
+    use super::*;
+    use crate::iosurface::ScopedIOSurface;
+    use objc2_metal::{
+        MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion, MTLSize,
+        MTLStorageMode, MTLTexture, MTLTextureDescriptor,
+    };
+
+    #[test]
+    fn shared_event_copy_retains_correct_pixels_across_slot_reuse() {
+        const SIDE: usize = 32;
+        let device = MTLCreateSystemDefaultDevice().unwrap();
+        let descriptor = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                SIDE,
+                SIDE,
+                false,
+            )
+        };
+        descriptor.setStorageMode(MTLStorageMode::Shared);
+        let source = device.newTextureWithDescriptor(&descriptor).unwrap();
+        let target_surface = ScopedIOSurface::new_bgra(SIDE as u32, SIDE as u32).unwrap();
+        let target = device
+            .newTextureWithDescriptor_iosurface_plane(&descriptor, target_surface.as_objc_ref(), 0)
+            .unwrap();
+        let mut angle = AngleCopy::new().unwrap();
+        assert!(angle.session.as_ref().unwrap().shared_event_sync.is_some());
+        let event = device.newSharedEvent().unwrap();
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: SIDE,
+                height: SIDE,
+                depth: 1,
+            },
+        };
+        let side = SIDE as u32;
+        for (generation, pixel) in [
+            (1, [41_u8, 9, 170, 255]),
+            (1_u64 << 32 | 2, [31, 252, 7, 255]),
+        ] {
+            let expected = pixel.repeat(SIDE * SIDE);
+            unsafe {
+                source.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                    region,
+                    0,
+                    ptr::NonNull::from_ref(&expected[0]).cast(),
+                    SIDE * 4,
+                );
+            }
+            assert!(angle.copy_native_texture_to_iosurface(
+                std::ptr::from_ref(&*source).cast_mut().cast(),
+                1,
+                (side, side),
+                target_surface.as_ptr(),
+                (0, 0, side, side),
+                (side, side),
+                Some((&event, generation)),
+            ));
+            assert!(event.waitUntilSignaledValue_timeoutMS(generation, 1000));
+            let mut output = vec![0_u8; expected.len()];
+            unsafe {
+                target.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                    ptr::NonNull::new(output.as_mut_ptr()).unwrap().cast(),
+                    SIDE * 4,
+                    region,
+                    0,
+                );
+            }
+            assert_eq!(output, expected);
+        }
     }
 }

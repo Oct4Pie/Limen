@@ -54,7 +54,6 @@ jobs:
             echo 'Configure all required release environment secrets; see docs/RELEASING.md.' >&2
             exit 1
           fi
-          python3 tools/export_public_tree.py --output "$RUNNER_TEMP/source-export"
           printf '%s\n' "$LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY" > "$RUNNER_TEMP/runtime-public-key"
           export LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH="$RUNNER_TEMP/runtime-public-key"
           python3 tools/github_release.py plan "$RUNNER_TEMP/plan.json" --tag "$RELEASE_TAG"
@@ -209,7 +208,7 @@ jobs:
           python3 tools/github_build.py source --path "$GITHUB_WORKSPACE/build/github/release/limen-source.tar.gz"
           python3 tools/github_release.py feed build/github/release --tag "$RELEASE_TAG"
           python3 tools/github_release.py checksums build/github/release
-          python3 tools/github_release.py scan-assets build/github/release --runtime build/github/runtime
+          python3 tools/github_release.py verify-assets build/github/release --runtime build/github/runtime
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: build/github/release/Limen.dmg

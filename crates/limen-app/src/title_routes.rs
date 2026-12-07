@@ -74,6 +74,37 @@ fn canonical_app_id(title: &str) -> Option<&str> {
     (number != 0 && number.to_string() == id).then_some(id)
 }
 
+/// Per-title present-wait and trace settings override the catalogue policy.
+fn apply_title_presentation(store: &PreferencesStore, snapshot: &mut Snapshot) -> Result<()> {
+    let games = store.titles_directory();
+    if !games.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(games)? {
+        let name = entry?.file_name();
+        let Some(app_id) = name.to_str().and_then(canonical_app_id) else {
+            continue;
+        };
+        let Ok(Some(title)) = store.load_title(&format!("steam-{app_id}")) else {
+            continue;
+        };
+        let graphics = &title.graphics;
+        if graphics.present_wait.is_none() && !graphics.present_trace {
+            continue;
+        }
+        let defaults = snapshot.presentation_defaults.clone();
+        let policy = snapshot
+            .presentation_apps
+            .entry(app_id.to_owned())
+            .or_insert(defaults);
+        if let Some(wait) = graphics.present_wait {
+            policy.present_wait = wait;
+        }
+        policy.present_trace = graphics.present_trace;
+    }
+    Ok(())
+}
+
 fn load_title_preferences(
     store: &PreferencesStore,
     title_id: &str,
@@ -519,6 +550,7 @@ pub fn publish_with_capabilities(
         failed_routes: crate::game_settings::failed_routes(data_root, catalogue)?,
     };
     snapshot.titles = title_overrides(data_root, &store, catalogue, &app, lane, capabilities)?;
+    apply_title_presentation(&store, &mut snapshot)?;
     publish_linux_title_compilation(&dir, &snapshot)?;
     if current_snapshot
         .as_ref()
@@ -613,6 +645,49 @@ mod tests {
 
     fn publish_selected(root: &Path, disk: &Path, title: &str) -> Result<LiveRoutes> {
         super::publish_selected(root, disk, title, &catalogue())
+    }
+
+    #[test]
+    fn title_present_wait_and_trace_override_the_catalogue_policy() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PreferencesStore::new(root.path().to_owned()).unwrap();
+        let mut app = AppPreferences::default();
+        app.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
+        store.save_app(&app).unwrap();
+        let disk = root.path().join("disk.ext4");
+        let share = guest_settings_dir(&disk);
+        fs::create_dir_all(&share).unwrap();
+        fs::write(
+            share.join(GRAPHICS_ROUTES_FILE),
+            format!("# desktop={:?}\n# lane=kosmickrisp\n", app.graphics.desktop),
+        )
+        .unwrap();
+        store
+            .save_title(&TitlePreferences {
+                schema_version: 1,
+                title_id: "steam-230410".into(),
+                graphics: TitleGraphicsOverrides {
+                    present_wait: Some(true),
+                    present_trace: true,
+                    ..TitleGraphicsOverrides::default()
+                },
+            })
+            .unwrap();
+        publish(root.path(), &disk).unwrap();
+        let routes: serde_json::Value =
+            serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap();
+        let policy = &routes["presentation_apps"]["230410"];
+        assert_eq!(policy["present_wait"], true);
+        assert_eq!(policy["present_trace"], true);
+        assert_eq!(
+            policy["d3d12_overlap"],
+            routes["presentation_defaults"]["d3d12_overlap"]
+        );
+        assert!(
+            routes["presentation_defaults"]
+                .get("present_trace")
+                .is_none()
+        );
     }
 
     #[test]
@@ -922,6 +997,7 @@ mod tests {
             schema_version: 1,
             title_id: "steam-7".into(),
             graphics: TitleGraphicsOverrides {
+                keep_full_speed_in_background: false,
                 stack: None,
                 cold_draws: None,
                 background_shaders: false,
@@ -930,6 +1006,8 @@ mod tests {
                 faster_shader_preparation: None,
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
+                present_wait: None,
+                present_trace: false,
                 option_values: BTreeMap::from([
                     (
                         "reported-gpu".into(),

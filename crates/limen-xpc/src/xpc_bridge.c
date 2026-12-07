@@ -5,12 +5,16 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOSurface/IOSurface.h>
 #include <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
 
@@ -56,6 +60,7 @@ static const char *const OPERATION_POLL_HOME = "presentation-poll-home";
 static const char *const OPERATION_FRAME_CONSUMED = "presentation-frame-consumed";
 static const char *const OPERATION_SEND_EVENT = "presentation-send-event";
 static const char *const OPERATION_POLL_VMM_EVENT = "presentation-poll-vmm-event";
+static const char *const OPERATION_OPEN_EVENT_WAKE = "presentation-open-event-wake";
 static const char *const OPERATION_CURSOR_UPDATE = "presentation-cursor-update";
 static const char *const OPERATION_CURSOR_MOVE = "presentation-cursor-move";
 static const char *const OPERATION_CURSOR_CLEAR = "presentation-cursor-clear";
@@ -80,6 +85,8 @@ static const char *const SOURCE_X_KEY = "source-x";
 static const char *const SOURCE_Y_KEY = "source-y";
 static const char *const SOURCE_WIDTH_KEY = "source-width";
 static const char *const SOURCE_HEIGHT_KEY = "source-height";
+static const char *const GUEST_WIDTH_KEY = "guest-width";
+static const char *const GUEST_HEIGHT_KEY = "guest-height";
 static const char *const HAS_KEY = "has";
 static const char *const HAS_FRAME_KEY = "has-frame";
 static const char *const HAS_CURSOR_KEY = "has-cursor";
@@ -95,6 +102,7 @@ static const char *const CURSOR_HEIGHT_KEY = "cursor-height";
 static const char *const X_KEY = "x";
 static const char *const Y_KEY = "y";
 static const char *const PIXELS_KEY = "pixels";
+static const char *const EVENT_WAKE_FD_KEY = "event-wake-fd";
 static const int64_t PING_TIMEOUT_NANOSECONDS = 5LL * NSEC_PER_SEC;
 /* Shorter than the VMM relay's 5 s Mach deadline (mach_relay.c
    RELAY_TIMEOUT_MS), so a relayed call reports the broker timeout to the VMM
@@ -110,6 +118,8 @@ typedef struct {
     uint32_t source_y;
     uint32_t source_width;
     uint32_t source_height;
+    uint32_t guest_width;
+    uint32_t guest_height;
 } LimenRawFrame;
 
 typedef struct {
@@ -172,6 +182,15 @@ typedef struct {
 } PresentationClient;
 
 static pthread_mutex_t presentation_lock = PTHREAD_MUTEX_INITIALIZER;
+typedef struct {
+    int reader;
+    int writer;
+    int readable;
+} EventWake;
+
+/* The broker changes the pipe's readiness with the queue under the same lock.
+   The VMM waits for readiness and reads event contents over the existing RPC. */
+static EventWake event_wake = {.reader = -1, .writer = -1};
 
 static void invalidate_unpublished_frames(PresentationState *state) {
     state->cleared = 1;
@@ -283,13 +302,51 @@ static int session_matches_locked(const char *session) {
            strcmp(session, presentation.session) == 0;
 }
 
+static void close_event_wake(EventWake *wake) {
+    if (wake->writer >= 0) close(wake->writer);
+    if (wake->reader >= 0) close(wake->reader);
+    *wake = (EventWake){.reader = -1, .writer = -1};
+}
+
+static int open_event_wake(EventWake *wake) {
+    int ends[2];
+    if (pipe(ends) < 0) return -1;
+    *wake = (EventWake){.reader = ends[0], .writer = ends[1]};
+    if (fcntl(ends[0], F_SETFD, FD_CLOEXEC) < 0 ||
+        fcntl(ends[0], F_SETFL, O_NONBLOCK) < 0 ||
+        fcntl(ends[1], F_SETFD, FD_CLOEXEC) < 0 ||
+        fcntl(ends[1], F_SETFL, O_NONBLOCK) < 0 ||
+        fcntl(ends[1], F_SETNOSIGPIPE, 1) < 0) {
+        close_event_wake(wake);
+        return -1;
+    }
+    return 0;
+}
+
 static void clear_presentation_locked(void) {
+    close_event_wake(&event_wake);
     for (size_t index = 0; index < presentation.slot_count; ++index) {
         if (presentation.slots[index].surface != NULL) {
             CFRelease(presentation.slots[index].surface);
         }
     }
     memset(&presentation, 0, sizeof(presentation));
+}
+
+static void sync_event_wake_locked(EventWake *wake, const PresentationState *state) {
+    int pending = state->released_slots != 0 || state->close_requested || state->event_count != 0;
+    if (wake->writer < 0 || wake->readable == pending) return;
+    uint8_t byte = 1;
+    ssize_t count;
+    do {
+        count = pending ? write(wake->writer, &byte, 1) : read(wake->reader, &byte, 1);
+    } while (count < 0 && errno == EINTR);
+    if (count == 1) {
+        wake->readable = pending;
+    } else {
+        // A broken notification must wake the child so it can resume polling.
+        close_event_wake(wake);
+    }
 }
 
 static void surface_key(char *buffer, size_t capacity, size_t slot) {
@@ -487,6 +544,48 @@ int limen_xpc_presentation_register(
     return status;
 }
 
+int limen_xpc_presentation_open_event_wake(void *opaque, const char *session, int *reader) {
+    if (!valid_name(session, MAX_SESSION) || reader == NULL) {
+        return LIMEN_XPC_INVALID_ARGUMENT;
+    }
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_OPEN_EVENT_WAKE);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_object_t reply = send_sync((PresentationClient *)opaque, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (status == LIMEN_XPC_OK) {
+        int fd = xpc_dictionary_dup_fd(reply, EVENT_WAKE_FD_KEY);
+        if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+            if (fd >= 0) close(fd);
+            status = LIMEN_XPC_BAD_REPLY;
+        } else {
+            *reader = fd;
+        }
+    }
+    if (reply != NULL) xpc_release(reply);
+    return status;
+}
+
+int limen_xpc_event_wake_claim(int fd) {
+    struct stat info;
+    int flags = fcntl(fd, F_GETFL);
+    if (fd <= STDERR_FILENO || flags < 0 || (flags & O_ACCMODE) != O_RDONLY ||
+        fstat(fd, &info) < 0 || !S_ISFIFO(info.st_mode)) {
+        return -1;
+    }
+    return fcntl(fd, F_SETFD, FD_CLOEXEC);
+}
+
+int limen_xpc_event_wake_wait(int fd) {
+    struct pollfd source = {.fd = fd, .events = POLLIN};
+    // Keep a low-rate health probe even if a dead broker cannot signal us.
+    int status = poll(&source, 1, 250);
+    if (status == 0 || (status < 0 && errno == EINTR)) return 0;
+    return status > 0 && (source.revents & POLLIN) &&
+           !(source.revents & (POLLHUP | POLLERR | POLLNVAL)) ? 0 : -1;
+}
+
 int limen_xpc_presentation_acquire_surface(
     void *opaque, const char *session, uint32_t slot, void **surface,
     uint32_t *width, uint32_t *height) {
@@ -556,7 +655,8 @@ int limen_xpc_presentation_slot_available(
 int limen_xpc_presentation_frame_ready(
     void *opaque, const char *session, const char *configuration, uint32_t slot,
     uint64_t generation, uint32_t width, uint32_t height, uint32_t source_x,
-    uint32_t source_y, uint32_t source_width, uint32_t source_height) {
+    uint32_t source_y, uint32_t source_width, uint32_t source_height,
+    uint32_t guest_width, uint32_t guest_height) {
     if (!valid_name(session, MAX_SESSION) || !valid_name(configuration, MAX_CONFIGURATION) ||
         slot >= MAX_SLOTS || generation == 0 || width == 0 || height == 0 ||
         source_width == 0 || source_height == 0 ||
@@ -577,6 +677,10 @@ int limen_xpc_presentation_frame_ready(
     xpc_dictionary_set_uint64(request, SOURCE_Y_KEY, source_y);
     xpc_dictionary_set_uint64(request, SOURCE_WIDTH_KEY, source_width);
     xpc_dictionary_set_uint64(request, SOURCE_HEIGHT_KEY, source_height);
+    if (guest_width != 0) {
+        xpc_dictionary_set_uint64(request, GUEST_WIDTH_KEY, guest_width);
+        xpc_dictionary_set_uint64(request, GUEST_HEIGHT_KEY, guest_height);
+    }
     xpc_object_t reply = send_sync(client, request);
     xpc_release(request);
     int status = ready_reply(reply);
@@ -611,6 +715,8 @@ int limen_xpc_presentation_poll_frame(
             frame->source_y = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_Y_KEY);
             frame->source_width = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_WIDTH_KEY);
             frame->source_height = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_HEIGHT_KEY);
+            frame->guest_width = (uint32_t)xpc_dictionary_get_uint64(reply, GUEST_WIDTH_KEY);
+            frame->guest_height = (uint32_t)xpc_dictionary_get_uint64(reply, GUEST_HEIGHT_KEY);
             const char *value = xpc_dictionary_get_string(reply, CONFIGURATION_KEY);
             if (value == NULL || strnlen(value, MAX_CONFIGURATION + 1) > MAX_CONFIGURATION) {
                 status = LIMEN_XPC_BAD_REPLY;
@@ -655,6 +761,8 @@ int limen_xpc_presentation_poll_home(
             frame->source_y = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_Y_KEY);
             frame->source_width = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_WIDTH_KEY);
             frame->source_height = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_HEIGHT_KEY);
+            frame->guest_width = (uint32_t)xpc_dictionary_get_uint64(reply, GUEST_WIDTH_KEY);
+            frame->guest_height = (uint32_t)xpc_dictionary_get_uint64(reply, GUEST_HEIGHT_KEY);
             const char *value = xpc_dictionary_get_string(reply, CONFIGURATION_KEY);
             if (value == NULL || strnlen(value, MAX_CONFIGURATION + 1) > MAX_CONFIGURATION) {
                 status = LIMEN_XPC_BAD_REPLY;
@@ -1182,6 +1290,42 @@ static int dequeue_event_locked(PresentationState *state, LimenRawEvent *event) 
     return 1;
 }
 
+/* Exercise the same queue transitions as the broker, with a real pipe and
+   separate reader. In particular, consuming one of two events must leave the
+   reader awake, and closing the session must wake an idle reader. */
+int limen_xpc_test_event_wake(void) {
+    EventWake wake = {.reader = -1, .writer = -1};
+    PresentationState state = {0};
+    if (open_event_wake(&wake) < 0) return 1;
+    struct pollfd source = {.fd = dup(wake.reader), .events = POLLIN};
+    if (source.fd < 0) {
+        close_event_wake(&wake);
+        return 2;
+    }
+    int failures = 0;
+    failures += poll(&source, 1, 0) != 0;
+    enqueue_event_locked(&state, (LimenRawEvent){.kind = EVENT_KEY, .a = 17, .b = 1});
+    sync_event_wake_locked(&wake, &state);
+    failures += poll(&source, 1, 0) != 1 || !(source.revents & POLLIN);
+    enqueue_event_locked(&state, (LimenRawEvent){.kind = EVENT_KEY, .a = 17, .b = 0});
+    sync_event_wake_locked(&wake, &state);
+    LimenRawEvent event;
+    failures += !dequeue_event_locked(&state, &event) || event.b != 1;
+    sync_event_wake_locked(&wake, &state);
+    failures += poll(&source, 1, 0) != 1 || !(source.revents & POLLIN);
+    failures += !dequeue_event_locked(&state, &event) || event.b != 0;
+    sync_event_wake_locked(&wake, &state);
+    failures += poll(&source, 1, 0) != 0;
+    state.close_requested = 1;
+    sync_event_wake_locked(&wake, &state);
+    failures += limen_xpc_event_wake_wait(source.fd) != 0;
+    close_event_wake(&wake);
+    failures += poll(&source, 1, 0) != 1 || !(source.revents & POLLHUP);
+    failures += limen_xpc_event_wake_wait(source.fd) != -1;
+    close(source.fd);
+    return failures;
+}
+
 // Native unit-test seam for the broker's bounded event queue: no service,
 // session or global state. Each input event's acceptance is written to
 // `accepted`; the queue is then drained into `drained`.
@@ -1276,6 +1420,17 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
             }
             pthread_mutex_unlock(&presentation_lock);
         }
+    } else if (strcmp(operation, OPERATION_OPEN_EVENT_WAKE) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session) || event_wake.writer >= 0 ||
+            open_event_wake(&event_wake) < 0) {
+            fail_reply(reply);
+        } else {
+            xpc_dictionary_set_fd(reply, EVENT_WAKE_FD_KEY, event_wake.reader);
+            sync_event_wake_locked(&event_wake, &presentation);
+        }
+        pthread_mutex_unlock(&presentation_lock);
     } else if (strcmp(operation, OPERATION_ACQUIRE_SURFACE) == 0) {
         const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
         uint64_t slot = xpc_dictionary_get_uint64(event, SLOT_KEY);
@@ -1320,11 +1475,16 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
         uint64_t sy = xpc_dictionary_get_uint64(event, SOURCE_Y_KEY);
         uint64_t sw = xpc_dictionary_get_uint64(event, SOURCE_WIDTH_KEY);
         uint64_t sh = xpc_dictionary_get_uint64(event, SOURCE_HEIGHT_KEY);
+        uint64_t gw = xpc_dictionary_get_uint64(event, GUEST_WIDTH_KEY);
+        uint64_t gh = xpc_dictionary_get_uint64(event, GUEST_HEIGHT_KEY);
         pthread_mutex_lock(&presentation_lock);
         int valid = session_matches_locked(session) && valid_name(configuration, MAX_CONFIGURATION) &&
                     slot < presentation.slot_count && generation > 0 &&
                     width == presentation.width && height == presentation.height &&
-                    sw > 0 && sh > 0 && sx + sw <= width && sy + sh <= height;
+                    sw > 0 && sh > 0 && sx <= width && sy <= height &&
+                    sw <= width - sx && sh <= height - sy &&
+                    ((gw == 0 && gh == 0) ||
+                     (gw >= sw && gh >= sh && gw <= 16384 && gh <= 16384));
         PresentationSlot *target = valid ? &presentation.slots[slot] : NULL;
         if (!valid || target->pending || generation <= target->last_consumed_generation) {
             fail_reply(reply);
@@ -1342,6 +1502,8 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
             target->frame.source_y = (uint32_t)sy;
             target->frame.source_width = (uint32_t)sw;
             target->frame.source_height = (uint32_t)sh;
+            target->frame.guest_width = (uint32_t)gw;
+            target->frame.guest_height = (uint32_t)gh;
         }
         pthread_mutex_unlock(&presentation_lock);
     } else if (strcmp(operation, OPERATION_POLL_HOME) == 0) {
@@ -1372,6 +1534,10 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
                 xpc_dictionary_set_uint64(reply, SOURCE_Y_KEY, frame->source_y);
                 xpc_dictionary_set_uint64(reply, SOURCE_WIDTH_KEY, frame->source_width);
                 xpc_dictionary_set_uint64(reply, SOURCE_HEIGHT_KEY, frame->source_height);
+                if (frame->guest_width != 0) {
+                    xpc_dictionary_set_uint64(reply, GUEST_WIDTH_KEY, frame->guest_width);
+                    xpc_dictionary_set_uint64(reply, GUEST_HEIGHT_KEY, frame->guest_height);
+                }
                 xpc_dictionary_set_string(reply, CONFIGURATION_KEY, selected->configuration);
             }
             xpc_dictionary_set_bool(reply, HAS_CURSOR_KEY, presentation.cursor_dirty);
@@ -1426,6 +1592,10 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
                 xpc_dictionary_set_uint64(reply, SOURCE_Y_KEY, frame->source_y);
                 xpc_dictionary_set_uint64(reply, SOURCE_WIDTH_KEY, frame->source_width);
                 xpc_dictionary_set_uint64(reply, SOURCE_HEIGHT_KEY, frame->source_height);
+                if (frame->guest_width != 0) {
+                    xpc_dictionary_set_uint64(reply, GUEST_WIDTH_KEY, frame->guest_width);
+                    xpc_dictionary_set_uint64(reply, GUEST_HEIGHT_KEY, frame->guest_height);
+                }
                 xpc_dictionary_set_string(reply, CONFIGURATION_KEY, selected->configuration);
             }
         }
@@ -1449,6 +1619,7 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
                release notification and a release can never fill the bounded
                input queue. */
             presentation.released_slots |= (uint32_t)(1u << slot);
+            sync_event_wake_locked(&event_wake, &presentation);
         }
         pthread_mutex_unlock(&presentation_lock);
     } else if (strcmp(operation, OPERATION_SEND_EVENT) == 0) {
@@ -1470,6 +1641,8 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
                                    queued.b != 0 || queued.c != 0)) ||
             !enqueue_event_locked(&presentation, queued)) {
             fail_reply(reply);
+        } else {
+            sync_event_wake_locked(&event_wake, &presentation);
         }
         pthread_mutex_unlock(&presentation_lock);
     } else if (strcmp(operation, OPERATION_POLL_VMM_EVENT) == 0) {
@@ -1480,6 +1653,7 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
         } else {
             LimenRawEvent queued;
             int has = dequeue_event_locked(&presentation, &queued);
+            sync_event_wake_locked(&event_wake, &presentation);
             xpc_dictionary_set_bool(reply, HAS_KEY, has);
             if (has) {
                 xpc_dictionary_set_uint64(reply, KIND_KEY, queued.kind);
@@ -1581,6 +1755,7 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
         } else {
             // Delivered slots may still have Home GPU reads pending.
             invalidate_unpublished_frames(&presentation);
+            sync_event_wake_locked(&event_wake, &presentation);
         }
         pthread_mutex_unlock(&presentation_lock);
     } else if (strcmp(operation, OPERATION_UNREGISTER) == 0) {

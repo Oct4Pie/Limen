@@ -70,6 +70,7 @@ pub struct SetupEvent {
 pub enum CommunityEvent {
     Rating(RatingEvent),
     Setup(SetupEvent),
+    Incident(crate::incidents::IncidentEvent),
 }
 impl CommunityEvent {
     #[must_use]
@@ -77,6 +78,7 @@ impl CommunityEvent {
         match self {
             Self::Rating(_) => "ratings",
             Self::Setup(_) => "setup-events",
+            Self::Incident(_) => "incidents",
         }
     }
     #[must_use]
@@ -84,6 +86,7 @@ impl CommunityEvent {
         match self {
             Self::Rating(r) => format!("rating-{}", r.event_id),
             Self::Setup(s) => format!("setup-{}-{:?}", s.install_id, s.step),
+            Self::Incident(i) => format!("incident-{}", i.incident_id),
         }
     }
     /// # Errors
@@ -92,6 +95,7 @@ impl CommunityEvent {
         match self {
             Self::Rating(r) => serde_json::to_vec(r),
             Self::Setup(s) => serde_json::to_vec(s),
+            Self::Incident(i) => serde_json::to_vec(i),
         }
     }
 }

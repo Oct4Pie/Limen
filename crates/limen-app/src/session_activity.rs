@@ -27,7 +27,7 @@ impl SessionActivity {
 #[cfg(target_os = "macos")]
 fn activity_options() -> NSActivityOptions {
     // UserInitiated itself includes IdleSystemSleepDisabled. Use Apple's
-    // sleep-allowing variant so the Mac's sleep settings still apply.
+    // sleep-allowing variant so the player's Mac sleep settings still apply.
     NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | NSActivityOptions::LatencyCritical
 }
 

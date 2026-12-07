@@ -1,13 +1,17 @@
-//! Small `AppKit` adapter for the general plain-text pasteboard.
+//! Small `AppKit` adapter for the general pasteboard: plain text and PNG
+//! images.
 //!
 //! Clipboard contents never enter diagnostic logs. A changed pasteboard with
-//! no string type is ignored rather than converted from an image or file URL.
+//! no string type may carry an image; file URLs are ignored.
 
 #![allow(unsafe_code)]
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-use objc2_foundation::NSString;
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF,
+};
+use objc2_foundation::{NSData, NSDictionary, NSString};
 
 pub(crate) struct HostClipboard {
     pasteboard: Retained<NSPasteboard>,
@@ -54,6 +58,37 @@ impl HostClipboard {
             .map_or(PasteboardChange::NonText, |value| {
                 PasteboardChange::Text(value.to_string())
             })
+    }
+
+    /// The pasteboard's image as PNG: PNG as is, TIFF converted.
+    pub(crate) fn image_png(&self) -> Option<Vec<u8>> {
+        // SAFETY: AppKit exports these immutable pasteboard type constants.
+        if let Some(png) = self.pasteboard.dataForType(unsafe { NSPasteboardTypePNG }) {
+            return Some(png.to_vec());
+        }
+        let tiff = self
+            .pasteboard
+            .dataForType(unsafe { NSPasteboardTypeTIFF })?;
+        let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)?;
+        // SAFETY: an empty property dictionary is valid for PNG output.
+        let png = unsafe {
+            bitmap.representationUsingType_properties(
+                NSBitmapImageFileType::PNG,
+                &NSDictionary::new(),
+            )
+        }?;
+        Some(png.to_vec())
+    }
+
+    pub(crate) fn set_png(&mut self, png: &[u8]) -> bool {
+        self.pasteboard.clearContents();
+        let data = NSData::with_bytes(png);
+        // SAFETY: AppKit exports this immutable pasteboard type constant.
+        let ok = self
+            .pasteboard
+            .setData_forType(Some(&data), unsafe { NSPasteboardTypePNG });
+        self.seen_change = self.pasteboard.changeCount();
+        ok
     }
 
     pub(crate) fn set_text(&mut self, text: &str) -> bool {

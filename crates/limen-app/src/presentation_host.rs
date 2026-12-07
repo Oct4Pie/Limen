@@ -20,6 +20,7 @@ use block2::RcBlock;
 use limen_app::desktop_geometry::{
     GuestViewport, RelativeAccumulator, ResizeDebouncer, align_guest_mode,
 };
+use limen_app::frame_pacing::{FramePacer, PacedFrame};
 use limen_core::{ClipboardSharing, DisplayPreferences, ResizePolicy, RetinaScale};
 use limen_xpc::{
     CursorEvent, InputEvent, POINTER_BUTTON_COUNT, PresentationClient, PresentationRelay,
@@ -31,8 +32,8 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSApplication, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView,
-    NSWindowOcclusionState,
+    NSApplication, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSImage,
+    NSScreen, NSView, NSWindowOcclusionState, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -47,8 +48,24 @@ use objc2_metal::{
     MTLPixelFormat, MTLResourceOptions, MTLSize, MTLTexture, MTLTextureDescriptor,
 };
 use objc2_quartz_core::{
-    CALayer, CAMetalDrawable, CAMetalLayer, CATextLayer, CATransaction, kCAFilterNearest,
+    CACurrentMediaTime, CALayer, CAMetalDrawable, CAMetalLayer, CATextLayer, CATransaction,
+    kCAFilterNearest,
 };
+
+#[path = "presentation_copy.rs"]
+mod presentation_copy;
+use presentation_copy::{RenderCopy, ScaledCopy, encode_drawable_copy};
+
+#[path = "app_window_host.rs"]
+mod app_window_host;
+
+#[path = "presentation_live.rs"]
+mod presentation_live;
+pub(crate) use presentation_live::LiveDisplay;
+
+#[cfg(feature = "developer-tools")]
+#[path = "app_window_fixture.rs"]
+pub(crate) mod app_window_fixture;
 
 const RESIZE_SNAPSHOT_HANDOFF: std::time::Duration = std::time::Duration::from_millis(650);
 
@@ -177,6 +194,9 @@ fn is_text_shortcut_key(linux_code: u16) -> bool {
 struct PresentationViewIvars {
     input: RefCell<Option<InputSession>>,
     pointer_captured: Cell<bool>,
+    /// Picture in Picture: clicks point absolutely and never capture, since
+    /// relative motion would move the scaled-down guest pointer too fast.
+    absolute_only: Cell<bool>,
     show_host_cursor_after_release: Cell<bool>,
     focused: Cell<bool>,
     viewport: Cell<GuestViewport>,
@@ -317,7 +337,7 @@ define_class!(
                 // Position the guest pointer before switching input devices so
                 // the first click lands where the player clicked.
                 if !self.forward_absolute(event, false) { return; }
-                self.capture_pointer();
+                if !self.ivars().absolute_only.get() { self.capture_pointer(); }
             }
             self.forward_button(event,0,true);
         }
@@ -367,6 +387,7 @@ impl PresentationView {
         let allocated = Self::alloc(mtm).set_ivars(PresentationViewIvars {
             input: RefCell::new(None),
             pointer_captured: Cell::new(false),
+            absolute_only: Cell::new(false),
             show_host_cursor_after_release: Cell::new(false),
             focused: Cell::new(false),
             viewport: Cell::new(GuestViewport::default()),
@@ -521,6 +542,19 @@ impl PresentationView {
         self.send(InputEvent::Key { code, value });
     }
     fn forward_key(&self, event: &NSEvent) {
+        match app_window_host::key_route(event) {
+            app_window_host::KeyRoute::Physical => {}
+            app_window_host::KeyRoute::Text(keys) => {
+                if event.r#type() == NSEventType::KeyDown {
+                    let held = self.ivars().held_keys.borrow().clone();
+                    app_window_host::type_text(&keys, &held, |code, value| {
+                        self.send(InputEvent::Key { code, value });
+                    });
+                }
+                return;
+            }
+            app_window_host::KeyRoute::Unsupported => return,
+        }
         if let Some(code) = mac_key_to_linux(event.keyCode()) {
             // Synthetic chords and focus transitions can omit flagsChanged.
             // Reconcile before the letter, retaining physical left/right keys
@@ -557,6 +591,14 @@ impl PresentationView {
         else {
             return false;
         };
+        if trace_input_enabled() {
+            trace_input(&format!(
+                "absolute view=({:.1},{:.1}) guest=({x},{y}) type={:?}",
+                point.x,
+                point.y,
+                event.r#type()
+            ));
+        }
         self.send(InputEvent::PointerAbsolute { x, y });
         true
     }
@@ -590,6 +632,18 @@ impl PresentationView {
         }
         if pressed {
             self.focus();
+            if button == 0 {
+                for _ in 0..app_window_host::missing_presses(event) {
+                    self.send(InputEvent::PointerButton {
+                        button,
+                        pressed: true,
+                    });
+                    self.send(InputEvent::PointerButton {
+                        button,
+                        pressed: false,
+                    });
+                }
+            }
             self.ivars().held_buttons.borrow_mut().insert(button);
         } else {
             self.ivars().held_buttons.borrow_mut().remove(&button);
@@ -716,6 +770,13 @@ pub(crate) struct HomePresentationHost {
     cursor_layer: Retained<CALayer>,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    render_copy: Option<RenderCopy>,
+    /// Built on first use by Picture in Picture.
+    scaled_copy: RefCell<Option<ScaledCopy>>,
+    picture_in_picture: Cell<bool>,
+    /// Guest copy size; the drawable matches it except in Picture in Picture.
+    copy_size: Cell<(u32, u32)>,
+    try_fullscreen_opacity: bool,
     session: RefCell<Option<HomeSession>>,
     cursor: RefCell<CursorVisual>,
     source_size: Cell<(u32, u32)>,
@@ -737,6 +798,14 @@ pub(crate) struct HomePresentationHost {
     telemetry_started: Cell<Option<std::time::Instant>>,
     rate_warning: RefCell<Option<String>>,
     displayed: Arc<AtomicU64>,
+    /// Guest frames committed to Home's layer, shown or not.
+    submitted: Cell<u64>,
+    /// None when `LIMEN_HOME_PACING=off`.
+    pacer: Option<RefCell<FramePacer>>,
+    /// Presented times from Metal callbacks, drained by `poll`.
+    presented_frames: Arc<Mutex<Vec<(PacedFrame, f64)>>>,
+    pacing_failed: Cell<bool>,
+    app_windows: app_window_host::AppWindowHost,
 }
 
 /// Frames Home actually presented, sampled for the Command-Shift-P overlay.
@@ -806,6 +875,7 @@ impl HomePresentationHost {
     pub(crate) fn displayed_count(&self) -> u64 {
         self.displayed.load(Ordering::Acquire)
     }
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn new(
         mtm: MainThreadMarker,
         frame: NSRect,
@@ -838,9 +908,16 @@ impl HomePresentationHost {
         let queue = device
             .newCommandQueue()
             .context("Metal could not create Home's presentation queue")?;
+        let (render_copy, try_fullscreen_opacity) =
+            match std::env::var("LIMEN_HOME_PRESENTATION").as_deref() {
+                Err(std::env::VarError::NotPresent) | Ok("blit") => (None, false),
+                Ok("render") => (Some(RenderCopy::new(&device)?), false),
+                Ok("render-opaque") => (Some(RenderCopy::new(&device)?), true),
+                other => bail!("invalid LIMEN_HOME_PRESENTATION: {other:?}"),
+            };
         layer.setDevice(Some(&device));
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        layer.setFramebufferOnly(false);
+        layer.setFramebufferOnly(render_copy.is_some());
         layer.setMaximumDrawableCount(3);
         layer.as_super().setHidden(true);
         // The backing view owns an empty background. The one guest Metal
@@ -880,6 +957,11 @@ impl HomePresentationHost {
             cursor_layer,
             device,
             queue,
+            render_copy,
+            scaled_copy: RefCell::new(None),
+            picture_in_picture: Cell::new(false),
+            copy_size: Cell::new((u32::from(display.width), u32::from(display.height))),
+            try_fullscreen_opacity,
             session: RefCell::new(None),
             cursor: RefCell::new(CursorVisual::default()),
             source_size: Cell::new((u32::from(display.width), u32::from(display.height))),
@@ -893,6 +975,13 @@ impl HomePresentationHost {
             telemetry_started: Cell::new(None),
             rate_warning: RefCell::new(None),
             displayed: Arc::default(),
+            submitted: Cell::new(0),
+            pacer: limen_app::frame_pacing::enabled(
+                std::env::var("LIMEN_HOME_PACING").ok().as_deref(),
+            )
+            .then(|| RefCell::new(FramePacer::new())),
+            presented_frames: Arc::default(),
+            pacing_failed: Cell::new(false),
             resize_policy: Cell::new(display.resize_policy),
             display_mode_owned: Cell::new(None),
             resize_debouncer: RefCell::new(ResizeDebouncer::default()),
@@ -904,6 +993,7 @@ impl HomePresentationHost {
             host_suspended: Cell::new(false),
             stats_layer,
             stats: RefCell::new(FrameStats::default()),
+            app_windows: app_window_host::AppWindowHost::default(),
         };
         host.update_display(display);
         Ok(host)
@@ -923,15 +1013,68 @@ impl HomePresentationHost {
                 RetinaScale::Standard => 1.0,
                 RetinaScale::Retina => 2.0,
             });
-            self.set_scanout_size(u32::from(display.width), u32::from(display.height));
+            let size = (u32::from(display.width), u32::from(display.height));
+            self.set_scanout_size(size, size);
         }
     }
 
-    fn set_scanout_size(&self, width: u32, height: u32) {
-        self.source_size.set((width, height));
-        self.layer
-            .setDrawableSize(CGSize::new(f64::from(width), f64::from(height)));
+    fn set_scanout_size(&self, guest: (u32, u32), copy: (u32, u32)) {
+        if let Some(pacer) = &self.pacer {
+            pacer.borrow_mut().reset();
+        }
+        self.source_size.set(guest);
+        self.copy_size.set(copy);
         self.layout_viewport();
+    }
+
+    /// Drawable pixels for a guest copy: the copy itself, or the window's
+    /// pixel size in Picture in Picture.
+    fn drawable_target(&self, copy: (u32, u32)) -> (u32, u32) {
+        if !self.picture_in_picture.get() || self.scaled_copy.borrow().is_none() {
+            return copy;
+        }
+        let viewport = self.view.ivars().viewport.get();
+        let scale = self.view.window().map_or(1.0, |w| w.backingScaleFactor());
+        limen_app::picture_in_picture::drawable_size(viewport.width, viewport.height, scale, copy)
+    }
+
+    /// Picture in Picture keeps the guest mode and scales on the Mac side.
+    pub(crate) fn set_picture_in_picture(&self, enabled: bool) {
+        if self.picture_in_picture.replace(enabled) == enabled {
+            return;
+        }
+        self.view.ivars().absolute_only.set(enabled);
+        if enabled {
+            self.view.release_pointer();
+        }
+        if enabled && self.scaled_copy.borrow().is_none() {
+            match ScaledCopy::new(&self.device) {
+                Ok(copy) => *self.scaled_copy.borrow_mut() = Some(copy),
+                Err(error) => eprintln!("Picture in Picture scales in the compositor: {error:#}"),
+            }
+        }
+        self.resize_debouncer.borrow_mut().reset();
+        if let Some(pacer) = &self.pacer {
+            pacer.borrow_mut().reset();
+        }
+        self.layout_viewport();
+    }
+
+    pub(crate) fn has_session(&self) -> bool {
+        self.session.borrow().is_some()
+    }
+
+    pub(crate) fn pointer_captured(&self) -> bool {
+        self.view.ivars().pointer_captured.get()
+    }
+
+    /// Guest size, for Picture in Picture's window aspect.
+    pub(crate) fn guest_size(&self) -> (u32, u32) {
+        self.source_size.get()
+    }
+
+    fn drawable_size((width, height): (u32, u32)) -> CGSize {
+        CGSize::new(f64::from(width), f64::from(height))
     }
 
     /// Fit the COMPLETE guest image in the view. Resize and fullscreen share
@@ -968,6 +1111,11 @@ impl HomePresentationHost {
     /// actually completed on the GPU. The readback happens once per drag,
     /// never on each presented game frame.
     fn capture_resize_snapshot(&self) -> Result<()> {
+        // The experimental render-only drawable cannot be read back. Resize
+        // continues without a frozen image in that arm.
+        if self.render_copy.is_some() {
+            return Ok(());
+        }
         let drawable = self.last_drawable.borrow().as_ref().cloned();
         let Some(drawable) = drawable else {
             return Ok(());
@@ -1101,7 +1249,8 @@ impl HomePresentationHost {
     // Infallible since broker hiccups retry; callers keep `?`.
     #[allow(clippy::unnecessary_wraps)]
     fn sync_guest_resize(&self) -> Result<()> {
-        if self.resize_policy.get() != ResizePolicy::FollowWindow
+        if self.picture_in_picture.get()
+            || self.resize_policy.get() != ResizePolicy::FollowWindow
             || self.display_mode_owned.get() != Some(false)
         {
             self.resize_debouncer.borrow_mut().reset();
@@ -1148,7 +1297,8 @@ impl HomePresentationHost {
     fn layout_viewport(&self) {
         let bounds = self.view.bounds();
         let (width, height) = self.source_size.get();
-        let policy = if self.display_mode_owned.get() == Some(true) {
+        let policy = if self.display_mode_owned.get() == Some(true) || self.picture_in_picture.get()
+        {
             ResizePolicy::FollowWindow
         } else {
             self.resize_policy.get()
@@ -1169,16 +1319,28 @@ impl HomePresentationHost {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         self.layer.setContentsScale(scale);
-        self.layer.setFrame(CGRect::new(
-            CGPoint::new(v.x, v.y),
-            CGSize::new(v.width, v.height),
-        ));
-        self.resize_snapshot_layer.setFrame(CGRect::new(
-            CGPoint::new(v.x, v.y),
-            CGSize::new(v.width, v.height),
-        ));
+        let layer_frame = CGRect::new(CGPoint::new(v.x, v.y), CGSize::new(v.width, v.height));
+        self.layer.setFrame(layer_frame);
+        self.resize_snapshot_layer.setFrame(layer_frame);
+        if self.try_fullscreen_opacity {
+            // Keep the same colorspace, geometry and input mapping in both
+            // render arms. Letterboxing or window chrome disqualifies this arm.
+            let fills_fullscreen = self.view.window().is_some_and(|window| {
+                window.styleMask().contains(NSWindowStyleMask::FullScreen)
+                    && window.screen().is_some_and(|screen| {
+                        let rect = self.view.convertRect_toView(layer_frame, None);
+                        window.convertRectToScreen(rect) == screen.frame()
+                    })
+            });
+            self.layer.as_super().setOpaque(fills_fullscreen);
+        }
         CATransaction::commit();
         self.view.set_viewport(v);
+        // The viewport sets Picture in Picture's drawable size.
+        let drawable = Self::drawable_size(self.drawable_target(self.copy_size.get()));
+        if self.layer.drawableSize() != drawable {
+            self.layer.setDrawableSize(drawable);
+        }
         self.update_native_cursor();
         self.update_cursor_geometry();
     }
@@ -1265,19 +1427,33 @@ impl HomePresentationHost {
         self.update_cursor_geometry();
     }
 
-    /// Publish only visibility transitions. The guest continues running while
-    /// minimized/hidden; the VMM merely skips presentation-only copies.
-    // Infallible since a failed send retries; callers keep `?`.
-    #[allow(clippy::unnecessary_wraps)]
-    pub(crate) fn sync_host_visibility(&self) -> Result<bool> {
-        let visible = !self.host_suspended.get()
+    fn window_visible(&self) -> bool {
+        !self.host_suspended.get()
             && self.view.window().is_some_and(|window| {
                 window.isVisible()
                     && !window.isMiniaturized()
-                    && window
+                    && (window
                         .occlusionState()
                         .contains(NSWindowOcclusionState::Visible)
-            });
+                        || self.app_windows.revealing_home())
+            })
+    }
+
+    pub(crate) fn visible_for_background_pacing(&self) -> bool {
+        self.session.borrow().is_none()
+            || self.app_windows.has_native_windows()
+            || (self.window_visible()
+                && self
+                    .view
+                    .window()
+                    .is_some_and(|window| window.isOnActiveSpace()))
+    }
+
+    /// Publish only visibility transitions. The VMM skips presentation-only copies.
+    // Infallible since a failed send retries; callers keep `?`.
+    #[allow(clippy::unnecessary_wraps)]
+    pub(crate) fn sync_host_visibility(&self) -> Result<bool> {
+        let visible = self.window_visible();
         if self.host_visible.replace(visible) != visible
             && let Some(session) = self.session.borrow().as_ref()
         {
@@ -1358,7 +1534,7 @@ impl HomePresentationHost {
             .register_session(&session_id, &surfaces)
             .map_err(anyhow::Error::msg)
             .context("could not register Home's IOSurface pool")?;
-        let relay = PresentationRelay::new(client.clone())
+        let relay = PresentationRelay::new(client.clone(), &session_id)
             .map_err(anyhow::Error::msg)
             .context("could not create Home's private presentation relay")?;
         let mut slots = Vec::with_capacity(surfaces.len());
@@ -1367,6 +1543,8 @@ impl HomePresentationHost {
             slots.push(HomeSlot { surface, texture });
         }
         self.view.attach_session(client.clone(), session_id.clone());
+        self.app_windows
+            .begin(display.app_windows, client.clone(), session_id.clone());
         *self.session.borrow_mut() = Some(HomeSession {
             client,
             _relay: relay.clone(),
@@ -1401,6 +1579,7 @@ impl HomePresentationHost {
         self.last_view_resize_at.set(None);
         self.snapshot_ready_since.set(None);
         self.mode_warning.borrow_mut().take();
+        self.app_windows.end();
         self.view.detach_session();
         if let Some(session) = self.session.borrow_mut().take()
             && let Err(error) = session.client.unregister_session(&session.session_id)
@@ -1409,6 +1588,94 @@ impl HomePresentationHost {
         }
         self.clear_cursor();
         self.layer.as_super().setHidden(true);
+    }
+
+    /// Exported guest windows: match Mac windows to the report, present
+    /// ready frames and return requests for the guest. Off does nothing.
+    pub(crate) fn sync_app_windows(
+        &self,
+        report: Option<&limen_protocol::WindowReport>,
+    ) -> Result<Vec<limen_protocol::WindowRequest>> {
+        if !self.app_windows.active() {
+            return Ok(Vec::new());
+        }
+        let home = self.view.window();
+        // Popped-out windows open over their place on the guest image.
+        let desktop = home.as_deref().map(|window| {
+            let rect =
+                window.convertRectToScreen(self.view.convertRect_toView(self.layer.frame(), None));
+            limen_app::app_window_handoff::ScreenRect {
+                x: rect.origin.x,
+                y: rect.origin.y,
+                width: rect.size.width,
+                height: rect.size.height,
+            }
+        });
+        self.app_windows
+            .set_desktop_rect(desktop.filter(|rect| rect.width > 0.0 && rect.height > 0.0));
+        let requests = self.app_windows.sync(
+            self.view.mtm(),
+            &self.device,
+            report,
+            self.source_size.get(),
+            self.pixels_per_point.get(),
+            home.as_deref(),
+            // A transparent window never reports a presented drawable.
+            self.submitted.get(),
+        );
+        if self.app_windows.take_release_home_input() {
+            self.view.release_held_input();
+        }
+        self.app_windows.present(&self.queue)?;
+        // A returning Home takes frames before the guest is asked to repaint.
+        self.sync_host_visibility()?;
+        Ok(requests)
+    }
+
+    /// Shared folders, for Finder files dropped on app windows.
+    pub(crate) fn set_shared_folders(&self, folders: &[limen_core::SharedFolder]) {
+        self.app_windows.set_shared_folders(folders);
+    }
+
+    /// Guest windows for the Pop Out and Pop Back menus.
+    pub(crate) fn pop_windows(&self) -> Vec<limen_app::app_window_handoff::PopWindow> {
+        self.app_windows.pop_windows()
+    }
+
+    /// Window → Pop Out to Mac: the desktop window with focus.
+    pub(crate) fn focused_pop_out(&self) -> Option<String> {
+        self.app_windows.focused_pop_out()
+    }
+
+    pub(crate) fn pop_out(&self, id: &str) -> bool {
+        self.app_windows.pop_out(id)
+    }
+
+    pub(crate) fn pop_back(&self, id: &str) -> bool {
+        self.app_windows.pop_back(id)
+    }
+
+    /// View → Enter/Exit Always on Mac. False when this session can't
+    /// switch.
+    pub(crate) fn set_always_on_mac(&self, always: bool) -> bool {
+        self.app_windows
+            .set_always(always, self.view.window().as_deref())
+    }
+
+    pub(crate) fn always_on_mac(&self) -> bool {
+        self.app_windows.always()
+    }
+
+    pub(crate) fn can_switch_always_on_mac(&self) -> bool {
+        self.app_windows.can_switch()
+    }
+
+    /// View → Show Limen Desktop.
+    pub(crate) fn show_limen_desktop(&self) {
+        self.app_windows.request_desktop();
+        if let Some(window) = self.view.window() {
+            window.makeKeyAndOrderFront(None);
+        }
     }
 
     pub(crate) fn request_close(&self) {
@@ -1421,6 +1688,28 @@ impl HomePresentationHost {
 
     pub(crate) fn take_mode_warning(&self) -> Option<String> {
         self.mode_warning.borrow_mut().take()
+    }
+
+    /// The Mac display's highest refresh rate.
+    fn display_refresh_hz(&self) -> Option<u16> {
+        let screen = self
+            .view
+            .window()
+            .and_then(|window| window.screen())
+            .or_else(|| NSScreen::mainScreen(MainThreadMarker::from(&*self.view)))?;
+        u16::try_from(screen.maximumFramesPerSecond())
+            .ok()
+            .filter(|hz| *hz > 0)
+    }
+
+    /// Poll at the display's rate too, so a frame waits at most one refresh
+    /// for pickup and paced targets see it in time.
+    pub(crate) fn poll_hz(&self, guest_hz: u16) -> u16 {
+        if self.pacer.is_none() {
+            return guest_hz;
+        }
+        self.display_refresh_hz()
+            .map_or(guest_hz, |hz| hz.max(guest_hz))
     }
 
     pub(crate) fn refresh_hz(&self) -> u16 {
@@ -1496,8 +1785,7 @@ impl HomePresentationHost {
             && let Some(session) = self.session.borrow_mut().as_mut()
         {
             // A game may have changed the scanout without a host request.
-            // Reapply the player's current window size after ownership
-            // ends.
+            // Reapply the player's current window size after ownership ends.
             session.last_requested_size = (0, 0);
         }
         if owned != Some(false)
@@ -1532,19 +1820,6 @@ impl HomePresentationHost {
         {
             bail!("{error}");
         }
-        if session
-            .awaiting_mode_since
-            .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(5))
-        {
-            let warning = format!(
-                "Limen couldn’t switch to {} × {}. The desktop keeps its previous size, scaled to fit the window.",
-                session.last_requested_size.0, session.last_requested_size.1,
-            );
-            eprintln!("{warning}");
-            *self.mode_warning.borrow_mut() = Some(warning);
-            session.awaiting_mode_since = None;
-        }
-
         let (mut next_frame, cursor, cleared) =
             match session.client.poll_home_updates(&session.session_id) {
                 Ok(updates) => {
@@ -1556,6 +1831,24 @@ impl HomePresentationHost {
                     return Ok(());
                 }
             };
+        if let Some(pacer) = &self.pacer {
+            let mut pacer = pacer.borrow_mut();
+            if let Some(hz) = self.display_refresh_hz() {
+                pacer.set_refresh_interval(1.0 / f64::from(hz));
+            }
+            if let Ok(mut presented) = self.presented_frames.lock() {
+                for (frame, at) in presented.drain(..) {
+                    pacer.presented(&frame, at);
+                }
+            }
+            if cleared {
+                pacer.reset();
+            }
+            if pacer.failed() != self.pacing_failed.get() {
+                self.pacing_failed.set(pacer.failed());
+                eprintln!("LIMEN_HOME_PACING:failed={}", pacer.failed());
+            }
+        }
         if cleared {
             session.visibility.invalidate()?;
             self.layer.as_super().setHidden(true);
@@ -1596,8 +1889,12 @@ impl HomePresentationHost {
             let Some(slot) = session.slots.get(usize::from(frame.slot)) else {
                 bail!("presentation broker returned unknown slot {}", frame.slot);
             };
-            let size = (frame.frame.source_width, frame.frame.source_height);
+            let [guest_width, guest_height] = frame.frame.scanout_size();
+            let size = (guest_width, guest_height);
+            let copy_size = (frame.frame.source_width, frame.frame.source_height);
             let trace = trace_enabled("LIMEN_PRESENTATION_TRACE");
+            let trace_time = || trace.then(|| CACurrentMediaTime());
+            let received_at = trace_time();
             if trace {
                 // The slot owns this retained surface for the entire frame lifetime.
                 let surface_id = unsafe { IOSurfaceGetID(slot.surface.as_ptr()) };
@@ -1609,11 +1906,12 @@ impl HomePresentationHost {
             // A mode request is advisory. A game may choose another mode
             // before acknowledgement; keep displaying it instead of dropping
             // every frame while waiting for the desktop's requested size.
-            if size == session.last_requested_size {
-                session.awaiting_mode_since = None;
+            if self.source_size.get() != size || self.copy_size.get() != copy_size {
+                self.set_scanout_size(size, copy_size);
             }
-            if self.source_size.get() != size {
-                self.set_scanout_size(size.0, size.1);
+            let target = self.drawable_target(copy_size);
+            if self.layer.drawableSize() != Self::drawable_size(target) {
+                self.layer.setDrawableSize(Self::drawable_size(target));
             }
             if !host_visible {
                 // A hidden window has no useful drawable. Release completed
@@ -1627,6 +1925,7 @@ impl HomePresentationHost {
                 }
                 continue;
             }
+            let requested_drawable_at = trace_time();
             let Some(drawable) = self.layer.nextDrawable() else {
                 self.stats.borrow_mut().skipped();
                 if let Err(error) =
@@ -1638,9 +1937,9 @@ impl HomePresentationHost {
                 }
                 continue;
             };
+            let drawable_ready_at = trace_time();
             let destination = drawable.texture();
-            if destination.width() != frame.frame.source_width as usize
-                || destination.height() != frame.frame.source_height as usize
+            if destination.width() != target.0 as usize || destination.height() != target.1 as usize
             {
                 self.stats.borrow_mut().skipped();
                 if let Err(error) =
@@ -1656,31 +1955,18 @@ impl HomePresentationHost {
                 .queue
                 .commandBuffer()
                 .context("Metal could not create Home's presentation command buffer")?;
-            let encoder = command_buffer
-                .blitCommandEncoder()
-                .context("Metal could not create Home's presentation blit encoder")?;
-            unsafe {
-                encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+            match self.scaled_copy.borrow().as_ref() {
+                Some(scaled) if target != copy_size => {
+                    scaled.encode(&command_buffer, &slot.texture, &destination, &frame.frame)?;
+                }
+                _ => encode_drawable_copy(
+                    self.render_copy.as_ref(),
+                    &command_buffer,
                     &slot.texture,
-                    0,
-                    0,
-                    MTLOrigin {
-                        x: frame.frame.source_x as usize,
-                        y: frame.frame.source_y as usize,
-                        z: 0,
-                    },
-                    MTLSize {
-                        width: frame.frame.source_width as usize,
-                        height: frame.frame.source_height as usize,
-                        depth: 1,
-                    },
                     &destination,
-                    0,
-                    0,
-                    MTLOrigin { x: 0, y: 0, z: 0 },
-                );
+                    &frame.frame,
+                )?,
             }
-            encoder.endEncoding();
 
             let client = session.client.clone();
             let session_id = session.session_id.clone();
@@ -1737,18 +2023,36 @@ impl HomePresentationHost {
             unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
             let metal_drawable: &ProtocolObject<dyn MTLDrawable> =
                 ProtocolObject::from_ref(&*drawable);
+            let paced = self.pacer.as_ref().map(|pacer| {
+                let mut pacer = pacer.borrow_mut();
+                let frame = pacer.plan(CACurrentMediaTime());
+                (frame, frame.present_at(&pacer))
+            });
             {
                 let displayed = Arc::clone(&self.displayed);
+                let feedback = paced.map(|(frame, _)| (frame, Arc::clone(&self.presented_frames)));
+                let trace_identity =
+                    trace.then(|| (session.session_id.clone(), frame.configuration_id.clone()));
                 let presented = RcBlock::new(
                     move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
                         let drawable = unsafe { drawable.as_ref() };
-                        if drawable.presentedTime() > 0.0 {
+                        let presented_at = drawable.presentedTime();
+                        if presented_at > 0.0 {
                             displayed.fetch_add(1, Ordering::Release);
                         }
-                        if trace_enabled("LIMEN_PRESENTED_TIMING_TRACE") {
+                        if let Some((frame, queue)) = &feedback
+                            && let Ok(mut queue) = queue.lock()
+                        {
+                            queue.push((*frame, presented_at));
+                        }
+                        if let Some((session, configuration)) = &trace_identity {
+                            let callback_at = CACurrentMediaTime();
                             eprintln!(
-                                "Home drawable presented: slot={slot_id}, generation={generation}, time={:.9}",
-                                drawable.presentedTime()
+                                "Home drawable presented: slot={slot_id}, generation={generation}, time={presented_at:.9}, session={session}, configuration={configuration}, callback={callback_at:.9}"
+                            );
+                        } else if trace_enabled("LIMEN_PRESENTED_TIMING_TRACE") {
+                            eprintln!(
+                                "Home drawable presented: slot={slot_id}, generation={generation}, time={presented_at:.9}"
                             );
                         }
                     },
@@ -1756,8 +2060,31 @@ impl HomePresentationHost {
                 unsafe { metal_drawable.addPresentedHandler(RcBlock::as_ptr(&presented)) };
             }
             *self.last_drawable.borrow_mut() = Some(drawable.clone());
-            command_buffer.presentDrawable(metal_drawable);
+            let target_at = paced.and_then(|(_, at)| at);
+            if let Some(at) = target_at {
+                command_buffer.presentDrawable_atTime(metal_drawable, at);
+            } else {
+                command_buffer.presentDrawable(metal_drawable);
+            }
+            let commit_at = trace_time();
             command_buffer.commit();
+            self.submitted.set(self.submitted.get() + 1);
+            if size == session.last_requested_size {
+                session.awaiting_mode_since = None;
+            }
+            if let (Some(received), Some(acquire), Some(acquired), Some(commit)) = (
+                received_at,
+                requested_drawable_at,
+                drawable_ready_at,
+                commit_at,
+            ) {
+                eprintln!(
+                    "Home frame submitted: session={}, configuration={}, slot={slot_id}, generation={generation}, received={received:.9}, acquire_start={acquire:.9}, acquire_end={acquired:.9}, commit={commit:.9}, target={:.9}",
+                    session.session_id,
+                    frame.configuration_id,
+                    target_at.unwrap_or(0.0),
+                );
+            }
             self.stats.borrow_mut().presented(std::time::Instant::now());
             let settled = self
                 .last_view_resize_at
@@ -1806,7 +2133,21 @@ impl HomePresentationHost {
             self.apply_cursor(cursor)?;
         }
         self.update_cursor_geometry();
+        self.report_resize_timeout(session);
         Ok(())
+    }
+
+    fn report_resize_timeout(&self, session: &mut HomeSession) {
+        if session
+            .awaiting_mode_since
+            .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(5))
+        {
+            let (width, height) = session.last_requested_size;
+            let warning = format!("Limen couldn’t switch to {width} × {height}.");
+            eprintln!("{warning}");
+            *self.mode_warning.borrow_mut() = Some(warning);
+            session.awaiting_mode_since = None;
+        }
     }
 
     fn apply_cursor(&self, event: CursorEvent) -> Result<()> {
@@ -1902,14 +2243,14 @@ impl HomePresentationHost {
             self.cursor_layer.setHidden(true);
             return;
         }
-        let drawable = self.layer.drawableSize();
-        if drawable.width <= 0.0 || drawable.height <= 0.0 {
+        let (width, height) = self.source_size.get();
+        if width == 0 || height == 0 {
             self.cursor_layer.setHidden(true);
             return;
         }
         let parent = self.layer.bounds();
-        let scale_x = parent.size.width / drawable.width;
-        let scale_y = parent.size.height / drawable.height;
+        let scale_x = parent.size.width / f64::from(width);
+        let scale_y = parent.size.height / f64::from(height);
         // virtio-gpu cursor positions are the image's top-left (the DRM cursor
         // plane's CRTC_X/Y); the hotspot only says where the pointer is in it.
         let left = f64::from(cursor.x);
@@ -2252,11 +2593,15 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
             && disk.file_name() == Some(std::ffi::OsStr::new("runtime-root.ext4")),
         "probe disk must be its own runtime-root.ext4 clone"
     );
-    let busy = limen_host_tools::env::command("pgrep")
-        .args(["-fl", "limen-vmm"])
-        .output()?;
+    // Creating Home's relay starts limen-vmm-service before the second check.
+    // Match the VM boot command so that the presentation broker is allowed.
+    let live_vm = || {
+        limen_host_tools::env::command("pgrep")
+            .args(["-fl", r"(^|/)limen-vmm(-cgl)? hvf-boot( |$)"])
+            .output()
+    };
     anyhow::ensure!(
-        busy.stdout.is_empty(),
+        live_vm()?.stdout.is_empty(),
         "another VM is running; leave it alone"
     );
     let storage = limen_host_tools::env::command("df")
@@ -2291,17 +2636,14 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
         .env("LIMEN_PRESENTATION_CONFIGURATION", &launch.configuration_id)
         .stdin(Stdio::null())
         .stderr(Stdio::piped());
+    anyhow::ensure!(
+        live_vm()?.stdout.is_empty(),
+        "another VM started during probe setup; leave it alone"
+    );
     let inheritance = launch
         .relay
         .prepare_child(&mut child_command)
         .map_err(anyhow::Error::msg)?;
-    let busy = limen_host_tools::env::command("pgrep")
-        .args(["-fl", "limen-vmm"])
-        .output()?;
-    anyhow::ensure!(
-        busy.stdout.is_empty(),
-        "another VM started during probe setup; leave it alone"
-    );
     let child = child_command.spawn();
     let restored = inheritance.restore();
     let mut child = child?;

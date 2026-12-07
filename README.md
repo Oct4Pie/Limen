@@ -12,7 +12,7 @@ separate virtual machine app.
 
 ## Requirements
 
-Limen needs a Mac with Apple silicon running macOS 26 or later, an internet
+Limen needs a Mac with Apple silicon running macOS 27 or later, an internet
 connection, and room for your games. [What you need](docs/GETTING_STARTED.md#what-you-need)
 has the details.
 

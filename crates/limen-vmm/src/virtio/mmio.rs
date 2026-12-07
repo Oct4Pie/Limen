@@ -7,6 +7,7 @@ use super::{irq::InterruptLine, queue::SplitQueue};
 const MAGIC_VALUE: u32 = 0x7472_6976;
 const VERSION: u32 = 2;
 const VENDOR_ID: u32 = 0x4153_5452;
+const VIRTIO_F_RING_EVENT_IDX: u64 = 1 << 29;
 const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 
 const STATUS_DRIVER_OK: u32 = 4;
@@ -44,11 +45,29 @@ pub(crate) struct MmioTransport {
     shared_memory_selector: u32,
 }
 
+pub(crate) fn event_idx_offered() -> bool {
+    std::env::var_os("LIMEN_VIRTIO_EVENT_IDX").is_some_and(|value| value == "1")
+}
+
 impl MmioTransport {
     pub(crate) fn new(device_id: u32, device_features: u64, queue_sizes: &[u16]) -> Self {
+        Self::with_event_suppression(device_id, device_features, queue_sizes, event_idx_offered())
+    }
+
+    fn with_event_suppression(
+        device_id: u32,
+        device_features: u64,
+        queue_sizes: &[u16],
+        event_suppression: bool,
+    ) -> Self {
+        let event_feature = if event_suppression {
+            VIRTIO_F_RING_EVENT_IDX
+        } else {
+            0
+        };
         Self {
             device_id,
-            device_features: device_features | VIRTIO_F_VERSION_1,
+            device_features: device_features | VIRTIO_F_VERSION_1 | event_feature,
             driver_features: 0,
             device_features_selector: 0,
             driver_features_selector: 0,
@@ -135,9 +154,17 @@ impl MmioTransport {
                 if value & self.status != self.status {
                     bail!("virtio driver attempted to clear status bits without resetting");
                 }
+                let previously_negotiated = self.status & STATUS_FEATURES_OK != 0;
                 self.status = value;
                 if value & STATUS_FEATURES_OK != 0 && !self.features_are_valid() {
                     self.status &= !STATUS_FEATURES_OK;
+                }
+                if !previously_negotiated && self.status & STATUS_FEATURES_OK != 0 {
+                    let event_idx = self.feature_negotiated(VIRTIO_F_RING_EVENT_IDX);
+                    let suppress_kicks = self.device_features & VIRTIO_F_RING_EVENT_IDX != 0;
+                    for queue in &mut self.queues {
+                        queue.set_notification_features(event_idx, suppress_kicks);
+                    }
                 }
             }
             0x080 => self.selected_queue_mut()?.set_descriptor_low(value)?,
@@ -285,6 +312,25 @@ mod tests {
         transport.write(0x020, 4, 1).unwrap();
         transport.write(0x070, 4, STATUS_FEATURES_OK).unwrap();
         assert_eq!(transport.read(0x070, 4).unwrap() & STATUS_FEATURES_OK, 0);
+    }
+
+    #[test]
+    fn event_idx_is_negotiated_only_when_offered_and_cleared_by_reset() {
+        let event = u32::try_from(VIRTIO_F_RING_EVENT_IDX).unwrap();
+        for enabled in [false, true] {
+            let mut transport = MmioTransport::with_event_suppression(2, 0, &[8], enabled);
+            assert_eq!(transport.read(0x010, 4).unwrap() & event != 0, enabled);
+            transport.write(0x020, 4, event).unwrap();
+            transport.write(0x024, 4, 1).unwrap();
+            transport.write(0x020, 4, 1).unwrap();
+            transport.write(0x070, 4, STATUS_FEATURES_OK).unwrap();
+            assert_eq!(
+                transport.feature_negotiated(VIRTIO_F_RING_EVENT_IDX),
+                enabled
+            );
+            transport.write(0x070, 4, 0).unwrap();
+            assert!(!transport.feature_negotiated(VIRTIO_F_RING_EVENT_IDX));
+        }
     }
 
     #[test]

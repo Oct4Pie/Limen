@@ -4,13 +4,37 @@ use crate::bundle_resources::BundleResources;
 use crate::settings_resources::{HostResources, choices};
 use anyhow::{Context, Result, bail};
 use limen_core::{
-    AppPreferences, ClipboardSharing, FexCachePolicy, GraphicsCatalogue, GraphicsOption,
-    GraphicsOptionValue, PreferencesStore, ResizePolicy, RetinaScale, resolve_graphics_preferences,
+    AppPreferences, AppWindowMode, ClipboardSharing, FexCachePolicy, GraphicsCatalogue,
+    GraphicsOption, GraphicsOptionValue, PreferencesStore, ResizePolicy, RetinaScale,
+    resolve_graphics_preferences,
 };
 use std::path::{Path, PathBuf};
 
 const DISPLAY_PRESETS: &[(u16, u16)] = &[(1280, 720), (1920, 1080), (2560, 1440)];
+const DISPLAY_SIZES: &[(u16, u16)] = &[
+    (1280, 720),
+    (1280, 800),
+    (1440, 900),
+    (1600, 900),
+    (1680, 1050),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1440),
+    (2560, 1600),
+    (2880, 1800),
+    (3200, 1800),
+    (3840, 2160),
+    (3840, 2400),
+    (5120, 2880),
+    (6016, 3384),
+];
 const REFRESH_PRESETS: &[u16] = &[30, 60, 120];
+/// Windows pop out one at a time in either mode. A saved Drag out to Mac
+/// shows as In Limen window.
+const APP_WINDOW_CHOICES: [(AppWindowMode, &str); 2] = [
+    (AppWindowMode::Off, "In Limen window"),
+    (AppWindowMode::Always, "Always on Mac"),
+];
 pub const API_FAMILIES: [limen_core::GraphicsApiFamily; 7] = [
     limen_core::GraphicsApiFamily::D3d8,
     limen_core::GraphicsApiFamily::D3d9,
@@ -430,6 +454,7 @@ impl SettingsModel {
             "desktop": Self::desktop_labels(), "visible_desktop_indices": self.desktop_choices(), "api_rows": api_rows, "options": options,
             "resolution": self.resolution_choice_labels(), "retina": Self::retina_scale_labels(),
             "fullscreen": Self::fullscreen_labels(), "resize": Self::resize_policy_labels(),
+            "app_windows": Self::app_window_labels(),
             "refresh_target": Self::refresh_target_labels(), "cpu_cores": self.cpu_labels(), "memory_mib": self.memory_labels(), "graphics_memory": self.graphics_memory_labels(), "resource_notice": self.resource_notice(), "disk_size": self.disk_size_choice_labels(),
             "network_audio_input": Self::enabled_labels(), "clipboard": Self::clipboard_labels(),
             "fex_cache": Self::fex_cache_policy_labels(), "game_logs": Self::game_log_labels(),
@@ -704,8 +729,9 @@ impl SettingsModel {
             Self::clipboard_labels()[self.selected_clipboard_index()],
             vm.shared_folders.len(),
             match vm.fex_cache_policy {
-                FexCachePolicy::Disabled => "off",
-                FexCachePolicy::EphemeralBounded => "on",
+                FexCachePolicy::Persistent => "on",
+                FexCachePolicy::Off => "off",
+                FexCachePolicy::EphemeralBounded => "boot-local",
             },
         )
     }
@@ -887,12 +913,37 @@ impl SettingsModel {
             .collect()
     }
 
+    fn native_display_size(&self) -> Option<(u16, u16)> {
+        let (width, height) = self.host.display_pixels?;
+        let (width, height) =
+            crate::desktop_geometry::align_guest_mode(u32::from(width), u32::from(height));
+        Some((u16::try_from(width).ok()?, u16::try_from(height).ok()?))
+    }
+
+    fn display_presets(&self) -> Vec<(u16, u16)> {
+        let Some((max_width, max_height)) = self.native_display_size() else {
+            return DISPLAY_PRESETS.to_vec();
+        };
+        let mut values: Vec<_> = DISPLAY_SIZES
+            .iter()
+            .copied()
+            .filter(|&(width, height)| width <= max_width && height <= max_height)
+            .collect();
+        if values.is_empty() {
+            values.push(DISPLAY_SIZES[0]);
+        }
+        if !values.contains(&(max_width, max_height)) {
+            values.push((max_width, max_height));
+        }
+        values
+    }
+
     fn resolution_choices(&self) -> Vec<(u16, u16)> {
         let saved = (
             self.preferences.display.width,
             self.preferences.display.height,
         );
-        let mut values = DISPLAY_PRESETS.to_vec();
+        let mut values = self.display_presets();
         if !values.contains(&saved) {
             values.push(saved);
         }
@@ -901,15 +952,19 @@ impl SettingsModel {
 
     #[must_use]
     pub fn resolution_choice_labels(&self) -> Vec<String> {
+        let presets = self.display_presets();
+        let native = self.native_display_size();
         self.resolution_choices()
             .iter()
-            .map(|(width, height)| {
-                let custom = if DISPLAY_PRESETS.contains(&(*width, *height)) {
+            .map(|&(width, height)| {
+                let note = if native == Some((width, height)) {
+                    " (This Display)"
+                } else if presets.contains(&(width, height)) {
                     ""
                 } else {
                     " (custom)"
                 };
-                format!("{width} × {height}{custom}")
+                format!("{width} × {height}{note}")
             })
             .collect()
     }
@@ -938,6 +993,11 @@ impl SettingsModel {
     }
 
     #[must_use]
+    pub fn app_window_labels() -> [&'static str; 2] {
+        APP_WINDOW_CHOICES.map(|(_, label)| label)
+    }
+
+    #[must_use]
     pub fn cpu_labels(&self) -> Vec<String> {
         self.cpu_choices().0
     }
@@ -962,9 +1022,14 @@ impl SettingsModel {
             .clone()
             .or_else(|| (!(1024..=maximum).contains(&saved)).then(|| saved.to_string()));
         let mut values: Vec<_> = (1024..=maximum).step_by(1024).collect();
-        if maximum >= 1024 && !values.contains(&maximum) {
-            values.push(maximum);
+        // The Mac's own default is off the whole-GB grid on small Macs (3.5 GB
+        // on 8 GB), so offer it and the largest size explicitly.
+        for extra in [maximum, self.host.default_memory_mib()] {
+            if (1024..=maximum).contains(&extra) && !values.contains(&extra) {
+                values.push(extra);
+            }
         }
+        values.sort_unstable();
         let (mut labels, values, selected) = choices(values, saved, raw.as_deref());
         for (label, mib) in labels.iter_mut().zip(&values) {
             *label = crate::storage_capacity::memory_label(*mib);
@@ -1069,21 +1134,20 @@ impl SettingsModel {
 
     #[must_use]
     pub fn fex_cache_policy_labels() -> [&'static str; 2] {
-        ["Off (Recommended)", "On (256 MB, Cleared at Restart)"]
+        ["On", "Off"]
     }
 
     #[must_use]
     pub fn selected_resolution_index(&self) -> usize {
-        DISPLAY_PRESETS
+        let saved = (
+            self.preferences.display.width,
+            self.preferences.display.height,
+        );
+        let choices = self.resolution_choices();
+        choices
             .iter()
-            .position(|candidate| {
-                *candidate
-                    == (
-                        self.preferences.display.width,
-                        self.preferences.display.height,
-                    )
-            })
-            .unwrap_or(DISPLAY_PRESETS.len())
+            .position(|candidate| *candidate == saved)
+            .unwrap_or(choices.len().saturating_sub(1))
     }
 
     #[must_use]
@@ -1112,6 +1176,14 @@ impl SettingsModel {
         REFRESH_PRESETS
             .iter()
             .position(|candidate| *candidate == self.preferences.display.refresh_hz)
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn selected_app_window_index(&self) -> usize {
+        APP_WINDOW_CHOICES
+            .iter()
+            .position(|(mode, _)| *mode == self.preferences.display.app_windows)
             .unwrap_or(0)
     }
 
@@ -1217,10 +1289,8 @@ impl SettingsModel {
 
     #[must_use]
     pub fn selected_fex_cache_policy_index(&self) -> usize {
-        usize::from(matches!(
-            self.preferences.vm.fex_cache_policy,
-            FexCachePolicy::EphemeralBounded
-        ))
+        // The boot-local diagnostic isn't offered here; it also keeps a cache.
+        usize::from(self.preferences.vm.fex_cache_policy == FexCachePolicy::Off)
     }
 
     /// Current drawable-depth picker index, if the selected stack supports it.
@@ -1322,6 +1392,19 @@ impl SettingsModel {
         self.preferences.display.refresh_hz = *REFRESH_PRESETS
             .get(index)
             .context("selected refresh target is no longer available")?;
+        Ok(())
+    }
+
+    /// Select the app window preference for the next session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_app_window_mode(&mut self, index: usize) -> Result<()> {
+        self.preferences.display.app_windows = APP_WINDOW_CHOICES
+            .get(index)
+            .context("selected app window mode is no longer available")?
+            .0;
         Ok(())
     }
 
@@ -1581,8 +1664,8 @@ impl SettingsModel {
     /// Returns an error for an unavailable picker index.
     pub fn select_fex_cache_policy(&mut self, index: usize) -> Result<()> {
         self.preferences.vm.fex_cache_policy = match index {
-            0 => FexCachePolicy::Disabled,
-            1 => FexCachePolicy::EphemeralBounded,
+            0 => FexCachePolicy::Persistent,
+            1 => FexCachePolicy::Off,
             _ => bail!("selected FEX cache policy is no longer available"),
         };
         Ok(())
@@ -1643,7 +1726,7 @@ impl SettingsModel {
             let path = self.store.app_preferences_path();
             let root = path.parent().context("missing preferences root")?;
             let mut pref = crate::prepared_shaders::preferences(root)?;
-            pref.share_default = index == 0;
+            pref.decide(index == 0);
             return crate::prepared_shaders::save(root, &pref);
         }
         let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
@@ -1726,13 +1809,14 @@ impl SettingsModel {
 
     /// Move to the next supported initial guest resolution.
     pub fn cycle_resolution(&mut self) {
+        let presets = self.display_presets();
         let display = &mut self.preferences.display;
         let current = (display.width, display.height);
-        let next = DISPLAY_PRESETS
+        let next = presets
             .iter()
             .position(|candidate| *candidate == current)
-            .map_or(0, |index| (index + 1) % DISPLAY_PRESETS.len());
-        (display.width, display.height) = DISPLAY_PRESETS[next];
+            .map_or(0, |index| (index + 1) % presets.len());
+        (display.width, display.height) = presets[next];
     }
 
     pub fn toggle_retina_scale(&mut self) {
@@ -1956,7 +2040,7 @@ impl SettingsModel {
         self.prerelease.as_ref()?["sharing_disabled_reason"].as_str()
     }
 
-    fn selected_picker_indices(&self) -> [(&str, usize); 18] {
+    fn selected_picker_indices(&self) -> [(&str, usize); 19] {
         [
             ("desktop", self.selected_desktop_index()),
             ("resolution", self.selected_resolution_index()),
@@ -1964,6 +2048,7 @@ impl SettingsModel {
             ("fullscreen", self.selected_fullscreen_index()),
             ("resize", self.selected_resize_policy_index()),
             ("refresh", self.selected_refresh_target_index()),
+            ("app_windows", self.selected_app_window_index()),
             ("cpu_cores", self.selected_cpu_index()),
             ("memory_mib", self.selected_memory_index()),
             ("graphics_memory", self.selected_graphics_memory_index()),
@@ -2009,6 +2094,8 @@ fn fresh_preferences(
     let mut preferences = AppPreferences::default();
     preferences.vm.cpus = host.default_cpus();
     preferences.vm.memory_mib = host.default_memory_mib();
+    preferences.vm.disk_gib = host.default_disk_gib();
+    (preferences.display.width, preferences.display.height) = host.default_resolution();
     preferences.graphics.desktop = limen_core::DesktopProfile::ZinkVenusKosmickrisp;
     let restricted = prerelease
         .and_then(|policy| policy["api_stacks"].as_object())
@@ -2321,6 +2408,8 @@ mod tests {
         cores: 16,
         memory_mib: 65_536,
         gpu_working_set_mib: 49_152,
+        drive_gib: 1024,
+        display_pixels: None,
     };
 
     fn resource_model(root: &Path) -> SettingsModel {
@@ -2330,6 +2419,46 @@ mod tests {
             TEST_HOST,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn an_8_gb_mac_can_always_choose_its_default_memory() {
+        let directory = tempdir().unwrap();
+        let mut model = SettingsModel::open_with_host(
+            directory.path().to_owned(),
+            &default_catalogue_path().unwrap(),
+            HostResources {
+                cores: 8,
+                memory_mib: 8192,
+                gpu_working_set_mib: 5461,
+                drive_gib: 1024,
+                display_pixels: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(model.preferences().vm.memory_mib, 3584);
+        model.preferences.vm.memory_mib = 1024;
+        let (labels, values, _) = model.memory_choices();
+        assert_eq!(values, [1024, 2048, 3072, 3584, 4096]);
+        assert_eq!(labels[3], "3.5 GB");
+    }
+
+    #[test]
+    fn app_window_choice_defaults_off_and_round_trips_through_settings() {
+        let (mut model, root) = model();
+        assert_eq!(model.selected_app_window_index(), 0);
+        for index in [1, 0] {
+            model
+                .change_and_save(|model| model.select_app_window_mode(index))
+                .unwrap();
+            let reopened =
+                SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
+            assert_eq!(reopened.selected_app_window_index(), index);
+        }
+        assert!(model.select_app_window_mode(2).is_err());
+        assert_eq!(model.selected_app_window_index(), 0);
+        model.preferences.display.app_windows = AppWindowMode::DragOut;
+        assert_eq!(model.selected_app_window_index(), 0);
     }
 
     #[test]
@@ -2617,6 +2746,8 @@ mod tests {
             cores: 4,
             memory_mib: 8192,
             gpu_working_set_mib: 5461,
+            drive_gib: 1024,
+            display_pixels: None,
         };
         let open = |root: &Path| {
             SettingsModel::open_with_host(
@@ -2678,9 +2809,13 @@ mod tests {
             model.preferences().vm.game_logs,
             limen_core::GameLogs::Minimal
         );
+        assert_eq!(model.preferences().vm.disk_gib, 128);
         assert_eq!(
-            model.preferences().vm.disk_gib,
-            limen_core::DEFAULT_DISK_GIB
+            (
+                model.preferences().display.width,
+                model.preferences().display.height
+            ),
+            (1920, 1080)
         );
         model.save().unwrap();
         // The seed is written once; a later different host doesn't rewrite it.
@@ -2691,6 +2826,8 @@ mod tests {
                 cores: 8,
                 memory_mib: 16_384,
                 gpu_working_set_mib: 10_922,
+                drive_gib: 1024,
+                display_pixels: None,
             },
         )
         .unwrap();
@@ -2904,6 +3041,58 @@ mod tests {
     }
 
     #[test]
+    fn resolution_choices_reach_the_mac_display_native_size() {
+        let directory = tempdir().unwrap();
+        let mut model = SettingsModel::open_with_host(
+            directory.path().to_owned(),
+            &default_catalogue_path().unwrap(),
+            HostResources {
+                display_pixels: Some((3024, 1964)),
+                ..TEST_HOST
+            },
+        )
+        .unwrap();
+        let labels = model.resolution_choice_labels();
+        assert_eq!(labels.first().unwrap(), "1280 × 720");
+        assert_eq!(labels.last().unwrap(), "3024 × 1964 (This Display)");
+        assert!(labels.contains(&"2880 × 1800".to_owned()));
+        assert!(!labels.iter().any(|label| label.starts_with("3200 × 1800")));
+        model.select_resolution(labels.len() - 1).unwrap();
+        assert_eq!(
+            (
+                model.preferences.display.width,
+                model.preferences.display.height
+            ),
+            (3024, 1964)
+        );
+        assert_eq!(model.selected_resolution_index(), labels.len() - 1);
+        model.cycle_resolution();
+        assert_eq!(
+            model.resolution_choice_labels()[model.selected_resolution_index()],
+            "1280 × 720"
+        );
+    }
+
+    #[test]
+    fn a_native_size_off_the_guest_grid_is_aligned() {
+        let directory = tempdir().unwrap();
+        let model = SettingsModel::open_with_host(
+            directory.path().to_owned(),
+            &default_catalogue_path().unwrap(),
+            HostResources {
+                cores: 8,
+                display_pixels: Some((1366, 769)),
+                ..TEST_HOST
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            model.resolution_choice_labels(),
+            ["1280 × 720", "1360 × 768 (This Display)"]
+        );
+    }
+
+    #[test]
     fn audit_custom_resolution_and_disk_choices_are_exact_and_persist() {
         let (mut model, root) = model();
         model.preferences.display.width = 1600;
@@ -3035,7 +3224,7 @@ mod tests {
         );
         assert!(
             model
-                .change_and_save(|model| model.select_fex_cache_policy(1))
+                .change_and_save(|model| model.select_fex_cache_policy(0))
                 .is_err()
         );
         assert!(
@@ -3365,39 +3554,51 @@ mod tests {
 
     #[test]
     fn compatibility_option_products_preserve_routes_and_host_lanes() {
-        fn walk(model: &mut SettingsModel, depth: usize) -> usize {
-            let options = model.graphics_option_settings().unwrap();
-            if depth == options.len() {
-                let stack = model.selected_graphics_stack().unwrap();
-                resolve_graphics_preferences(&model.catalogue, model.preferences(), None).unwrap();
-                crate::vm_service::validate_desktop_stack(
-                    model.preferences(),
-                    stack,
-                    &model.catalogue,
-                )
+        fn check(model: &SettingsModel) -> usize {
+            let stack = model.selected_graphics_stack().unwrap();
+            resolve_graphics_preferences(&model.catalogue, model.preferences(), None).unwrap();
+            crate::vm_service::validate_desktop_stack(model.preferences(), stack, &model.catalogue)
                 .unwrap();
-                limen_core::resolve_session_host_vulkan_lane(
-                    &model.catalogue,
-                    model.preferences(),
-                    stack,
-                )
-                .unwrap();
-                return 1;
-            }
-            let option = &options[depth];
-            if !option.supported {
-                return walk(model, depth + 1);
-            }
+            limen_core::resolve_session_host_vulkan_lane(
+                &model.catalogue,
+                model.preferences(),
+                stack,
+            )
+            .unwrap();
+            1
+        }
+        // Every pair of option values on every route: any two options that
+        // conflict show up, without walking the full product of all options.
+        fn option_pairs(model: &mut SettingsModel) -> usize {
+            let options: Vec<_> = model
+                .graphics_option_settings()
+                .unwrap()
+                .into_iter()
+                .filter(|option| option.supported)
+                .map(|option| (option.id, option.values.len()))
+                .collect();
             let before = model.preferences.clone();
-            let mut count = 0;
-            for choice in 0..option.values.len() {
-                model.select_graphics_option(&option.id, choice).unwrap();
-                assert_eq!(
-                    model.preferences.graphics.api_stacks,
-                    before.graphics.api_stacks
-                );
-                count += walk(model, depth + 1);
+            let mut count = check(model);
+            let mut select = |model: &mut SettingsModel, choices: &[(&str, usize)]| {
+                for &(id, choice) in choices {
+                    model.select_graphics_option(id, choice).unwrap();
+                    assert_eq!(
+                        model.preferences.graphics.api_stacks,
+                        before.graphics.api_stacks
+                    );
+                }
+                count += check(model);
                 model.preferences = before.clone();
+            };
+            for (first, (a, a_values)) in options.iter().enumerate() {
+                for a_choice in 0..*a_values {
+                    select(model, &[(a, a_choice)]);
+                    for (b, b_values) in &options[first + 1..] {
+                        for b_choice in 0..*b_values {
+                            select(model, &[(a, a_choice), (b, b_choice)]);
+                        }
+                    }
+                }
             }
             count
         }
@@ -3424,7 +3625,7 @@ mod tests {
                     model
                         .select_api_stack(limen_core::GraphicsApiFamily::D3d11, choice)
                         .unwrap();
-                    count += walk(&mut model, 0);
+                    count += option_pairs(&mut model);
                     model.preferences = before;
                 }
                 std::fs::remove_dir_all(root).unwrap();
@@ -3434,8 +3635,27 @@ mod tests {
         assert!(count >= 1000);
     }
 
+    /// `base`, plus each choice of one field and of every two fields.
+    fn value_pairs(sizes: &[usize], base: &[usize]) -> Vec<Vec<usize>> {
+        let mut combinations = vec![base.to_vec()];
+        for first in 0..sizes.len() {
+            for second in first + 1..sizes.len() {
+                for a in 0..sizes[first] {
+                    for b in 0..sizes[second] {
+                        let mut combination = base.to_vec();
+                        combination[first] = a;
+                        combination[second] = b;
+                        combinations.push(combination);
+                    }
+                }
+            }
+        }
+        combinations
+    }
+
     #[test]
     fn non_graphics_picker_product_round_trips_for_each_desktop() {
+        const INPUT: usize = 9;
         type Selector = fn(&mut SettingsModel, usize) -> Result<()>;
         let fields: &[(usize, Selector)] = &[
             (
@@ -3491,20 +3711,24 @@ mod tests {
         ];
         let count = fields.iter().map(|(count, _)| count).product::<usize>();
         assert_eq!(count, 165_888);
+        // Every pair of values across two pickers, others at a valid base:
+        // pickers that conflict show up without walking all 165,888 products.
+        let mut base = vec![0; fields.len()];
+        base[INPUT] = 1;
+        let sizes: Vec<_> = fields.iter().map(|(size, _)| *size).collect();
+        let combinations = value_pairs(&sizes, &base);
         for desktop in 1..=3 {
             let (mut model, _) = model();
             model.switch_desktop_profile(desktop).unwrap();
-            for combination in 0..count {
-                let mut remaining = combination;
-                for (field, (size, select)) in fields.iter().enumerate() {
-                    if field == 9 && remaining % size == 0 {
+            for combination in &combinations {
+                for (field, (&choice, (_, select))) in combination.iter().zip(fields).enumerate() {
+                    if field == INPUT && choice == 0 {
                         // Rejected UI value still gets schema round-trip coverage.
                         assert!(select(&mut model, 0).is_err());
                         model.preferences.vm.input = false;
                     } else {
-                        select(&mut model, remaining % size).unwrap();
+                        select(&mut model, choice).unwrap();
                     }
-                    remaining /= size;
                 }
                 model.preferences().validate().unwrap();
                 let validation = crate::vm_service::validate_desktop_stack(
@@ -4114,24 +4338,28 @@ mod tests {
     }
 
     #[test]
-    fn only_options_a_running_vm_cannot_pick_up_ask_for_a_restart() {
+    fn no_graphics_option_waits_for_a_restart() {
+        // Frame buffering is Home's own Metal layer and changes live; the
+        // others reach each newly started app.
         let (mut model, _root) = model();
         let previous = model.preferences().clone();
         model
             .select_graphics_option("d3d12-feature-level-12", 0)
             .unwrap();
         model.select_graphics_option("reported-gpu", 1).unwrap();
+        model.select_graphics_option("drawable-count", 0).unwrap();
         assert!(
             model
                 .restart_required_changes(&previous)
                 .unwrap()
                 .is_empty()
         );
-        let previous = model.preferences().clone();
-        model.select_graphics_option("drawable-count", 0).unwrap();
-        assert_eq!(
-            model.restart_required_changes(&previous).unwrap(),
-            ["Frame buffering"]
+        assert!(
+            model
+                .graphics_option_settings()
+                .unwrap()
+                .iter()
+                .all(|option| !option.restart_required)
         );
     }
 
@@ -4244,10 +4472,7 @@ mod tests {
         );
         assert!(restored.display.fullscreen);
         assert_eq!(restored.display.refresh_hz, 120);
-        assert_eq!(
-            restored.vm.fex_cache_policy,
-            FexCachePolicy::EphemeralBounded
-        );
+        assert_eq!(restored.vm.fex_cache_policy, FexCachePolicy::Off);
         assert_eq!(restored.vm.clipboard, ClipboardSharing::Bidirectional);
         assert!(model.select_clipboard(4).is_err());
     }

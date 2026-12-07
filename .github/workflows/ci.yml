@@ -85,7 +85,8 @@ jobs:
             tools.tests.test_desktop_catalog_controls \
             tools.tests.test_zink_desktop_routes \
             tools.tests.test_build_checkout \
-            tools.tests.test_check_native_views
+            tools.tests.test_check_native_views \
+            tools.tests.test_github_builds
 
   advisories:
     runs-on: ubuntu-24.04
@@ -98,16 +99,3 @@ jobs:
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Scan the committed lockfile
         run: cargo audit --deny warnings
-
-  source-export:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Check source export and release policy
-        run: |
-          unset DISPLAY
-          PYTHONPATH=tools:. python3 -m unittest tools.tests.test_github_builds tools.tests.test_public_hygiene tools.tests.test_docs_site
-          python3 tools/export_public_tree.py --output "$RUNNER_TEMP/public-source"

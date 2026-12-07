@@ -103,7 +103,18 @@ pub struct FrameDescription {
     pub source_y: u32,
     pub source_width: u32,
     pub source_height: u32,
+    /// Original guest scanout size when the producer scaled into the pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_size: Option<[u32; 2]>,
     pub pixel_format: PixelFormat,
+}
+
+impl FrameDescription {
+    #[must_use]
+    pub fn scanout_size(&self) -> [u32; 2] {
+        self.guest_size
+            .unwrap_or([self.source_width, self.source_height])
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,6 +322,14 @@ fn validate_slot(slot: u8) -> Result<(), ProtocolError> {
 
 fn validate_frame(frame: &FrameDescription) -> Result<(), ProtocolError> {
     validate_dimensions(frame.width, frame.height)?;
+    if let Some([width, height]) = frame.guest_size {
+        validate_dimensions(width, height)?;
+        if width < frame.source_width || height < frame.source_height {
+            return Err(ProtocolError::Invalid(
+                "scaled frame exceeds the guest scanout",
+            ));
+        }
+    }
     if frame.source_width == 0 || frame.source_height == 0 {
         return Err(ProtocolError::Invalid(
             "frame source rectangle must be nonempty",
@@ -362,6 +381,7 @@ mod tests {
                     source_y: 0,
                     source_width: 1920,
                     source_height: 1080,
+                    guest_size: None,
                     pixel_format: PixelFormat::Bgra8Unorm,
                 },
             },
@@ -377,6 +397,31 @@ mod tests {
             read_message(&mut Cursor::new(bytes)).unwrap(),
             Some(message)
         );
+    }
+
+    #[test]
+    fn scaled_frame_keeps_guest_geometry_separate_from_the_copy() {
+        let mut message = frame_ready();
+        let MessageBody::FrameReady { frame, .. } = &mut message.body else {
+            unreachable!();
+        };
+        assert_eq!(frame.scanout_size(), [1920, 1080]);
+        frame.guest_size = Some([5120, 2880]);
+        assert_eq!(frame.scanout_size(), [5120, 2880]);
+        assert!(validate_frame(frame).is_ok());
+        let mut wire = Vec::new();
+        write_message(&mut wire, &message).unwrap();
+        assert_eq!(
+            read_message(&mut wire.as_slice()).unwrap().as_ref(),
+            Some(&message)
+        );
+        let MessageBody::FrameReady { frame, .. } = &mut message.body else {
+            unreachable!();
+        };
+        frame.guest_size = Some([MAX_DIMENSION + 1, 2880]);
+        assert!(validate_frame(frame).is_err());
+        frame.guest_size = Some([1280, 720]);
+        assert!(validate_frame(frame).is_err());
     }
 
     #[test]

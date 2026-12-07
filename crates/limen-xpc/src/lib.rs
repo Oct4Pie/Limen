@@ -7,6 +7,7 @@
 pub use limen_presentation_protocol::{
     FrameDescription, InputEvent, POINTER_BUTTON_COUNT, PixelFormat,
 };
+pub mod app_windows;
 mod event_pump;
 pub use event_pump::VmmEventPump;
 
@@ -338,6 +339,8 @@ mod mach_relay_tests {
 }
 use limen_presentation_protocol::{Message, MessageBody, validate_message};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::{
     cell::RefCell,
     ffi::{CString, c_char, c_void},
@@ -352,6 +355,8 @@ const VMM_SERVICE_NAME_C: &[u8] = b"dev.limen.vm.vmm-service\0";
 const MAX_CONFIGURATION_BYTES: usize = 512;
 const MAX_CURSOR_BYTES: usize = 64 * 64 * 4;
 const RELAY_SLOT_ENV: &str = "LIMEN_PRESENTATION_RELAY_SLOT";
+#[cfg(target_os = "macos")]
+const EVENT_WAKE_SLOT_ENV: &str = "LIMEN_PRESENTATION_EVENT_WAKE_SLOT";
 const RELAY_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 const RELAY_STATUS_STOPPED: i32 = 4;
 
@@ -360,6 +365,7 @@ mod broker_queue_tests {
     use super::RawVmmEvent;
 
     unsafe extern "C" {
+        fn limen_xpc_test_event_wake() -> i32;
         fn limen_xpc_test_event_queue(
             events: *const RawVmmEvent,
             count: usize,
@@ -368,6 +374,11 @@ mod broker_queue_tests {
             capacity: usize,
             drained_count: *mut usize,
         ) -> i32;
+    }
+
+    #[test]
+    fn wake_readiness_tracks_the_entire_queue_and_closes_cleanly() {
+        assert_eq!(unsafe { limen_xpc_test_event_wake() }, 0);
     }
 
     const KEY: u32 = 1;
@@ -562,6 +573,8 @@ struct RawFrame {
     source_y: u32,
     source_width: u32,
     source_height: u32,
+    guest_width: u32,
+    guest_height: u32,
 }
 
 #[repr(C)]
@@ -638,6 +651,34 @@ impl PresentationSurface {
         let raw = NonNull::new(raw).ok_or_else(|| "XPC returned a null IOSurface".to_owned())?;
         Ok(Self { raw, width, height })
     }
+}
+
+// A retained IOSurfaceRef; CoreFoundation reference counting is thread-safe.
+unsafe impl Send for PresentationSurface {}
+unsafe impl Sync for PresentationSurface {}
+
+impl PresentationSurface {
+    /// Another owned reference to the same `IOSurface`.
+    #[must_use]
+    pub fn retained(&self) -> Self {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            CFRetain(self.raw.as_ptr().cast_const());
+        }
+        Self {
+            raw: self.raw,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+type HomeWindowStreams = app_windows::WindowStreams<Arc<PresentationSurface>>;
+
+/// Home's exported-window registry, served to the VMM through the relay.
+pub fn home_window_streams() -> &'static Mutex<HomeWindowStreams> {
+    static STREAMS: std::sync::OnceLock<Mutex<HomeWindowStreams>> = std::sync::OnceLock::new();
+    STREAMS.get_or_init(Mutex::default)
 }
 
 impl Drop for PresentationSurface {
@@ -755,6 +796,8 @@ fn decode_ready_frame(
         source_y: raw.source_y,
         source_width: raw.source_width,
         source_height: raw.source_height,
+        guest_size: (raw.guest_width != 0 || raw.guest_height != 0)
+            .then_some([raw.guest_width, raw.guest_height]),
         pixel_format: PixelFormat::Bgra8Unorm,
     };
     validate_message(&Message {
@@ -851,6 +894,21 @@ enum RelayRequest {
     Clear {
         session_id: String,
     },
+    WindowStream {
+        stream: u32,
+    },
+    AcquireWindowSurface {
+        stream: u32,
+        generation: u32,
+        slot: u8,
+    },
+    WindowFrameReady {
+        stream: u32,
+        generation: u32,
+        resource: u32,
+        slot: u8,
+        sequence: u32,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -861,12 +919,16 @@ enum RelayResponse {
     Surface { width: u32, height: u32 },
     Available(bool),
     VmmEvent(Option<VmmEvent>),
+    WindowStream(Option<app_windows::WindowStreamState>),
+    WindowSlots(u32),
     Error(String),
 }
 
 struct RelayInner {
     raw: NonNull<c_void>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    #[cfg(target_os = "macos")]
+    event_wake: Option<OwnedFd>,
 }
 
 unsafe impl Send for RelayInner {}
@@ -939,12 +1001,36 @@ impl PresentationRelay {
     ///
     /// # Errors
     /// Reports an unsupported client, native port allocation or worker startup failure.
-    pub fn new(client: PresentationClient) -> Result<Self, String> {
+    pub fn new(client: PresentationClient, session_id: &str) -> Result<Self, String> {
         if !client.is_xpc() {
             return Err("a presentation relay must be backed by Home's XPC connection".to_owned());
         }
         #[cfg(target_os = "macos")]
         {
+            let event_wake = if std::env::var_os("LIMEN_DIAG_EVENT_WAKE").is_some_and(|v| v == "0")
+            {
+                None
+            } else {
+                let session = c_string(session_id, "session id")?;
+                let mut fd = -1;
+                let status = unsafe {
+                    limen_xpc_presentation_open_event_wake(
+                        client.raw(),
+                        session.as_ptr(),
+                        &raw mut fd,
+                    )
+                };
+                match status_result(status, "open presentation event notification") {
+                    Ok(()) => {
+                        // The broker client returns a new CLOEXEC read descriptor.
+                        Some(unsafe { OwnedFd::from_raw_fd(fd) })
+                    }
+                    Err(error) => {
+                        eprintln!("LIMEN_EVENT_WAKE {error}; child will poll the broker");
+                        None
+                    }
+                }
+            };
             let raw =
                 NonNull::new(unsafe { limen_mach_relay_server_create() }).ok_or_else(|| {
                     "could not create Home's private Mach presentation relay".to_owned()
@@ -966,18 +1052,19 @@ impl PresentationRelay {
                 inner: Arc::new(RelayInner {
                     raw,
                     worker: Mutex::new(Some(worker)),
+                    event_wake,
                 }),
             })
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = client;
+            let _ = (client, session_id);
             Err("Limen's presentation relay requires macOS".to_owned())
         }
     }
 
-    /// Install this relay in one unused registered-port slot for the duration
-    /// of a single child spawn and add only that slot index to the child env.
+    /// Install the relay and optional read-only event notification in unused
+    /// registered-port slots for the duration of one child spawn.
     ///
     /// # Errors
     /// Reports an unavailable port slot or a native inheritance setup failure.
@@ -985,11 +1072,19 @@ impl PresentationRelay {
         #[cfg(target_os = "macos")]
         {
             let mut slot = 0_u32;
+            let mut event_slot = u32::MAX;
+            let event_reader = self
+                .inner
+                .event_wake
+                .as_ref()
+                .map_or(-1, AsRawFd::as_raw_fd);
             let mut inheritance = std::ptr::null_mut();
             let status = unsafe {
                 limen_mach_relay_install_for_spawn(
                     self.inner.raw.as_ptr(),
+                    event_reader,
                     &raw mut slot,
+                    &raw mut event_slot,
                     &raw mut inheritance,
                 )
             };
@@ -998,6 +1093,16 @@ impl PresentationRelay {
                 "presentation inheritance returned a null restore token".to_owned()
             })?;
             command.env(RELAY_SLOT_ENV, slot.to_string());
+            if event_slot == u32::MAX {
+                command.env_remove(EVENT_WAKE_SLOT_ENV);
+                if event_reader >= 0 {
+                    eprintln!(
+                        "LIMEN_EVENT_WAKE could not pass notification pipe; child will poll the broker"
+                    );
+                }
+            } else {
+                command.env(EVENT_WAKE_SLOT_ENV, event_slot.to_string());
+            }
             Ok(PresentationSpawnGuard { raw: Some(raw) })
         }
         #[cfg(not(target_os = "macos"))]
@@ -1122,6 +1227,46 @@ fn dispatch_relay_request(
         RelayRequest::Clear { session_id } => client
             .clear_presentation(&session_id)
             .map(|()| (RelayResponse::Ready, None)),
+        RelayRequest::WindowStream { stream } => home_window_streams()
+            .lock()
+            .map_err(|_| "app window registry poisoned".to_owned())
+            .map(|streams| (RelayResponse::WindowStream(streams.state(stream)), None)),
+        RelayRequest::AcquireWindowSurface {
+            stream,
+            generation,
+            slot,
+        } => home_window_streams()
+            .lock()
+            .map_err(|_| "app window registry poisoned".to_owned())
+            .and_then(|streams| {
+                streams
+                    .surface(stream, generation, slot)
+                    .map_err(|rejection| rejection.to_string())
+            })
+            .map(|surface| {
+                (
+                    RelayResponse::Surface {
+                        width: surface.width(),
+                        height: surface.height(),
+                    },
+                    Some(surface.retained()),
+                )
+            }),
+        RelayRequest::WindowFrameReady {
+            stream,
+            generation,
+            resource,
+            slot,
+            sequence,
+        } => home_window_streams()
+            .lock()
+            .map_err(|_| "app window registry poisoned".to_owned())
+            .and_then(|mut streams| {
+                streams
+                    .frame_ready(stream, generation, resource, slot, sequence)
+                    .map_err(|rejection| rejection.to_string())
+            })
+            .map(|free| (RelayResponse::WindowSlots(free), None)),
     };
     result.unwrap_or_else(|error| (RelayResponse::Error(error), None))
 }
@@ -1438,6 +1583,7 @@ impl PresentationClient {
         let configuration = c_string(configuration_id, "configuration id")?;
         #[cfg(target_os = "macos")]
         let status = unsafe {
+            let [guest_width, guest_height] = frame.guest_size.unwrap_or([0, 0]);
             limen_xpc_presentation_frame_ready(
                 self.raw(),
                 session.as_ptr(),
@@ -1450,11 +1596,109 @@ impl PresentationClient {
                 frame.source_y,
                 frame.source_width,
                 frame.source_height,
+                guest_width,
+                guest_height,
             )
         };
         #[cfg(not(target_os = "macos"))]
         let status = -1;
         status_result(status, "publish presentation frame")
+    }
+
+    /// VMM side: Home's current binding and free slots for one exported window.
+    ///
+    /// # Errors
+    /// Reports a missing relay or a transport error.
+    pub fn window_stream(
+        &self,
+        stream: u32,
+    ) -> Result<Option<app_windows::WindowStreamState>, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let (response, surface) = self.relay_request(&RelayRequest::WindowStream { stream })?;
+            debug_assert!(surface.is_null());
+            match response {
+                RelayResponse::WindowStream(state) => Ok(state),
+                other => Err(format!("unexpected presentation relay response: {other:?}")),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = stream;
+            Err("Limen presentation requires macOS".to_owned())
+        }
+    }
+
+    /// VMM side: import one slot of an exported window's pool.
+    ///
+    /// # Errors
+    /// Reports a stale generation, unknown slot or transport error.
+    pub fn acquire_window_surface(
+        &self,
+        stream: u32,
+        generation: u32,
+        slot: u8,
+    ) -> Result<PresentationSurface, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let (response, raw) = self.relay_request(&RelayRequest::AcquireWindowSurface {
+                stream,
+                generation,
+                slot,
+            })?;
+            match response {
+                RelayResponse::Surface { width, height } if !raw.is_null() => unsafe {
+                    PresentationSurface::from_retained_raw(raw, width, height)
+                },
+                other => {
+                    if !raw.is_null() {
+                        unsafe { limen_xpc_release_surface(raw) };
+                    }
+                    Err(format!(
+                        "presentation relay returned {other:?} without a window surface"
+                    ))
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (stream, generation, slot);
+            Err("Limen presentation requires macOS".to_owned())
+        }
+    }
+
+    /// VMM side: a completed copy of `resource` is in `slot`. Returns Home's free mask.
+    ///
+    /// # Errors
+    /// Reports a rejected frame (stale, wrong resource, busy slot) or transport error.
+    pub fn window_frame_ready(
+        &self,
+        stream: u32,
+        generation: u32,
+        resource: u32,
+        slot: u8,
+        sequence: u32,
+    ) -> Result<u32, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let (response, surface) = self.relay_request(&RelayRequest::WindowFrameReady {
+                stream,
+                generation,
+                resource,
+                slot,
+                sequence,
+            })?;
+            debug_assert!(surface.is_null());
+            match response {
+                RelayResponse::WindowSlots(free) => Ok(free),
+                other => Err(format!("unexpected presentation relay response: {other:?}")),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (stream, generation, resource, slot, sequence);
+            Err("Limen presentation requires macOS".to_owned())
+        }
     }
 
     /// Receive the next completed frame, or `None` when no frame is pending.
@@ -2198,8 +2442,16 @@ unsafe extern "C" {
     fn limen_xpc_service_main() -> i32;
     fn limen_xpc_create_bgra_surface(width: u32, height: u32) -> *mut c_void;
     fn limen_xpc_release_surface(surface: *mut c_void);
+    fn CFRetain(object: *const c_void) -> *const c_void;
     fn limen_xpc_presentation_connect(service_name: *const c_char) -> *mut c_void;
     fn limen_xpc_presentation_disconnect(client: *mut c_void);
+    fn limen_xpc_presentation_open_event_wake(
+        client: *mut c_void,
+        session: *const c_char,
+        reader: *mut i32,
+    ) -> i32;
+    fn limen_xpc_event_wake_claim(fd: i32) -> i32;
+    fn limen_xpc_event_wake_wait(fd: i32) -> i32;
     fn limen_xpc_presentation_register(
         client: *mut c_void,
         session: *const c_char,
@@ -2234,6 +2486,8 @@ unsafe extern "C" {
         source_y: u32,
         source_width: u32,
         source_height: u32,
+        guest_width: u32,
+        guest_height: u32,
     ) -> i32;
     fn limen_xpc_presentation_poll_frame(
         client: *mut c_void,
@@ -2320,9 +2574,12 @@ unsafe extern "C" {
     fn limen_mach_relay_server_destroy(server: *mut c_void);
     fn limen_mach_relay_install_for_spawn(
         server: *mut c_void,
+        event_reader: i32,
         slot: *mut u32,
+        event_slot: *mut u32,
         inheritance: *mut *mut c_void,
     ) -> i32;
+    fn limen_mach_relay_event_wake_connect(slot: u32) -> i32;
     fn limen_mach_relay_restore_after_spawn(inheritance: *mut c_void) -> i32;
     fn limen_mach_relay_client_connect(slot: u32) -> *mut c_void;
     fn limen_mach_relay_client_disconnect(client: *mut c_void);

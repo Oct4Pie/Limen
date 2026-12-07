@@ -254,8 +254,8 @@ impl SettingsForm {
         row
     }
 
-    /// A size the player types, with arrows and a unit menu, right-aligned
-    /// like the other controls. The caller sets targets, actions and limits.
+    /// A size the player types, with arrows and a unit menu, right-aligned like
+    /// the other controls. The caller sets targets, actions and limits.
     pub fn size(
         &self,
         group: &NSView,

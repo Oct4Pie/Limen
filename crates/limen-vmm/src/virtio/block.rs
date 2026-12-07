@@ -1244,6 +1244,47 @@ mod tests {
         assert_eq!(memory.0[0x5000], 0xff);
     }
 
+    #[test]
+    fn a_flush_resumes_requests_posted_without_a_kick() {
+        const AVAIL_EVENT: usize = 0x3000 + 4 + 8 * 8;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut device, mut memory) = fixture(&dir.path().join("disk"), VIRTIO_BLK_T_FLUSH);
+        device
+            .transport
+            .queue_mut(0)
+            .unwrap()
+            .set_notification_features(true, true);
+        device.flush_in_background(Box::new(|| {})).unwrap();
+        device.process_queue(0, &mut memory).unwrap();
+        assert!(device.flushing.is_some());
+        assert_eq!(used_count(&memory), 0);
+
+        // The driver posts a descriptor while avail_event suppresses its kick.
+        let event = u16::from_le_bytes(memory.0[AVAIL_EVENT..AVAIL_EVENT + 2].try_into().unwrap());
+        assert_eq!(event, u16::MAX);
+        memory.write(0x4100, &99_u32.to_le_bytes()).unwrap();
+        memory.write(0x5001, &[0xff]).unwrap();
+        describe(&mut memory, 2, 0x4100, 16, 1, 3);
+        describe(&mut memory, 3, 0x5001, 1, 2, 0);
+        memory.write(0x2006, &2_u16.to_le_bytes()).unwrap();
+        memory.write(0x2002, &2_u16.to_le_bytes()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while used_count(&memory) < 2 {
+            assert!(Instant::now() < deadline, "flush did not resume the queue");
+            device.service_pending_work(&mut memory).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            &memory.0[0x5000..0x5002],
+            &[VIRTIO_BLK_S_OK, VIRTIO_BLK_S_UNSUPP]
+        );
+        assert_eq!(
+            &memory.0[AVAIL_EVENT..AVAIL_EVENT + 2],
+            &2_u16.to_le_bytes()
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn punched_hole_reads_zeros_and_releases_space() {

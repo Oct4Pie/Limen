@@ -6,11 +6,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/fileport.h>
 
 // Limen's per-launch parent/child rendezvous. The parent temporarily places
-// one send right in an otherwise-unused registered-port slot while spawning the
-// VMM, then immediately restores its original registered-port table. The child
-// receives only this capability; there is no global service name or IOSurface ID.
+// send rights in otherwise-unused registered-port slots while spawning the
+// VMM, then immediately restores its original registered-port table. There is
+// no global service name or IOSurface ID.
 
 enum {
     LIMEN_RELAY_OK = 0,
@@ -193,9 +194,11 @@ void limen_mach_relay_server_destroy(void *opaque) {
 }
 
 int limen_mach_relay_install_for_spawn(
-    void *opaque, uint32_t *slot_out, void **inheritance_out) {
+    void *opaque, int event_reader, uint32_t *slot_out, uint32_t *event_slot_out,
+    void **inheritance_out) {
     RelayServer *server = (RelayServer *)opaque;
-    if (server == NULL || slot_out == NULL || inheritance_out == NULL) {
+    if (server == NULL || slot_out == NULL || event_slot_out == NULL ||
+        inheritance_out == NULL) {
         return LIMEN_RELAY_INVALID_ARGUMENT;
     }
     mach_port_array_t current = NULL;
@@ -207,15 +210,25 @@ int limen_mach_relay_install_for_spawn(
         return LIMEN_RELAY_MACH_FAILURE;
     }
     uint32_t slot = UINT32_MAX;
+    uint32_t event_slot = UINT32_MAX;
     for (mach_msg_type_number_t i = 0; i < count; ++i) {
         if (current[i] == MACH_PORT_NULL) {
-            slot = i;
-            break;
+            if (slot == UINT32_MAX) {
+                slot = i;
+            } else if (event_reader >= 0) {
+                event_slot = i;
+                break;
+            }
         }
     }
     if (slot == UINT32_MAX) {
         release_port_array(current, count);
         return LIMEN_RELAY_NO_FREE_SLOT;
+    }
+    fileport_t event_port = FILEPORT_NULL;
+    if (event_slot != UINT32_MAX && fileport_makeport(event_reader, &event_port) < 0) {
+        event_slot = UINT32_MAX;
+        event_port = FILEPORT_NULL;
     }
 
     mach_port_t replacement[TASK_PORT_REGISTER_MAX] = {MACH_PORT_NULL};
@@ -223,7 +236,11 @@ int limen_mach_relay_install_for_spawn(
         replacement[i] = current[i];
     }
     replacement[slot] = server->receive_port;
+    if (event_port != FILEPORT_NULL) replacement[event_slot] = event_port;
     kr = mach_ports_register(mach_task_self(), replacement, count);
+    if (event_port != FILEPORT_NULL) {
+        (void)mach_port_deallocate(mach_task_self(), event_port);
+    }
     if (kr != KERN_SUCCESS) {
         release_port_array(current, count);
         return LIMEN_RELAY_MACH_FAILURE;
@@ -239,8 +256,27 @@ int limen_mach_relay_install_for_spawn(
     inheritance->original_count = count;
     inheritance->installed = 1;
     *slot_out = slot;
+    *event_slot_out = event_slot;
     *inheritance_out = inheritance;
     return LIMEN_RELAY_OK;
+}
+
+int limen_mach_relay_event_wake_connect(uint32_t slot) {
+    mach_port_array_t ports = NULL;
+    mach_msg_type_number_t count = 0;
+    kern_return_t kr = mach_ports_lookup(mach_task_self(), &ports, &count);
+    if (kr != KERN_SUCCESS || ports == NULL || slot >= count ||
+        ports[slot] == MACH_PORT_NULL) {
+        if (ports != NULL) release_port_array(ports, count);
+        return -1;
+    }
+    fileport_t event_port = ports[slot];
+    ports[slot] = MACH_PORT_NULL;
+    kr = mach_ports_register(mach_task_self(), ports, count);
+    int reader = kr == KERN_SUCCESS ? fileport_makefd(event_port) : -1;
+    (void)mach_port_deallocate(mach_task_self(), event_port);
+    release_port_array(ports, count);
+    return reader;
 }
 
 int limen_mach_relay_restore_after_spawn(void *opaque) {

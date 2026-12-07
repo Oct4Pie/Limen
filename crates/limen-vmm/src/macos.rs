@@ -210,6 +210,7 @@ fn run_control_session(
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
             gamepad_forwarding: false,
+            clipboard_images: false,
             requested_features: vec![],
         },
     });

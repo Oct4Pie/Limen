@@ -169,31 +169,60 @@ send.
 ## Library
 
 Choose **View → Library…** (**Command–L**) or **Library** in the toolbar.
-Every game and app is listed with its icon and a short status, such as when
-you last played it, **Running**, **Downloading**, **Needs setup** or
-**Missing**. Type in **Search** to filter the list. It updates by itself when
-Steam installs or removes a game.
+Every game and app appears as a cover. Steam games show their Steam cover
+art, which Limen downloads from Steam once and keeps on your Mac; other apps
+show their icon. **Continue Playing** at the top shows what you played most
+recently. The Library updates by itself when Steam installs or removes a game.
+Installers, crash reporters and other helper programs that games bring along
+aren't listed.
 
-Select a game to see when you last played it, your total play time, its size
-and its graphics setting. **Play** (or Return, or a double-click) starts it.
-If Limen isn't running yet, **Play** starts it first; apps you added yourself
-need Limen to be running. The **…** menu has **History…**,
-**Report a Problem…** and **Windows Components…** for that game.
+Under each cover is how well the game runs:
 
-**Add App…** at the bottom of the list lets you choose a Windows app,
-installer or shortcut. Adding an app doesn't start it. Windows programs you
-open outside Steam also appear once Limen has seen them run.
+- **Works well**, **Playable**, **Has issues** or **Doesn't run**: your own
+  latest rating, or, if you haven't rated it, what other players report.
+- **Blocked by anti-cheat**: the game's anti-cheat refuses to run in Limen.
+- **Not tested**: no ratings yet.
+
+When something is happening, the line shows that instead: **Running**,
+**Starting…**, **Downloading…**, **Needs an update**, **Needs setup** or
+**Files missing**.
+
+Use the buttons at the top to show **All**, **Installed**, **Recent** or
+**Favorites**, and **Any Rating** to show only games that run a certain way.
+Type in **Search** (**Command–F**) to find a game by name.
+
+Click a cover to see its details on the right: when you last played it, your
+total play time, its size and its graphics. **Play**, the play button that
+appears on a cover when you point at it or select it, Return or a
+double-click starts it. If Limen isn't running
+yet, **Play** starts it first; apps you added yourself need Limen to be
+running. The arrow keys move between covers.
+
+Right-click a cover, or use the **…** button, for **Add to Favorites**,
+**History…**, **Windows Components…**, **Show Logs in Finder** and
+**Report a Problem…**. The right-click menu also has **Play** and
+**App Settings…**.
+
+**Add App…** at the top lets you choose a Windows app, installer or shortcut.
+Adding an app doesn't start it. Windows programs you open outside Steam also
+appear once Limen has seen them run. With no games yet, the Library offers
+**Show Limen Desktop**, where you can install games in Steam.
 
 - **Needs setup**: Limen found an install record but not the program. Select
   it and choose **Choose App…**.
-- **Missing**: the program is no longer where it was. Moving a program creates
-  a new entry; updating it in place keeps its settings.
+- **Files missing**: the program is no longer where it was. Moving a program
+  creates a new entry; updating it in place keeps its settings.
 
 ## App settings
 
 Select a game in the Library and choose **App Settings…** to open its
 **App Settings**. Changes apply the next time the game starts. If it's
 running, the window says so.
+
+Limen slows frame production by default when Home is hidden or minimized
+and the guest runtime supports background pacing. Turn on **Keep full
+speed in background** for a game that needs to keep running at full speed
+while Home is hidden.
 
 - **Graphics** lists the kinds of graphics the game was seen using. Each menu
   starts on **Default**, which names what the game uses now, for example
@@ -264,14 +293,16 @@ benchmark and Dota 2 on the default graphics paths. Availability depends on
 your installed game build; a menu capture doesn't cover unseen gameplay.
 
 **Share Shaders** sends the shaders your games prepare on your Mac so other
-players can get them. Nothing personal is included. It's on by default in
-Limen Settings, and a game's **App Settings** can set it to **Off** or **On**
-for that game; **Default** follows Limen Settings. Shared recordings
+players can get them. Nothing personal is included. Limen asks
+**Share shaders?** the first time it opens, and nothing is sent before you
+answer. Your answer becomes the Limen Settings choice, and a game's
+**App Settings** can set it to **Off** or **On** for that game; **Default**
+follows Limen Settings. Shared recordings
 include the game's program name and the graphics features it requested. They
 are checked before upload and kept privately for the curator to rebuild and
 verify; they are never served directly to other players. Unused uploads are
-deleted after 30 days. Turning it off stops pending shader uploads for those
-games.
+deleted after 30 days. Turning it off deletes that game's shaders still
+waiting to be sent.
 
 ### Cold-scene effects
 
@@ -322,7 +353,11 @@ later in Settings → General → **Share anonymous summaries**.
 **What Limen shares** → **Show Details…** lists exactly what is and isn't sent.
 
 If you choose Share, each game session's summary is sent after the game
-ends. Summaries carry no account details, serial numbers, file names or logs,
+ends. When something goes wrong (a game crashes, hangs or doesn't start, its
+graphics stop working or aren't supported, or Limen or its Linux system quits
+unexpectedly), Limen also sends a short problem note right away: the kind of
+problem, the game, its graphics settings and versions, never logs or text. If
+you're offline, it's sent later, and each problem is sent once. Summaries carry no account details, serial numbers, file names or logs,
 and the service keeps no addresses. They include your chip family, a rounded
 memory class, macOS major version, coarse performance conditions and Limen's
 health and shader-wait counts. Missing measurements stay empty. To limit
@@ -331,8 +366,8 @@ every day. Totals for each game, such as which settings work and how often it
 crashes, are public once at least five sessions from at least three senders
 used the same settings. Individual summaries are deleted after 30 days; daily
 totals after two years. Builds without an upload destination never send
-anything. Problem reports are separate from these summaries, and nothing in a
-report is sent automatically.
+anything. Reports you write with **Report a Problem…** are separate: nothing
+in them is sent unless you choose **Send Report**.
 
 Builds with the service address also download one document of recommended
 settings for all games, at most once a day, even when **Don't Share** is
@@ -422,6 +457,15 @@ program.
 - **Full screen**: choose **View → Toggle Full Screen** (Control–Command–F) or
   **Full Screen** in the toolbar. The Mac menu bar, Dock and toolbar hide.
   **Start in** can open Limen in full screen.
+- **Picture in Picture**: choose **View → Enter Picture in Picture**
+  (Control–Command–P). The window shrinks to a corner, floats above other apps
+  on every Space and shows the whole desktop. The desktop keeps its
+  resolution. Clicks and keys still work; the mouse isn't captured. Drag the
+  edges or corners to resize; point at the top edge and drag the bar that
+  appears to move the window. Choose **View → Opacity** or right-click the
+  bar to make it see-through. Exit with the bar's button or **View → Exit Picture in
+  Picture**; the window returns to its earlier size and full screen.
+  Size, position and opacity are kept for next time.
 - **Retina**: **Interface scale** → **Retina (2×)** makes text and controls
   sharper. A game's own resolution and scaling can differ. **Standard (1×)**
   is the default.
@@ -429,8 +473,9 @@ program.
   It doesn't change your Mac display's own setting.
 - Limen shows one desktop in one window; multiple displays aren't supported.
 
-**Resolution**, **Interface scale**, **Window resizing** and **Start in**
-apply the next time Limen starts.
+**Resolution** and **Window resizing** apply right away; a resolution larger
+than your Mac display applies after Limen restarts. **Interface scale**
+applies after Limen restarts. **Start in** is used each time Limen starts.
 
 ## Keyboard and mouse
 
@@ -442,6 +487,7 @@ buttons and horizontal scrolling work too.
 | Command–Escape | Give the mouse and keyboard back to macOS (also **View → Release Mouse and Keyboard**) |
 | Control–Option | Also gives back a captured pointer |
 | Control–Command–F | Toggle full screen |
+| Control–Command–P | Enter or exit Picture in Picture |
 | Command–, | Open Settings |
 | Command–L | Open the Library |
 | Shift–Command–P | Show the performance overlay |
@@ -533,6 +579,8 @@ Everything is in `~/Library/Application Support/Limen`. To open it, choose
 | `machines/default/dependency-downloads/` | Windows components downloaded for your games |
 | `app-updates/` | Downloaded Limen updates |
 | `Sessions/` | Past sessions shown in History |
+| `library-favorites.json` | Your Library favorites |
+| `cache/library-art/` | Steam cover art shown in the Library |
 | `TelemetryPending/` | Anonymous summaries waiting to be sent; removed after 7 days or when you stop sharing |
 | `telemetry-consent.json` | Your sharing choice |
 | `Logs/` | Limen's own logs. Settings → Advanced → **Saved logs** → **Show in Finder** opens them |
@@ -562,9 +610,11 @@ desktop, the same file is
 ## Settings explained
 
 Open Settings with **Command–,** (Limen menu → **Settings…**). Changes are
-saved automatically. Most hardware and display settings apply the next time
-Limen starts (shut it down and open it again). Graphics settings apply to
-programs you open next.
+saved automatically. Settings for Limen's hardware, desktop scale, desktop
+graphics and logs apply after Limen restarts: Settings then names them and
+shows **Restart Now**, which shuts Limen down cleanly and starts it again. If
+an app is running, it asks first, because the app closes. Everything else
+applies right away, or to programs you open next.
 
 When Limen first starts, it picks CPU cores and memory from your Mac: 4 cores
 on M1–M5 Macs with up to 10 cores, otherwise all but two (at most 8), and
@@ -586,7 +636,7 @@ Privacy. Hover over an unavailable control for a short explanation.
 | **Internet access** | Network access for games, downloads and the browser. On by default. Next start. | Turn off to play offline. |
 | **Sound** | Plays the desktop's sound through your Mac. On by default. Next start. | Turn off to rule out sound problems. |
 | **Clipboard** | Shares copied text; see [Shared folders and clipboard](#shared-folders-and-clipboard). **Off** by default. | To copy and paste between your Mac and the desktop. |
-| **Disk size** | The largest size the game disk can grow to. Type a size in GB or TB, or use the arrows. | When games need more room. You can't make it smaller later. |
+| **Disk size** | The largest size the game disk can grow to. It starts at 32 GB on a 256 GB Mac, 64 GB on 512 GB and 128 GB on 1 TB or more, and only uses space as games fill it. Type a size in GB or TB, or use the arrows. | When games need more room. You can't make it smaller later. |
 | **Keep a backup before updates** | Keeps one copy of the game disk during an update, removed after Limen next shuts down normally. Off by default. | If you want an extra copy while updating. |
 | **Free up space** | **Delete Backup** removes the update backup; **Free Up Space…** removes older versions of the disk. | To get Mac space back after an update. |
 | **Cleanup** | **Retry Cleanup** runs storage cleanup again. | Only if cleanup reported a problem. |
@@ -598,11 +648,14 @@ Privacy. Hover over an unavailable control for a short explanation.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
-| **Resolution** | Desktop size: 1280 × 720 (default), 1920 × 1080 or 2560 × 1440. Next start. | Choose a larger size for a large display, especially with **Fixed Resolution**. |
-| **Interface scale** | **Standard (1×)** (default) or **Retina (2×)**. Next start. | Retina for sharper text and controls. |
-| **Start in** | **Windowed** (default) or **Full Screen**. Next start. | If you always play full screen. |
-| **Window resizing** | **Match Window Size** (default) or **Fixed Resolution**. Next start. | **Fixed Resolution** if a game misbehaves when the desktop size changes. |
+| **Resolution** | Desktop size, from 1280 × 720 up to your Mac display's own resolution, marked **(This Display)**. Limen starts at 1280 × 720 on M-series base chips and 1920 × 1080 on Pro and Max chips. Applies right away; a size larger than your display applies after a restart. | Choose a larger size for a large display, especially with **Fixed Resolution**. |
+| **Interface scale** | **Standard (1×)** (default) or **Retina (2×)**. After a restart. | Retina for sharper text and controls. |
+| **Start in** | **Windowed** (default) or **Full Screen**. Used when Limen starts. | If you always play full screen. |
+| **Window resizing** | **Match Window Size** (default) or **Fixed Resolution**. Applies right away. | **Fixed Resolution** if a game misbehaves when the desktop size changes. |
 | **Display refresh** | 30, 60 (default) or 120 Hz. Applies right away. | 120 Hz on a ProMotion display; 30 Hz to save power. |
+
+When the desktop or a game changes the display resolution, Limen fits the
+whole image inside the window and keeps its proportions.
 
 ### Graphics
 
@@ -631,15 +684,15 @@ you if it does.
 ### Advanced
 
 **Compatibility** options apply to **every game**, not just one. Changes
-apply to apps you start from then on; only **Frame buffering** waits for the
-next time Limen starts. To change one game only, use the same choices under **Advanced** in
+apply to apps you start from then on; **Frame buffering** applies right away.
+To change one game only, use the same choices under **Advanced** in
 that game's [App settings](#app-settings), or its Steam
 **Launch Options**, for example `VKD3D_FEATURE_LEVEL=12_1 %command%`; launch
 options win over these settings.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
-| **Frame buffering** | **3 frames (smoother)** (default) or **2 frames (more responsive)** waiting to be shown. Next start. | 2 frames can make controls feel more responsive, with some risk of stutter. |
+| **Frame buffering** | **3 frames (smoother)** (default) or **2 frames (more responsive)** waiting to be shown. Applies right away. | 2 frames can make controls feel more responsive, with some risk of stutter. |
 | **Frame rate** | **Match display** (default) keeps games at your display's refresh rate; **Unlimited** lets them draw as fast as they can. Applies to games you start next. | Matching the display saves battery and heat with no visible difference. Choose Unlimited if a game feels less responsive. |
 | **Report a different GPU** | Makes games see an AMD Radeon RX 6800, NVIDIA GeForce RTX 3070 or Intel Arc A770 instead of your Mac's graphics. | For games that refuse to start on an unknown or Apple graphics card. |
 | **Direct3D 12 compatibility** | On by default. Stricter memory handling so Direct3D 12 games can see feature level 12_0, which some need before they offer Direct3D 12. | Turn off only for a Direct3D 12 game that shows missing or flickering textures. |
@@ -652,8 +705,8 @@ options win over these settings.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
-| **Translation cache** | Keeps translated game code until Limen restarts, up to 256 MB. Off by default. Next start. | Leave it off unless you're comparing performance. |
-| **Detailed app logs** | Logs every program in detail. Off by default, when only crash records are kept. Applies the next time an app starts. | Prefer [diagnostics mode](#diagnostics-mode-for-one-game) for one game, and turn this off afterwards: detailed logs slow games down. |
+| **Translation cache** | Keeps each game's translated code on the Linux disk, so the game starts and loads faster after the first time. Off by default. Uses up to 4 GB in all, and the oldest games' entries are removed first. The cached code stays on your Mac and is never uploaded. Next start. | Turn it on for faster repeat starts. If you turned it on in an earlier version, it stays on. With a Linux runtime that can't keep it, Limen leaves it off. |
+| **Detailed app logs** | Logs every program in detail. Off by default, when only crash records are kept. Applies after Limen restarts. | Prefer [diagnostics mode](#diagnostics-mode-for-one-game) for one game, and turn this off afterwards: detailed logs slow games down. |
 
 ### Developer tools
 

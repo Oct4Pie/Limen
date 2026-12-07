@@ -106,14 +106,23 @@
     },
     "proton": {
       "sources": [
-        "build/upstream/proton"
+        "build/upstream/proton",
+        "build/upstream/proton-exp11-candidate"
       ],
       "repository": "https://github.com/ValveSoftware/Proton",
       "submodules": true
     },
+    "proton-xkbregistry": {
+      "sources": [
+        "build/upstream/libxkbcommon-1.7.0"
+      ],
+      "repository": "https://github.com/xkbcommon/libxkbcommon",
+      "submodules": false
+    },
     "fex-linux": {
       "sources": [
-        "build/upstream/fex"
+        "build/upstream/fex",
+        "build/upstream/fex-exp11-proton"
       ],
       "repository": "https://github.com/FEX-Emu/FEX",
       "submodules": true
@@ -134,28 +143,34 @@
       "submodules": false
     },
     "proton-media-wine": {
-      "sources": ["build/upstream/proton/wine"],
+      "sources": ["build/upstream/proton/wine", "build/upstream/proton-exp11-candidate/wine"],
       "repository": "https://github.com/ValveSoftware/wine",
       "submodules": false
     },
     "proton-fex": {
       "sources": [
-        "build/upstream/proton/FEX"
+        "build/upstream/proton/FEX",
+        "build/upstream/proton-exp11-candidate/FEX"
       ],
       "repository": "https://github.com/FEX-Emu/FEX",
       "submodules": true
     },
+    "fex-disk-cache": {
+      "alias": "proton-fex"
+    },
     "vkd3d-proton": {
       "sources": [
         "build/upstream/proton/vkd3d-proton",
-        "build/upstream/vkd3d-proton-3.0.1"
+        "build/upstream/vkd3d-proton-3.0.1",
+        "build/upstream/proton-exp11-candidate/vkd3d-proton"
       ],
       "repository": "https://github.com/HansKristian-Work/vkd3d-proton",
       "submodules": true
     },
     "wine-vkd3d": {
       "sources": [
-        "build/upstream/proton/wine"
+        "build/upstream/proton/wine",
+        "build/upstream/proton-exp11-candidate/wine"
       ],
       "repository": "https://gitlab.winehq.org/wine/wine",
       "submodules": false

@@ -420,6 +420,15 @@ struct PresentedTiming {
     drawable_presented_time_seconds: f64,
     drawable_id: usize,
     path: &'static str,
+    stages: Option<PresentedStages>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PresentedStages {
+    flush_from_start: Duration,
+    acquire_start_from_flush: Duration,
+    acquire_end_from_flush: Duration,
+    encode_end_from_flush: Duration,
 }
 
 fn background_activation_policy(background: bool) -> NSApplicationActivationPolicy {
@@ -647,10 +656,14 @@ impl MetalWindowSink {
             bail!("cannot present an empty Metal region");
         }
         let acquire_profile = crate::profiling::span("present.drawable_acquire", 0);
+        let trace = *TRACE_PRESENTATION
+            .get_or_init(|| std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some());
+        let acquire_start = trace.then(Instant::now);
         let drawable = self
             .layer
             .nextDrawable()
             .context("CAMetalLayer has no drawable available")?;
+        let acquire_end = trace.then(Instant::now);
         drop(acquire_profile);
         self.layer.as_super().setHidden(false);
         let destination = drawable.texture();
@@ -692,34 +705,25 @@ impl MetalWindowSink {
             );
         }
         encoder.endEncoding();
+        // Keep each stage tied to the drawable that reaches the display log.
+        // Between-frame gaps use the presenter epoch for flushes and Metal's
+        // own clock for display. The two clocks do not share a logged origin.
+        let stages = acquire_start
+            .zip(acquire_end)
+            .map(|(start, end)| PresentedStages {
+                flush_from_start: flush_received_at.duration_since(self.epoch),
+                acquire_start_from_flush: start.duration_since(flush_received_at),
+                acquire_end_from_flush: end.duration_since(flush_received_at),
+                encode_end_from_flush: flush_received_at.elapsed(),
+            });
         let metal_drawable: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
-        let presented = Arc::clone(&self.presented);
-        let block = RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
-            let callback_at = Instant::now();
-            crate::profiling::observe(
-                "present.flush_to_callback",
-                callback_at.duration_since(flush_received_at),
-                0,
-            );
-            // SAFETY: Metal supplies the callback argument and retains the
-            // drawable for the duration of the callback.
-            let drawable = unsafe { drawable.as_ref() };
-            let presented_time = drawable.presentedTime();
-            if let Ok(mut timings) = presented.lock() {
-                timings.push_back(PresentedTiming {
-                    frame_number,
-                    flush_to_present_callback_us: callback_at
-                        .duration_since(flush_received_at)
-                        .as_micros(),
-                    drawable_presented_time_seconds: presented_time,
-                    drawable_id: drawable.drawableID(),
-                    path,
-                });
-            }
-        });
-        // SAFETY: `block` has the exact handler signature required by Metal;
-        // Metal copies it and calls it after the drawable is presented.
-        unsafe { metal_drawable.addPresentedHandler(RcBlock::as_ptr(&block)) };
+        self.track_presented_drawable(
+            metal_drawable,
+            frame_number,
+            flush_received_at,
+            path,
+            stages,
+        );
         command_buffer.presentDrawable(metal_drawable);
         if let Some(completion) = source_read {
             let release_delay = self.diagnostic_release_delay;
@@ -754,6 +758,38 @@ impl MetalWindowSink {
             },
             command_buffer,
         ))
+    }
+
+    fn track_presented_drawable(
+        &self,
+        drawable: &ProtocolObject<dyn MTLDrawable>,
+        frame_number: u64,
+        flush_received_at: Instant,
+        path: &'static str,
+        stages: Option<PresentedStages>,
+    ) {
+        let presented = Arc::clone(&self.presented);
+        let block = RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
+            let callback_latency = flush_received_at.elapsed();
+            crate::profiling::observe("present.flush_to_callback", callback_latency, 0);
+            // SAFETY: Metal supplies the callback argument and retains the
+            // drawable for the duration of the callback.
+            let drawable = unsafe { drawable.as_ref() };
+            let presented_time = drawable.presentedTime();
+            if let Ok(mut timings) = presented.lock() {
+                timings.push_back(PresentedTiming {
+                    frame_number,
+                    flush_to_present_callback_us: callback_latency.as_micros(),
+                    drawable_presented_time_seconds: presented_time,
+                    drawable_id: drawable.drawableID(),
+                    path,
+                    stages,
+                });
+            }
+        });
+        // SAFETY: `block` has the exact handler signature required by Metal;
+        // Metal copies it and calls it after the drawable is presented.
+        unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&block)) };
     }
 
     fn diagnostic_read_wait(
@@ -989,6 +1025,8 @@ impl MetalWindowSink {
                 frame.source.width,
                 frame.source.height,
             ),
+            (frame.source.width, frame.source.height),
+            None,
         ) {
             bail!("ANGLE could not synchronize/copy the VirGL Metal scanout into IOSurface");
         }
@@ -1287,8 +1325,17 @@ impl FrameSink for MetalWindowSink {
                 };
                 self.stats.record(&timing);
                 if trace_presentation || timing.frame_number == 1 {
+                    let stage_suffix = timing.stages.map_or_else(String::new, |stages| {
+                        format!(
+                            ", flush_since_presenter_start_us={}, flush_to_acquire_start_us={}, flush_to_acquire_end_us={}, flush_to_encode_end_us={}",
+                            stages.flush_from_start.as_micros(),
+                            stages.acquire_start_from_flush.as_micros(),
+                            stages.acquire_end_from_flush.as_micros(),
+                            stages.encode_end_from_flush.as_micros(),
+                        )
+                    });
                     eprintln!(
-                        "presentation completed: path={}, frame={}, drawable={}, flush_to_present_callback_us={}, drawable_presented_time_seconds={:.9}",
+                        "presentation completed: path={}, frame={}, drawable={}, flush_to_present_callback_us={}, drawable_presented_time_seconds={:.9}{stage_suffix}",
                         timing.path,
                         timing.frame_number,
                         timing.drawable_id,
@@ -1814,6 +1861,7 @@ mod tests {
             drawable_presented_time_seconds: 0.0,
             drawable_id: 0,
             path: "2d",
+            stages: None,
         }
     }
 

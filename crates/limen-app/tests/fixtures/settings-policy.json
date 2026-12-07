@@ -15,7 +15,7 @@
     "audio": {"indices": [1], "reason": "Turning off sound isn’t available in this pre-release yet."},
     "input": {"indices": [1], "reason": "Limen’s desktop needs this to use your keyboard and mouse."},
     "clipboard": {"indices": [0,1,2,3], "reason": "This clipboard option isn’t available in this pre-release yet."},
-    "fex": {"indices": [0], "reason": "This option isn’t available in this pre-release yet."},
+    "fex": {"indices": [1], "reason": "This option isn’t available in this pre-release yet."},
     "game_logs": {"indices": [0], "reason": "Game logs stay on during the pre-release to help fix problems."},
     "d3d11": {"indices": [1], "reason": "This pre-release uses the recommended Direct3D 11 option."},
     "open-gl": {"indices": [1], "reason": "This pre-release uses the recommended OpenGL option."},

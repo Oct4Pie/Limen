@@ -1,6 +1,6 @@
 //! Display ownership comes from the launcher, never from the currently scanned
 //! buffer: direct scan-out can display a game-owned buffer on a healthy desktop.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The virtio context-create packet contains a debug name, not a guest PID.
 /// Keep the driver selector separate from the process used for desktop policy.
@@ -50,6 +50,9 @@ impl<'a> ContextIdentity<'a> {
 pub(super) struct ContextPolicy {
     desktop_names: BTreeSet<Vec<u8>>,
     desktop_contexts: BTreeSet<u32>,
+    /// Validated guest process name for each live context, for diagnostics
+    /// and failure notices only; it never grants the desktop role.
+    owners: BTreeMap<u32, String>,
 }
 
 impl ContextPolicy {
@@ -73,15 +76,23 @@ impl ContextPolicy {
         {
             self.desktop_contexts.insert(id);
         }
+        if let Some(process) = identity.process {
+            self.owners.insert(id, process.chars().take(255).collect());
+        }
         identity
     }
 
     pub(super) fn destroyed(&mut self, id: u32) {
         self.desktop_contexts.remove(&id);
+        self.owners.remove(&id);
     }
 
     pub(super) fn lost_desktop(&self, id: u32) -> bool {
         self.desktop_contexts.contains(&id)
+    }
+
+    pub(super) fn owner(&self, id: u32) -> Option<&str> {
+        self.owners.get(&id).map(String::as_str)
     }
 }
 
@@ -116,6 +127,18 @@ mod tests {
         assert!(!policy.lost_desktop(1));
         policy.created(1, b"Xorg");
         assert!(policy.lost_desktop(1));
+    }
+
+    #[test]
+    fn owner_names_follow_the_context_lifetime() {
+        let mut policy = ContextPolicy::new("labwc");
+        policy.created(9, b"limen-lane=kosmickrisp:Xwayland\0");
+        assert_eq!(policy.owner(9), Some("Xwayland"));
+        policy.created(9, b"\xff");
+        assert_eq!(policy.owner(9), None);
+        policy.created(9, b"explorer.exe");
+        policy.destroyed(9);
+        assert_eq!(policy.owner(9), None);
     }
 
     #[test]

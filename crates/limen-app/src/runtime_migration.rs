@@ -82,6 +82,7 @@ const ROOTS: &[&str] = &[
     // Open With > diagnostics for .exe files; Debian's other entries stay.
     "/usr/share/applications/limen-exe-diagnostics.desktop",
     "/etc/asound.conf",
+    "/etc/libinput/local-overrides.quirks",
     // The desktop audio server must reach existing machines on seed refresh,
     // too. Debian's package database is user-owned; copy only this audio
     // payload, never all of /usr or the host's package-management state.
@@ -476,6 +477,9 @@ const ROOTS: &[&str] = &[
     // libsfdo). Without these, existing disks kept an older labwc.
     "/usr/bin/labwc",
     "/usr/share/doc/labwc/limen-build",
+    // The compositor's visibility lease also reaches Xwayland Present.
+    "/usr/bin/Xwayland",
+    "/usr/share/doc/xwayland/limen-build",
     // Icons for running app_ids, outside any icon index (refresh keeps
     // directory times, so GTK would trust a stale /usr/share index).
     "/usr/local/share/icons",
@@ -525,6 +529,70 @@ const ROOTS: &[&str] = &[
 pub struct MigrationTools {
     pub debugfs: PathBuf,
     pub e2fsck: PathBuf,
+}
+
+/// Names the paths a refresh owns. Any edit to [`ROOTS`] changes it, so an
+/// app that owns more paths refreshes existing disks even when the seed is the
+/// same, and a seed index made for other paths is never used.
+#[must_use]
+pub fn ownership_policy() -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"limen-runtime-ownership-v1\n");
+    for root in ROOTS {
+        hash.update(root.as_bytes());
+        hash.update(b"\n");
+    }
+    format!("{:x}", hash.finalize())
+}
+
+/// Beside the machine record: the seed and ownership policy the disk's
+/// runtime files last fully match. A separate file, because older apps reject
+/// machine records with fields they don't know. Fresh disks are written
+/// whole from the seed, so they match any policy.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct RefreshRecord {
+    seed_sha256: String,
+    ownership_policy: String,
+}
+
+fn refresh_record_path(disks: &DiskStore) -> PathBuf {
+    disks
+        .default_machine_record_path()
+        .with_file_name(crate::storage_retention::REFRESH_RECORD)
+}
+
+/// True only when the disk's runtime files were made or refreshed from this
+/// seed under this app's ownership policy. Anything unreadable means no.
+fn runtime_files_current(disks: &DiskStore, seed_sha256: &str) -> bool {
+    let path = refresh_record_path(disks);
+    let Ok(metadata) = fs::symlink_metadata(&path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 4096 {
+        return false;
+    }
+    fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<RefreshRecord>(&bytes).ok())
+        .is_some_and(|record| {
+            record.seed_sha256 == seed_sha256 && record.ownership_policy == ownership_policy()
+        })
+}
+
+/// Record that the disk's runtime files match `seed_sha256` under this app's
+/// ownership policy. Call only after the disk was created from that seed or a
+/// refresh to it completed in this process.
+///
+/// # Errors
+/// Fails if the record can't be written; the next start then refreshes again.
+pub(crate) fn record_runtime_files(disks: &DiskStore, seed_sha256: &str) -> Result<()> {
+    write_json(
+        &refresh_record_path(disks),
+        &RefreshRecord {
+            seed_sha256: seed_sha256.into(),
+            ownership_policy: ownership_policy(),
+        },
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1240,7 +1308,14 @@ pub fn refresh_5_indexed(
             crate::storage_retention::abandoned_update(&stage)?;
             fs::File::open(stage.parent().context("staging has no parent")?)?.sync_all()?;
         }
-        return Ok(PreparedDisk::Existing(disks.default_disk_path()));
+        if runtime_files_current(disks, expected_seed_sha256) {
+            return Ok(PreparedDisk::Existing(disks.default_disk_path()));
+        }
+        // Same seed, but the disk was last refreshed by an app that owned
+        // fewer paths (or recorded none): bring those paths up to date too.
+        drop(lease);
+        control
+            .log("Runtime files predate this app's update rules; checking them against the seed");
     }
     if hash_phase(archive, control, "Verifying the update")? != expected_seed_sha256 {
         bail!("runtime refresh seed doesn't match the verified package");
@@ -1429,6 +1504,16 @@ fn indexed_inspection(index: &crate::seed_index::SeedIndex) -> Result<Inspection
     Ok(output)
 }
 
+/// An index lists only the paths its maker owned, and an update removes
+/// owned paths an index doesn't list. Use one only if it was made for exactly
+/// this app's paths.
+fn check_index_policy(index: &crate::seed_index::SeedIndex) -> Result<()> {
+    if index.ownership_policy.as_deref() != Some(ownership_policy().as_str()) {
+        bail!("the seed index was made for other runtime paths");
+    }
+    Ok(())
+}
+
 /// The update's contents from the seed index, with the files that differ from
 /// the installed runtime copied out of the compressed seed into `tree`.
 #[allow(clippy::too_many_arguments)] // One call site; each argument is a distinct verified input.
@@ -1444,6 +1529,7 @@ fn replacement_from_index(
 ) -> Result<Inspection> {
     control.phase("Reading the update", 0, false);
     let index = crate::seed_index::load(index, seed_archive_sha256)?;
+    check_index_policy(&index)?;
     let replacement = indexed_inspection(&index)?;
     let changed: Vec<_> = index
         .entries
@@ -1645,6 +1731,7 @@ pub fn write_seed_index(
         seed_archive_sha256: seed_archive_sha256.clone(),
         image_bytes,
         block_bytes,
+        ownership_policy: Some(ownership_policy()),
         entries,
     };
     index.validate(&seed_archive_sha256)?;
@@ -1778,7 +1865,12 @@ fn update_runtime5(
     }
     crate::private_storage::private_dir(&stage)?;
     fs::write(stage.join(".limen-update-staging"), b"1\n")?;
-    let preparation = (|| -> Result<UpdateIntent> {
+    let applied_seed = seed_archive_sha256.clone();
+    // A refresh to the seed the disk already records, whose files all match
+    // it, has nothing to write: no backup, journal or quarantine.
+    let same_seed = refresh_seed.is_some()
+        && disks.recorded_seed_sha256()?.as_deref() == Some(applied_seed.as_str());
+    let preparation = (|| -> Result<Option<UpdateIntent>> {
         // Hash the installed runtime first, keeping no files; then keep only
         // the update's files that differ from it. Apply writes nothing else.
         control.phase("Reading installed files", 0, false);
@@ -1850,6 +1942,9 @@ fn update_runtime5(
         }
         // Fail unsafe paths/type transitions before publishing intent or writing.
         validate_types(&old.entries, &replacement.entries)?;
+        if same_seed && old.entries == replacement.entries && old.owners == replacement.owners {
+            return Ok(None);
+        }
         for entry in fs::read_dir(stage.join("new"))? {
             fs::File::open(entry?.path())?.sync_all()?;
         }
@@ -1920,10 +2015,17 @@ fn update_runtime5(
         control.checkpoint("quarantine armed before intent")?;
         write_json(&stage.join("intent.json"), &intent)?;
         control.checkpoint("update intent published")?;
-        Ok(intent)
+        Ok(Some(intent))
     })();
     let intent = match preparation {
-        Ok(intent) => intent,
+        Ok(Some(intent)) => intent,
+        Ok(None) => {
+            crate::storage_retention::abandoned_update(&stage)?;
+            lease.finish_clean()?;
+            control.log("Runtime files already match the update");
+            note_runtime_files(disks, &applied_seed, control);
+            return Ok(PreparedDisk::Existing(original));
+        }
         Err(error) => {
             if !has_pending_update(disks) {
                 // Only host staging/marker writes occurred; the disk itself
@@ -1942,7 +2044,18 @@ fn update_runtime5(
         UpdateLease::New(lease),
         false,
     )?;
+    note_runtime_files(disks, &applied_seed, control);
     Ok(PreparedDisk::Existing(original))
+}
+
+/// The update itself succeeded; a record that can't be written only means
+/// the next start checks the files again.
+fn note_runtime_files(disks: &DiskStore, seed_sha256: &str, control: &SetupControl) {
+    if let Err(error) = record_runtime_files(disks, seed_sha256) {
+        control.log(&format!(
+            "Couldn't record the runtime file check: {error:#}"
+        ));
+    }
 }
 
 fn validate_types(old: &BTreeMap<String, Entry>, new: &BTreeMap<String, Entry>) -> Result<()> {
@@ -2374,6 +2487,8 @@ mod tests {
         let builder = include_str!("../../../scripts/build-runtime-guest");
         for path in [
             "/usr/bin/labwc",
+            "/usr/bin/Xwayland",
+            "/usr/share/doc/xwayland/limen-build",
             "/usr/share/applications/limen-apps.desktop",
             "/usr/local/share/icons",
         ] {
@@ -2669,6 +2784,218 @@ mod tests {
                 .contains("ancestor isn't a directory: /usr")
         );
     }
+    fn ext4_tools() -> Option<(MigrationTools, PathBuf)> {
+        let runtime = std::env::var_os("LIMEN_TEST_EXT4_RUNTIME").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/runtime/ext4-tools"),
+            PathBuf::from,
+        );
+        let bin = runtime.join("dev-bin");
+        if !runtime.join("bin/e2fsck").exists() || !bin.join("mke2fs").exists() {
+            eprintln!("pinned real-ext4 fixture unavailable; run scripts/build-ext4-tools-host");
+            return None;
+        }
+        Some((
+            MigrationTools {
+                debugfs: bin.join("debugfs"),
+                e2fsck: runtime.join("bin/e2fsck"),
+            },
+            bin.join("mke2fs"),
+        ))
+    }
+
+    fn ext4_from(mke2fs: &Path, tree: &Path, files: &[(&str, &str)], image: &Path) {
+        for (name, contents) in files {
+            let file = tree.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, contents).unwrap();
+        }
+        fs::File::create(image)
+            .unwrap()
+            .set_len(16 * 1024 * 1024)
+            .unwrap();
+        assert!(
+            Command::new(mke2fs)
+                .args(["-q", "-F", "-t", "ext4", "-b", "4096", "-d"])
+                .arg(tree)
+                .arg(image)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[test]
+    fn ownership_policy_names_every_root() {
+        let policy = ownership_policy();
+        assert_eq!(policy.len(), 64);
+        assert!(policy.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(policy, ownership_policy());
+        // Recomputed over one root fewer, as an older app would have had.
+        let mut hash = Sha256::new();
+        hash.update(b"limen-runtime-ownership-v1\n");
+        for root in &ROOTS[..ROOTS.len() - 1] {
+            hash.update(root.as_bytes());
+            hash.update(b"\n");
+        }
+        assert_ne!(format!("{:x}", hash.finalize()), policy);
+    }
+
+    #[test]
+    fn runtime_files_record_needs_this_seed_and_this_policy() {
+        use crate::storage_retention::REFRESH_RECORD;
+        let work = tempfile::tempdir().unwrap();
+        let disks = DiskStore::new(work.path().join("support")).unwrap();
+        let record = refresh_record_path(&disks);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let seed = "a".repeat(64);
+        assert!(!runtime_files_current(&disks, &seed));
+        record_runtime_files(&disks, &seed).unwrap();
+        assert!(runtime_files_current(&disks, &seed));
+        assert!(!runtime_files_current(&disks, &"b".repeat(64)));
+        // Written by an app that owned other paths.
+        let older = serde_json::json!({"seed_sha256": seed, "ownership_policy": "0".repeat(64)});
+        fs::write(&record, serde_json::to_vec(&older).unwrap()).unwrap();
+        assert!(!runtime_files_current(&disks, &seed));
+        // Damaged or replaced records never vouch for the disk.
+        fs::write(&record, b"{").unwrap();
+        assert!(!runtime_files_current(&disks, &seed));
+        fs::remove_file(&record).unwrap();
+        let elsewhere = work.path().join("elsewhere.json");
+        record_runtime_files(&disks, &seed).unwrap();
+        fs::rename(&record, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+        assert!(!runtime_files_current(&disks, &seed));
+        // Never confused with a machine or old-generation record.
+        assert!(
+            !REFRESH_RECORD.starts_with("runtime-")
+                && !["machine.json", "update-backup.json"].contains(&REFRESH_RECORD)
+        );
+    }
+
+    #[test]
+    fn a_seed_index_made_for_other_paths_is_not_used() {
+        let mut index = crate::seed_index::SeedIndex {
+            format_version: crate::seed_index::FORMAT_VERSION,
+            seed_archive_sha256: "a".repeat(64),
+            image_bytes: 4096,
+            block_bytes: 4096,
+            ownership_policy: None,
+            entries: Vec::new(),
+        };
+        assert!(check_index_policy(&index).is_err());
+        index.ownership_policy = Some("0".repeat(64));
+        assert!(check_index_policy(&index).is_err());
+        index.ownership_policy = Some(ownership_policy());
+        check_index_policy(&index).unwrap();
+    }
+
+    #[test]
+    fn same_seed_refresh_reaches_paths_an_older_app_did_not_own() {
+        let Some((tools, mke2fs)) = ext4_tools() else {
+            return;
+        };
+        let work = tempfile::tempdir().unwrap();
+        let disks = DiskStore::new(work.path().join("support")).unwrap();
+        let disk = disks.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        let runtime = [
+            ("opt/limen/zink/driver", "driver"),
+            ("usr/sbin/limen-runtime-init", "init"),
+        ];
+        let seed_image = work.path().join("runtime-root.ext4");
+        let mut seed_files = runtime.to_vec();
+        seed_files.extend([
+            ("usr/bin/labwc", "new compositor"),
+            ("home/limen/save", "factory save"),
+            (
+                "var/lib/limen/steam/steamapps/appmanifest_570.acf",
+                "factory",
+            ),
+        ]);
+        ext4_from(&mke2fs, &work.path().join("new"), &seed_files, &seed_image);
+        // Refreshed to this seed by an app whose list didn't own labwc: the
+        // seed record matches, but labwc is still the old build.
+        let mut disk_files = runtime.to_vec();
+        disk_files.extend([
+            ("usr/bin/labwc", "old compositor"),
+            ("home/limen/save", "player save"),
+            (
+                "var/lib/limen/steam/steamapps/appmanifest_570.acf",
+                "player",
+            ),
+        ]);
+        ext4_from(&mke2fs, &work.path().join("old"), &disk_files, &disk);
+        let archive = work.path().join("seed.tar");
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("-cf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(work.path())
+                .arg("runtime-root.ext4")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let hash = digest(&archive, &SetupControl::default()).unwrap();
+        fs::write(
+            disks.default_machine_record_path(),
+            serde_json::to_vec(&serde_json::json!({
+                "format_version": 4, "source_runtime_version": "5",
+                "disk_filename": "runtime.ext4", "seed_sha256": hash,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let read = |path: &str| {
+            let tree = tempfile::tempdir().unwrap();
+            inspect_batch(
+                &tools,
+                &disk,
+                &[format!("cat /{path}")],
+                tree.path(),
+                &SetupControl::default(),
+            )
+            .unwrap()
+            .remove(0)
+            .trim()
+            .to_owned()
+        };
+
+        refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
+        assert_eq!(read("usr/bin/labwc"), "new compositor");
+        assert_eq!(read("home/limen/save"), "player save");
+        assert_eq!(
+            read("var/lib/limen/steam/steamapps/appmanifest_570.acf"),
+            "player"
+        );
+        assert!(runtime_files_current(&disks, &hash));
+        assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
+        assert!(!journal_dir(&disks).exists());
+
+        // Recorded: the next start leaves the disk alone.
+        let refreshed = digest(&disk, &SetupControl::default()).unwrap();
+        refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
+        assert_eq!(digest(&disk, &SetupControl::default()).unwrap(), refreshed);
+
+        // A record from an app with other paths is checked again, but files
+        // that already match need no write, backup or quarantine.
+        fs::write(
+            refresh_record_path(&disks),
+            serde_json::to_vec(&serde_json::json!({
+                "seed_sha256": hash, "ownership_policy": "0".repeat(64),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
+        assert_eq!(digest(&disk, &SetupControl::default()).unwrap(), refreshed);
+        assert!(runtime_files_current(&disks, &hash));
+        assert!(!disk.with_file_name("update-backup.ext4").exists());
+        assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
+        assert!(!journal_dir(&disks).exists());
+    }
+
     #[test]
     fn ownership_policy_excludes_persistent_state() {
         for name in [

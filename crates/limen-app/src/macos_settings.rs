@@ -8,6 +8,12 @@ use crate::settings_form::{ChoiceRow, SettingsForm, SettingsSwitch, SizeRow};
 use crate::setup_view::SetupView;
 #[path = "macos_crashes.rs"]
 mod crashes_ui;
+#[path = "home_pip.rs"]
+mod home_pip;
+#[path = "home_popout.rs"]
+mod home_popout;
+#[path = "macos_incidents.rs"]
+mod incidents_ui;
 #[path = "macos_library.rs"]
 mod library_ui;
 #[path = "macos_telemetry.rs"]
@@ -18,6 +24,7 @@ use library_ui::LibraryViews;
 mod linux_games_ui;
 #[path = "macos_title_settings.rs"]
 mod title_settings_ui;
+use limen_app::background_pacing::{BackgroundExemptions, BackgroundPacing, hidden_rate};
 use limen_app::settings_model::{SettingsModel, default_application_support};
 use limen_app::setup_control::{SetupAction, SetupControl, SetupFailure, SetupProgress};
 use limen_app::single_instance::{InstanceLaunch, SingleInstance};
@@ -47,18 +54,17 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
     NSApplicationDelegate, NSApplicationPresentationOptions, NSApplicationTerminateReply,
     NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControlTextEditingDelegate, NSEvent,
-    NSEventModifierFlags, NSFont, NSImage, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
-    NSPopUpButton, NSRunningApplication, NSScreen, NSScrollView, NSSlider, NSStepper,
-    NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextAlignment,
-    NSTextField, NSTitlePosition, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
-    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
-    NSWindowToolbarStyle, NSWorkspace, NSWorkspaceDidWakeNotification,
-    NSWorkspaceWillSleepNotification,
+    NSEventModifierFlags, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSModalResponseOK,
+    NSOpenPanel, NSPopUpButton, NSRunningApplication, NSScreen, NSScrollView, NSSlider, NSStepper,
+    NSTextAlignment, NSTextField, NSTitlePosition, NSToolbar, NSToolbarDelegate,
+    NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+    NSToolbarItemIdentifier, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle, NSWorkspace,
+    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint,
-    NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSUserDefaults,
+    MainThreadMarker, NSArray, NSBundle, NSDate, NSNotification, NSObject, NSObjectProtocol,
+    NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSUserDefaults,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -98,6 +104,21 @@ fn developer_mode() -> bool {
     NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str("LimenDeveloperMode"))
 }
 
+fn trace_home_restore(event: &str) {
+    if std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some() {
+        let timestamp = objc2_quartz_core::CACurrentMediaTime();
+        eprintln!("LIMEN_HOME_VISIBILITY:event={event}:time={timestamp:.9}");
+    }
+}
+
+fn schedule_visible_poll(visible: bool, timer: Option<&NSTimer>) {
+    // Poll on the next run-loop turn so AppKit can finish the visibility
+    // notification before we try to acquire a drawable.
+    if visible && let Some(timer) = timer {
+        timer.setFireDate(&NSDate::date());
+    }
+}
+
 /// The Preparing graphics card and subtitle are a diagnostic. Debug builds
 /// show them; other builds only when `LimenGraphicsPreparationNotices` is set.
 fn graphics_preparation_notices() -> bool {
@@ -124,6 +145,8 @@ struct SettingsViews {
     preferences: PreferencePickers,
     switches: Vec<SettingsSwitch>,
     message: Retained<NSTextField>,
+    /// Restart Now, shown while saved settings wait for a restart.
+    restart: Retained<NSButton>,
 }
 
 // Home's notice card: padding around the text and the action buttons below it.
@@ -148,6 +171,7 @@ struct HomeViews {
     hide_notice_button: Retained<NSButton>,
     display_failed: Cell<bool>,
     setup: SetupView,
+    pip: home_pip::PictureInPicture,
 }
 
 struct GuestControlRow {
@@ -191,6 +215,7 @@ struct PreferencePickers {
     fullscreen: Retained<NSPopUpButton>,
     resize_policy: Retained<NSPopUpButton>,
     refresh_target: Retained<NSPopUpButton>,
+    app_windows: Retained<NSPopUpButton>,
     cpu_cores: Retained<NSPopUpButton>,
     memory: Retained<NSPopUpButton>,
     graphics_memory: Retained<NSPopUpButton>,
@@ -267,6 +292,8 @@ struct AppDelegateIvars {
     route_capability_revision: Cell<u64>,
     guest_control_views: OnceCell<GuestControlViews>,
     pending_library_launch: RefCell<Option<LibraryLaunchIntent>>,
+    /// Title IDs behind the Dock menu's app items, by tag.
+    dock_titles: RefCell<Vec<String>>,
     dependency_views: OnceCell<DependencyViews>,
     recovery_views: OnceCell<RecoveryViews>,
     resources: BundleResources,
@@ -288,9 +315,15 @@ struct AppDelegateIvars {
     update_boot_seen: Cell<bool>,
     boot_preparation: RefCell<Option<BootPreparation>>,
     presentation_timer: RefCell<Option<Retained<NSTimer>>>,
+    background_rate: Option<limen_protocol::BackgroundFrameRate>,
+    background_pacing: RefCell<BackgroundPacing>,
+    background_exemptions: RefCell<Option<BackgroundExemptions>>,
     last_runtime_revision: Cell<u64>,
     termination_pending: Cell<bool>,
+    quit_alert_window: RefCell<Option<Retained<NSWindow>>>,
     launch_bootstrapped: Cell<bool>,
+    /// The running VM's settings and a pending Restart Now.
+    restart: RefCell<limen_app::settings_apply::RestartState>,
 }
 
 define_class!(
@@ -304,12 +337,35 @@ define_class!(
     // SAFETY: NSObjectProtocol has no additional safety requirements.
     unsafe impl NSObjectProtocol for AppDelegate {}
 
+    // SAFETY: the Window menu's delegate; refills its Pop Out lists.
+    unsafe impl NSMenuDelegate for AppDelegate {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            let windows = self.ivars().home_views.get()
+                .map(|home| home.presentation.pop_windows())
+                .unwrap_or_default();
+            home_popout::update_window_menu(menu, &windows, self);
+        }
+    }
+
     // SAFETY: These methods use NSApplicationDelegate's declared signatures.
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn application_should_handle_reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
-            self.show_main_window();
+            // In Always on Mac the Dock icon opens the apps, not the desktop.
+            if self.ivars().home_views.get().is_some_and(|home| home.presentation.always_on_mac()) {
+                self.prepare_library_window(self.mtm()).window.makeKeyAndOrderFront(None);
+                #[allow(deprecated)]
+                NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
+            } else {
+                self.show_main_window();
+            }
             false
+        }
+
+        #[unsafe(method(applicationDockMenu:))]
+        fn application_dock_menu(&self, _app: &NSApplication) -> *mut NSMenu {
+            Retained::autorelease_return(self.dock_menu())
         }
 
         #[unsafe(method(applicationShouldTerminate:))]
@@ -317,6 +373,10 @@ define_class!(
             &self,
             _application: &NSApplication,
         ) -> NSApplicationTerminateReply {
+            // The close button also arrives here, through terminate:.
+            if !self.confirm_quit() {
+                return NSApplicationTerminateReply::TerminateCancel;
+            }
             if self.ivars().linux_games_worker.borrow().is_some() {
                 if let Some(worker) = self.ivars().linux_games_worker.borrow().as_ref() {
                     worker.control.cancel();
@@ -340,8 +400,8 @@ define_class!(
                 self.refresh("Cancelling setup…");
                 NSApplicationTerminateReply::TerminateLater
             } else if self.ivars().storage_worker.borrow().is_some() {
-                self.refresh("Limen is still cleaning up storage. Quit again when it finishes.");
-                NSApplicationTerminateReply::TerminateCancel
+                self.ivars().termination_pending.set(true);
+                NSApplicationTerminateReply::TerminateLater
             } else if self.vm_is_inactive() {
                 self.end_home_presentation();
                 if self.ivars().controller.borrow_mut().poll_telemetry_shutdown() && limen_app::prepared_shaders::shutdown_complete(&self.ivars().application_support) {
@@ -469,6 +529,7 @@ define_class!(
             if self.ivars().controller.borrow().owns_process() {
                 self.start_presentation_timer(self.current_refresh_hz());
             }
+            self.sync_background_pacing();
         }
     }
 
@@ -514,6 +575,11 @@ define_class!(
         #[unsafe(method(windowDidExitFullScreen:))]
         fn window_did_exit_fullscreen(&self, _notification: &NSNotification) {
             self.layout_home();
+            if let Some(home) = self.ivars().home_views.get()
+                && home.pip.resume_after_fullscreen(&home.window, &home.presentation)
+            {
+                self.layout_home();
+            }
         }
 
         #[unsafe(method(windowShouldClose:))]
@@ -524,6 +590,11 @@ define_class!(
                 NSApplication::sharedApplication(self.mtm()).terminate(None);
                 false
             }
+        }
+
+        #[unsafe(method(windowWillResize:toSize:))]
+        fn window_will_resize(&self, window: &NSWindow, proposed: NSSize) -> NSSize {
+            self.ivars().home_views.get().map_or(proposed, |home| home.pip.constrain(window, &home.presentation, proposed))
         }
 
         #[unsafe(method(windowDidResize:))]
@@ -547,27 +618,22 @@ define_class!(
             // transition, so a minimized window does not need a display-rate
             // main-thread timer just to poll an empty broker.
             self.stop_presentation_timer();
+            self.sync_background_pacing();
         }
 
         #[unsafe(method(windowDidDeminiaturize:))]
         fn window_did_deminiaturize(&self, _notification: &NSNotification) {
-            if let Some(home) = self.ivars().home_views.get()
-                && let Err(error) = home.presentation.sync_host_visibility()
-            {
-                eprintln!("could not publish visible Home state: {error:#}");
-            }
+            trace_home_restore("deminiaturized");
             if self.ivars().controller.borrow().owns_process() {
                 self.start_presentation_timer(self.current_refresh_hz());
             }
+            self.sync_home_visibility();
         }
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn window_did_change_occlusion_state(&self, _notification: &NSNotification) {
-            if let Some(home) = self.ivars().home_views.get()
-                && let Err(error) = home.presentation.sync_host_visibility()
-            {
-                eprintln!("could not publish Home occlusion state: {error:#}");
-            }
+            trace_home_restore("occlusion-changed");
+            self.sync_home_visibility();
         }
 
         #[unsafe(method(windowWillClose:))]
@@ -582,59 +648,11 @@ define_class!(
     // objects.
     unsafe impl NSToolbarDelegate for AppDelegate {}
 
-    // SAFETY: the Library table's data source and delegate methods below are
-    // called on the main thread with AppKit's documented signatures.
+    // SAFETY: the Library search field's delegate methods are called on the
+    // main thread with AppKit's documented signatures.
     unsafe impl NSControlTextEditingDelegate for AppDelegate {}
-    unsafe impl NSTableViewDataSource for AppDelegate {
-        #[unsafe(method(numberOfRowsInTableView:))]
-        fn number_of_rows_in_table_view(&self, _table: &NSTableView) -> isize {
-            self.ivars()
-                .library_views
-                .get()
-                .map_or(0, |views| isize::try_from(views.rows.borrow().len()).unwrap_or(0))
-        }
-    }
-    unsafe impl NSTableViewDelegate for AppDelegate {}
 
     impl AppDelegate {
-        #[unsafe(method(tableView:viewForTableColumn:row:))]
-        fn table_view_for_row(
-            &self,
-            table: &NSTableView,
-            _column: Option<&NSTableColumn>,
-            row: isize,
-        ) -> *mut NSView {
-            let Some(views) = self.ivars().library_views.get() else {
-                return std::ptr::null_mut();
-            };
-            let Some(entry) = usize::try_from(row)
-                .ok()
-                .and_then(|row| views.rows.borrow().get(row).cloned())
-            else {
-                return std::ptr::null_mut();
-            };
-            Retained::autorelease_return(self.library_row_view(&entry, table.bounds().size.width))
-        }
-
-        #[unsafe(method(tableViewSelectionDidChange:))]
-        fn table_view_selection_did_change(&self, _notification: &NSNotification) {
-            let Some(views) = self.ivars().library_views.get() else {
-                return;
-            };
-            if views.reloading.get() {
-                return;
-            }
-            let id = usize::try_from(views.table.selectedRow())
-                .ok()
-                .and_then(|row| views.rows.borrow().get(row).map(|row| row.id.clone()));
-            if id.is_some() && id != *views.selected_title_id.borrow() {
-                views.pending_app_selection.borrow_mut().take();
-                views.message.replace(None);
-                *views.selected_title_id.borrow_mut() = id;
-                self.refresh_library_contents();
-            }
-        }
-
         #[unsafe(method(filterLibrary:))]
         fn filter_library(&self, _sender: &AnyObject) {
             self.refresh_library_contents();
@@ -885,9 +903,35 @@ define_class!(
             self.refresh("Mouse and keyboard released. Click the desktop to use them again.");
         }
 
+        #[unsafe(method(togglePictureInPicture:))]
+        fn toggle_picture_in_picture(&self, _sender: &AnyObject) {
+            if let Some(home) = self.ivars().home_views.get() {
+                if home.pip.active() {
+                    self.leave_picture_in_picture();
+                } else {
+                    // The modes are exclusive.
+                    self.leave_always_on_mac();
+                    home.pip.enter(&home.window, &home.presentation);
+                    self.layout_home();
+                }
+            }
+        }
+
+        #[unsafe(method(setPictureInPictureOpacity:))]
+        fn set_picture_in_picture_opacity(&self, sender: &NSMenuItem) {
+            if let Some(home) = self.ivars().home_views.get() {
+                home.pip.set_opacity(&home.window, sender.tag());
+            }
+        }
+
         #[unsafe(method(toggleHomeFullscreen:))]
         fn toggle_home_fullscreen(&self, _sender: &AnyObject) {
             if let Some(home) = self.ivars().home_views.get() {
+                if home.pip.active() {
+                    home.pip.exit(&home.window, &home.toolbar, &home.presentation, true);
+                    self.layout_home();
+                    return;
+                }
                 self.prepare_home_resize();
                 home.window.toggleFullScreen(None);
             }
@@ -992,6 +1036,14 @@ define_class!(
             self.change_selected(
                 |views| &views.preferences.refresh_target,
                 SettingsModel::select_refresh_target,
+            );
+        }
+
+        #[unsafe(method(selectAppWindowMode:))]
+        fn select_app_window_mode(&self, _sender: &AnyObject) {
+            self.change_selected(
+                |views| &views.preferences.app_windows,
+                SettingsModel::select_app_window_mode,
             );
         }
 
@@ -1198,7 +1250,7 @@ define_class!(
                     Ok(true) if mode == ClipboardSharing::Off =>
                         "Saved. Clipboard sharing is off.".to_owned(),
                     Ok(true) => "Saved. Copy the text again to share it.".to_owned(),
-                    Ok(false) => "Saved. Applies the next time Limen starts.".to_owned(),
+                    Ok(false) => "Saved.".to_owned(),
                     Err(_) => "Saved. Restart Limen to apply it.".to_owned(),
                 },
                 Err(error) => format!("Couldn’t save the clipboard setting: {error:#}"),
@@ -1321,6 +1373,28 @@ define_class!(
             }
         }
 
+        #[unsafe(method(launchFromDock:))]
+        fn launch_from_dock(&self, sender: &NSMenuItem) {
+            let id = usize::try_from(sender.tag())
+                .ok()
+                .and_then(|index| self.ivars().dock_titles.borrow().get(index).cloned());
+            let Some(id) = id else {
+                return;
+            };
+            let views = self.prepare_library_window(self.mtm());
+            views.selected_title_id.replace(Some(id));
+            let result = self.queue_library_game(false);
+            let failed = result.is_err();
+            let message = result.unwrap_or_else(|error| { eprintln!("Dock launch: {error:#}"); "Couldn’t start the app. Choose Help → Report a Problem… for help.".into() });
+            self.refresh_library();
+            self.set_library_message(&message);
+            self.poll_library_launch();
+            self.poll_route_prompt();
+            if failed {
+                self.prepare_library_window(self.mtm()).window.makeKeyAndOrderFront(None);
+            }
+        }
+
         #[unsafe(method(startSelectedGame:))]
         fn start_selected_game(&self, _sender: &AnyObject) {
             let result = self.queue_library_game(false);
@@ -1348,6 +1422,21 @@ define_class!(
                     "Couldn’t shut down Limen: {error:#}"
                 )),
             }
+        }
+
+        /// Settings → Restart Now: shut down cleanly, then start again.
+        #[unsafe(method(restartLimen:))]
+        fn restart_limen(&self, _sender: &AnyObject) {
+            self.restart_limen_now();
+        }
+
+        #[unsafe(method(restartAfterShutdown:))]
+        fn restart_after_shutdown(&self, _sender: &AnyObject) {
+            match self.request_default_vm_start() {
+                Ok(message) => self.refresh(&message),
+                Err(error) => self.refresh(&self.vm_start_error_message(&error)),
+            }
+            self.sync_restart_button();
         }
 
         #[unsafe(method(forceStopVm:))]
@@ -1398,12 +1487,15 @@ define_class!(
 
         #[unsafe(method(pollRecoveryTimer:))]
         fn poll_recovery_timer(&self, _sender: &AnyObject) {
+            self.refresh_vm_lifecycle();
+            self.sync_background_pacing();
             self.poll_rating_panel();
             if limen_app::prepared_shaders::take_changed() {
                 self.refresh_library_contents();
             }
             self.poll_linux_games();
             self.poll_game_crashes();
+            self.poll_incidents();
             self.poll_app_update();
             let storage_result = poll_storage_result(&mut self.ivars().storage_worker.borrow_mut());
             if let Some(result) = storage_result {
@@ -1426,29 +1518,13 @@ define_class!(
                 self.refresh_runtime(&message);
             }
 
-            if self.ivars().controller.borrow().owns_process() {
-                match self.poll_vm_status_message() {
-                    Ok(message) => {
-                        if !self.ivars().controller.borrow().owns_process() {
-                            self.end_home_presentation();
-                        }
-                        let revision = self.ivars().controller.borrow().revision();
-                        if self.ivars().last_runtime_revision.replace(revision) != revision {
-                            self.refresh_runtime(&message);
-                        }
-                    }
-                    Err(error) => {
-                        self.refresh_runtime(&format!("Couldn’t check Limen’s status: {error:#}"));
-                    }
-                }
-            }
-
             self.poll_library_launch();
             self.refresh_guest_controls();
             self.poll_route_prompt();
 
             if self.ivars().termination_pending.get()
                 && self.ivars().linux_games_worker.borrow().is_none()
+                && self.ivars().storage_worker.borrow().is_none()
                 && self.vm_is_inactive()
                 && self.ivars().controller.borrow_mut().poll_telemetry_shutdown()
                 && limen_app::prepared_shaders::shutdown_complete(&self.ivars().application_support)
@@ -1509,6 +1585,24 @@ define_class!(
                 home.presentation.update_display_ownership(self.ivars().controller.borrow().guest_windows());
                 home.presentation.update_guest_display(self.ivars().controller.borrow().display_report());
                 self.ivars().controller.borrow_mut().observe_displayed(home.presentation.displayed_count());
+                let app_window_requests = {
+                    let controller = self.ivars().controller.borrow();
+                    objc2::rc::autoreleasepool(|_| home.presentation.sync_app_windows(controller.guest_windows()))
+                };
+                match app_window_requests {
+                    Ok(requests) => {
+                        for request in requests {
+                            if let Err(error) = self.ivars().controller.borrow_mut().request_window(&request) {
+                                eprintln!("app window request: {error:#}");
+                            }
+                        }
+                    }
+                    Err(error) => eprintln!("app windows: {error:#}"),
+                }
+                for folder in limen_app::mac_notifications::take_share_requests() {
+                    self.share_dropped_folder(std::path::PathBuf::from(folder));
+                }
+                home.pip.poll_hover(&home.window, &home.presentation);
                 if let Err(error) = objc2::rc::autoreleasepool(|_| home.presentation.poll()) {
                     self.ivars().controller.borrow().record_session_diagnostic(&format!("Guest display failed: {error:#}"));
                     home.display_failed.set(true);
@@ -1525,6 +1619,53 @@ define_class!(
             }
         }
 
+        /// Window → Pop Out to Mac: the desktop window with focus.
+        #[unsafe(method(popOutToMac:))]
+        fn pop_out_to_mac(&self, _sender: &AnyObject) {
+            if let Some(home) = self.ivars().home_views.get()
+                && let Some(id) = home.presentation.focused_pop_out()
+            {
+                home.presentation.pop_out(&id);
+            }
+        }
+
+        #[unsafe(method(popOutWindow:))]
+        fn pop_out_window(&self, sender: &AnyObject) {
+            if let Some(home) = self.ivars().home_views.get()
+                && let Some(id) = home_popout::item_window(sender)
+            {
+                home.presentation.pop_out(&id);
+            }
+        }
+
+        #[unsafe(method(popBackWindow:))]
+        fn pop_back_window(&self, sender: &AnyObject) {
+            if let Some(home) = self.ivars().home_views.get()
+                && let Some(id) = home_popout::item_window(sender)
+            {
+                home.presentation.pop_back(&id);
+            }
+        }
+
+        #[unsafe(method(toggleAlwaysOnMac:))]
+        fn toggle_always_on_mac(&self, _sender: &AnyObject) {
+            let Some(home) = self.ivars().home_views.get() else {
+                return;
+            };
+            let enter = !home.presentation.always_on_mac();
+            if enter {
+                self.leave_picture_in_picture();
+            }
+            home.presentation.set_always_on_mac(enter);
+        }
+
+        #[unsafe(method(showLimenDesktop:))]
+        fn show_limen_desktop(&self, _sender: &AnyObject) {
+            if let Some(home) = self.ivars().home_views.get() {
+                home.presentation.show_limen_desktop();
+            }
+        }
+
         #[unsafe(method(refreshLibrary:))]
         fn refresh_library_action(&self, _sender: &AnyObject) {
             if !self.ivars().controller.borrow().owns_process() {
@@ -1533,7 +1674,7 @@ define_class!(
                 return;
             }
             let result = (|| -> Result<()> {
-                self.ivars().controller.borrow_mut().poll()?;
+                self.reconcile_vm_exit();
                 if self.ivars().controller.borrow().owns_process() {
                     self.ivars().controller.borrow_mut()
                         .request_window(&limen_protocol::WindowRequest::RefreshLibrary)?;
@@ -1586,10 +1727,18 @@ define_class!(
 
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
-            item.action() != Some(sel!(closeSecondaryWindow:))
-                || NSApplication::sharedApplication(self.mtm())
-                    .keyWindow()
-                    .is_some_and(|window| self.is_secondary_window(&window))
+            if item.action() == Some(home_pip::toggle_action()) || item.action() == Some(home_pip::opacity_action()) {
+                self.ivars().home_views.get().is_some_and(|home| home.pip.validate(item, &home.presentation))
+            } else if item.action() == Some(sel!(toggleAlwaysOnMac:)) {
+                self.validate_always_on_mac(item)
+            } else if item.action() == Some(home_popout::pop_out_action()) {
+                self.ivars().home_views.get().is_some_and(|home| home.presentation.focused_pop_out().is_some())
+            } else {
+                item.action() != Some(sel!(closeSecondaryWindow:))
+                    || NSApplication::sharedApplication(self.mtm())
+                        .keyWindow()
+                        .is_some_and(|window| self.is_secondary_window(&window))
+            }
         }
 
         #[unsafe(method(rateSession:))]
@@ -1643,7 +1792,17 @@ define_class!(
         fn show_settings(&self, _sender: &AnyObject) {
             let views = self.create_settings_window(self.mtm());
             views.window.makeKeyAndOrderFront(None);
-            self.refresh("Most changes apply the next time Limen starts.");
+            let pending = self.pending_restart();
+            let notice = if pending.is_empty() {
+                String::new()
+            } else {
+                limen_app::settings_apply::restart_notice(&pending)
+            };
+            self.refresh(&notice);
+            if !notice.is_empty() {
+                views.message.setStringValue(&NSString::from_str(&notice));
+            }
+            self.sync_restart_button();
         }
 
         #[unsafe(method(selectLibraryTitle:))]
@@ -1863,6 +2022,7 @@ define_class!(
                 let views = self.ivars().title_settings_views.get().context("Settings closed")?;
                 let id = views.title_id.borrow().clone();
                 self.library_model()?.revert_title_graphics_stack(&id)?;
+                self.reload_background_exemptions();
                 self.publish_selected_title_routes(&id)?;
                 self.refresh_title_settings()
             })();
@@ -1875,6 +2035,7 @@ define_class!(
                 let views = self.ivars().title_settings_views.get().context("Settings closed")?;
                 let id = views.title_id.borrow().clone();
                 self.library_model()?.revert_title_graphics_stack(&id)?;
+                self.reload_background_exemptions();
                 if let Some(worker) = self.ivars().linux_games_worker.borrow_mut().as_mut() {
                     worker.pending_titles.retain(|title| title != &id);
                 }
@@ -1886,6 +2047,21 @@ define_class!(
                 views.show_all_apis.set(false);
                 views.show_advanced.set(false);
                 self.publish_title_routes()?;
+                self.refresh_title_settings()
+            })();
+            self.title_settings_result(result);
+        }
+
+        #[unsafe(method(toggleFullSpeedInBackground:))]
+        fn toggle_full_speed_in_background(&self, _sender: &AnyObject) {
+            let result = (|| -> Result<()> {
+                let views = self.ivars().title_settings_views.get().context("Settings closed")?;
+                self.library_model()?.set_full_speed_in_background(
+                    &views.title_id.borrow(),
+                    views.full_speed_in_background.state() != 0,
+                )?;
+                self.reload_background_exemptions();
+                self.sync_background_pacing();
                 self.refresh_title_settings()
             })();
             self.title_settings_result(result);
@@ -1973,6 +2149,7 @@ define_class!(
                     anyhow::ensure!(report.titles.iter().any(|title| title.title_id == title_id), "that app is no longer listed");
                 }
                 self.library_model()?.revert_title_graphics_stack(&title_id)?;
+                self.reload_background_exemptions();
                 let delivery = self.publish_title_routes()?;
                 Ok(format!("This app now uses the default graphics settings. {}", if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart Limen to apply it." } else { "It applies the next time the app starts." }))
             })();
@@ -1998,6 +2175,111 @@ impl AppDelegate {
             "{message}\nSome files couldn’t be cleaned up:\n{}\nAfter Limen shuts down, choose Retry Cleanup in Settings → General → Storage.",
             maintenance.warnings.join("\n")
         )
+    }
+
+    /// True to go on quitting. While a game is running, ask first.
+    fn confirm_quit(&self) -> bool {
+        self.reconcile_vm_exit();
+        let prompt = {
+            let controller = self.ivars().controller.borrow();
+            let game_running = controller
+                .active_session_records()
+                .iter()
+                .any(|record| !record.finalized);
+            limen_app::home_state::quit_prompt(
+                controller.owns_process(),
+                game_running,
+                self.ivars().termination_pending.get(),
+            )
+        };
+        // No borrow is held while the alert runs the event loop.
+        let Some(prompt) = prompt else {
+            return true;
+        };
+        let alert = objc2_app_kit::NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(prompt.title));
+        alert.setInformativeText(&NSString::from_str(prompt.message));
+        alert.addButtonWithTitle(&NSString::from_str(prompt.confirm));
+        alert.addButtonWithTitle(&NSString::from_str(prompt.cancel));
+        *self.ivars().quit_alert_window.borrow_mut() = Some(alert.window());
+        let response = alert.runModal();
+        self.ivars().quit_alert_window.borrow_mut().take();
+        response == objc2_app_kit::NSAlertFirstButtonReturn
+    }
+
+    /// Settings waiting for a restart of the running VM.
+    fn pending_restart(&self) -> Vec<&'static str> {
+        if !self.ivars().controller.borrow().owns_process() {
+            return Vec::new();
+        }
+        let model = self.ivars().model.borrow();
+        let Some(model) = model.as_ref() else {
+            return Vec::new();
+        };
+        self.ivars().restart.borrow().pending(model.preferences())
+    }
+
+    fn sync_restart_button(&self) {
+        let Some(views) = self.ivars().settings_views.get() else {
+            return;
+        };
+        let restarting = self.ivars().restart.borrow().restart_requested();
+        views
+            .restart
+            .setHidden(restarting || self.pending_restart().is_empty());
+    }
+
+    /// Restart Now. While an app runs, ask first: it closes with the VM.
+    fn restart_limen_now(&self) {
+        let app_running = {
+            let controller = self.ivars().controller.borrow();
+            matches!(
+                controller.lifecycle(),
+                limen_core::VmLifecycleState::GameRunning { .. }
+            ) || controller
+                .active_session_records()
+                .iter()
+                .any(|record| !record.finalized)
+        };
+        if let Some(prompt) = limen_app::settings_apply::restart_prompt(app_running) {
+            let alert = objc2_app_kit::NSAlert::new(self.mtm());
+            alert.setMessageText(&NSString::from_str(prompt.title));
+            alert.setInformativeText(&NSString::from_str(prompt.message));
+            alert.addButtonWithTitle(&NSString::from_str(prompt.confirm));
+            alert.addButtonWithTitle(&NSString::from_str(prompt.cancel));
+            if alert.runModal() != objc2_app_kit::NSAlertFirstButtonReturn {
+                return;
+            }
+        }
+        self.ivars().restart.borrow_mut().request_restart();
+        let result = self.ivars().controller.borrow_mut().request_graceful_stop();
+        let message = match result {
+            Ok(()) => "Restarting Limen…".to_owned(),
+            Err(error) => {
+                self.ivars().restart.borrow_mut().cancel_restart();
+                format!("Couldn’t restart Limen: {error:#}")
+            }
+        };
+        self.refresh(&message);
+        if let Some(views) = self.ivars().settings_views.get() {
+            views.message.setStringValue(&NSString::from_str(&message));
+        }
+        self.sync_restart_button();
+    }
+
+    /// Restart Now's shutdown finished cleanly: start on the next turn of
+    /// the run loop, after the exit has been fully handled.
+    fn schedule_restart(&self) {
+        // SAFETY: AppDelegate implements the selector and outlives the timer.
+        unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                0.5,
+                self,
+                sel!(restartAfterShutdown:),
+                None,
+                false,
+            );
+        }
     }
 
     fn start_automatic_storage_cleanup(&self) {
@@ -2026,6 +2308,7 @@ impl AppDelegate {
     /// `automatic` is the one-time first-launch offer: it stays silent when
     /// there is nothing to clean up or Limen is busy.
     fn offer_legacy_cleanup(&self, automatic: bool) {
+        self.reconcile_vm_exit();
         if self.ivars().controller.borrow().owns_process()
             || self.ivars().boot_preparation.borrow().is_some()
             || self.ivars().storage_worker.borrow().is_some()
@@ -2055,6 +2338,7 @@ impl AppDelegate {
     }
 
     fn start_storage_cleanup(&self, legacy: bool) {
+        self.reconcile_vm_exit();
         if self.ivars().storage_worker.borrow().is_some()
             || self.ivars().boot_preparation.borrow().is_some()
             || self.ivars().controller.borrow().owns_process()
@@ -2091,7 +2375,9 @@ impl AppDelegate {
             if home.window.isMiniaturized() {
                 home.window.deminiaturize(None);
             }
-            home.window.makeKeyAndOrderFront(None);
+            // With app windows on the Mac this is Show Limen Desktop, so
+            // the desktop stays up until it's hidden again.
+            home.presentation.show_limen_desktop();
             #[allow(deprecated)]
             NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
         }
@@ -2276,6 +2562,7 @@ impl AppDelegate {
             route_capability_revision: Cell::new(u64::MAX),
             guest_control_views: OnceCell::new(),
             pending_library_launch: RefCell::new(None),
+            dock_titles: RefCell::default(),
             dependency_views: OnceCell::new(),
             recovery_views: OnceCell::new(),
             resources,
@@ -2297,12 +2584,17 @@ impl AppDelegate {
             update_boot_seen: Cell::new(false),
             boot_preparation: RefCell::new(None),
             presentation_timer: RefCell::new(None),
+            background_rate: hidden_rate(),
+            background_pacing: RefCell::default(),
+            background_exemptions: RefCell::new(None),
             gamepads: RefCell::new(crate::gamepads::Gamepads::default()),
             last_gamepads: Cell::new([None; 4]),
             gamepads_sent: Cell::new(None),
             last_runtime_revision: Cell::new(u64::MAX),
             termination_pending: Cell::new(false),
+            quit_alert_window: RefCell::new(None),
             launch_bootstrapped: Cell::new(false),
+            restart: RefCell::default(),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -2311,6 +2603,7 @@ impl AppDelegate {
         if self.ivars().launch_bootstrapped.replace(true) {
             return;
         }
+        self.reload_background_exemptions();
         limen_app::app_health::install(&self.ivars().application_support);
         limen_app::title_recommendations::start(self.ivars().application_support.clone());
         limen_app::community_compat::start(self.ivars().application_support.clone());
@@ -2327,7 +2620,10 @@ impl AppDelegate {
         {
             limen_app::prepared_shaders::start(
                 self.ivars().application_support.clone(),
-                requirement.package_sha256,
+                limen_app::prepared_shaders::RuntimeIdentity::new(
+                    requirement.package_sha256,
+                    &self.ivars().resources.guest_graphics_provenance(),
+                ),
             );
         }
         let mtm = self.mtm();
@@ -2451,8 +2747,44 @@ impl AppDelegate {
         Ok(())
     }
 
-    /// report consent policy: ask once, before the first boot. Share is the
-    /// default button; the player can decline here or later in Settings.
+    /// Privacy policy: before the first boot, ask once about game summaries
+    /// and once about shaders. Share is the default button of each; the
+    /// player can decline either here or later in Settings. With both
+    /// declined, nothing about the player is sent.
+    fn ensure_privacy_decisions(&self) -> Result<()> {
+        self.ensure_telemetry_decision()?;
+        self.ensure_shader_sharing_decision()
+    }
+
+    fn ensure_shader_sharing_decision(&self) -> Result<()> {
+        let root = &self.ivars().application_support;
+        let mut preferences = limen_app::prepared_shaders::preferences(root)?;
+        if preferences.share_decided {
+            return Ok(());
+        }
+        let share = self.ask_to_share(
+            "Share shaders?",
+            "Send the shaders your games prepare, so games load with less stutter for \
+             other players. Nothing personal is included. You can change this anytime \
+             in Settings.",
+        );
+        preferences.decide(share);
+        limen_app::prepared_shaders::save(root, &preferences)
+    }
+
+    /// Share is the default button; Escape answers Don’t Share.
+    fn ask_to_share(&self, title: &str, message: &str) -> bool {
+        // Launched in the background, the question would wait unseen.
+        NSApplication::sharedApplication(self.mtm()).activate();
+        let alert = objc2_app_kit::NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(message));
+        alert.addButtonWithTitle(&NSString::from_str("Share"));
+        let decline = alert.addButtonWithTitle(&NSString::from_str("Don’t Share"));
+        decline.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+        alert.runModal() == objc2_app_kit::NSAlertFirstButtonReturn
+    }
+
     fn ensure_telemetry_decision(&self) -> Result<()> {
         let store =
             limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root())?;
@@ -2467,30 +2799,26 @@ impl AppDelegate {
             }
             Err(_) => {}
         }
-        let alert = objc2_app_kit::NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str("Help improve Limen?"));
-        alert.setInformativeText(&NSString::from_str(
+        let share = self.ask_to_share(
+            "Help improve Limen?",
             "Share anonymous summaries of how games run, so we know which ones need work. \
              You can change this anytime in Settings.",
-        ));
-        alert.addButtonWithTitle(&NSString::from_str("Share"));
-        let decline = alert.addButtonWithTitle(&NSString::from_str("Don’t Share"));
-        decline.setKeyEquivalent(&NSString::from_str("\u{1b}"));
-        let choice = if alert.runModal() == 1000 {
+        );
+        self.record_telemetry_choice(if share {
             ConsentChoice::Granted
         } else {
             ConsentChoice::Declined
-        };
-        self.record_telemetry_choice(choice)
+        })
     }
 
     #[allow(clippy::too_many_lines)] // Setup, runtime migration and first-run progress share one worker.
     fn request_default_vm_start(&self) -> Result<String> {
+        self.reconcile_vm_exit();
         self.ivars().home_state.borrow_mut().user_acted();
         self.ensure_recovery_inactive()?;
         // The native preparation worker precedes VmController's launch guard.
-        // Ask the first-start question before any runtime or disk work.
-        self.ensure_telemetry_decision()?;
+        // Ask the first-start questions before any runtime or disk work.
+        self.ensure_privacy_decisions()?;
         if self.ivars().storage_worker.borrow().is_some() {
             anyhow::bail!("Limen is cleaning up storage. Try again in a moment.");
         }
@@ -2747,6 +3075,8 @@ impl AppDelegate {
         let presentation = home
             .presentation
             .begin_session(&preferences.display, configuration_id)?;
+        home.presentation
+            .set_shared_folders(&preferences.vm.shared_folders);
         let result = if let Some(title_id) = title_id {
             self.ivars()
                 .controller
@@ -2781,13 +3111,29 @@ impl AppDelegate {
             self.end_home_presentation();
         } else {
             self.start_presentation_timer(preferences.display.refresh_hz);
+            self.ivars().restart.borrow_mut().started(preferences);
+            // Settings → Start in.
+            if preferences.display.fullscreen
+                && !home.pip.active()
+                && !home
+                    .window
+                    .styleMask()
+                    .contains(NSWindowStyleMask::FullScreen)
+            {
+                home.window.toggleFullScreen(None);
+            }
         }
         result
     }
 
     fn start_presentation_timer(&self, refresh_hz: u16) {
         self.stop_presentation_timer();
-        let refresh_hz = refresh_hz.clamp(30, 240);
+        let refresh_hz = self
+            .ivars()
+            .home_views
+            .get()
+            .map_or(refresh_hz, |home| home.presentation.poll_hz(refresh_hz))
+            .clamp(30, 240);
         eprintln!("LIMEN_PRESENTER_RATE:target_hz={refresh_hz}");
         // SAFETY: the selector is implemented by this main-thread delegate.
         let timer = unsafe {
@@ -2828,8 +3174,83 @@ impl AppDelegate {
 
     fn end_home_presentation(&self) {
         self.stop_presentation_timer();
+        self.update_background_pacing(true);
+        *self.ivars().background_pacing.borrow_mut() = BackgroundPacing::default();
         if let Some(home) = self.ivars().home_views.get() {
+            home.pip
+                .exit(&home.window, &home.toolbar, &home.presentation, false);
             home.presentation.end_session();
+        }
+    }
+
+    fn reload_background_exemptions(&self) {
+        if self.ivars().background_rate.is_some() {
+            *self.ivars().background_exemptions.borrow_mut() =
+                match BackgroundExemptions::load(&self.ivars().application_support) {
+                    Ok(exemptions) => Some(exemptions),
+                    Err(error) => {
+                        eprintln!("Could not read background pacing preferences: {error:#}");
+                        None
+                    }
+                };
+        }
+    }
+
+    fn sync_background_pacing(&self) {
+        if self.ivars().background_rate.is_some()
+            && let Some(home) = self.ivars().home_views.get()
+        {
+            self.update_background_pacing(home.presentation.visible_for_background_pacing());
+        }
+    }
+
+    fn sync_home_visibility(&self) {
+        // Let the game resume before waiting for the presentation broker.
+        self.sync_background_pacing();
+        let Some(home) = self.ivars().home_views.get() else {
+            return;
+        };
+        match home.presentation.sync_host_visibility() {
+            Ok(visible) => {
+                schedule_visible_poll(visible, self.ivars().presentation_timer.borrow().as_deref());
+            }
+            Err(error) => eprintln!("could not publish Home visibility: {error:#}"),
+        }
+    }
+
+    fn update_background_pacing(&self, visible: bool) {
+        let Some(target) = self.ivars().background_rate else {
+            return;
+        };
+        let Ok(mut controller) = self.ivars().controller.try_borrow_mut() else {
+            return;
+        };
+        if !controller.owns_process() {
+            return;
+        }
+        let allowed = controller.guest_windows().is_some_and(|report| {
+            self.ivars()
+                .background_exemptions
+                .borrow()
+                .as_ref()
+                .is_some_and(|exemptions| exemptions.permits(report))
+        });
+        let mut policy = self.ivars().background_pacing.borrow_mut();
+        let now = Instant::now();
+        if let Some(rate) = policy.request(now, visible, allowed, target) {
+            match controller.set_background_frame_rate(rate) {
+                Ok(()) => {
+                    policy.sent(now, rate);
+                    if std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some() {
+                        let timestamp = objc2_quartz_core::CACurrentMediaTime();
+                        eprintln!(
+                            "LIMEN_BACKGROUND_PACING_SENT:hz={}:time={timestamp:.9}",
+                            u8::from(rate)
+                        );
+                    }
+                }
+                Err(error) => eprintln!("Could not send background frame rate: {error:#}"),
+            }
         }
     }
 
@@ -2917,7 +3338,58 @@ impl AppDelegate {
     }
 
     fn poll_vm_status_message(&self) -> Result<String> {
-        let observation = self.ivars().controller.borrow_mut().poll()?;
+        let result = self.ivars().controller.borrow_mut().poll();
+        self.vm_status_message(result, true)
+    }
+
+    fn refresh_vm_lifecycle(&self) {
+        if !self.ivars().controller.borrow().owns_process() {
+            return;
+        }
+        match self.poll_vm_status_message() {
+            Ok(message) => {
+                let revision = self.ivars().controller.borrow().revision();
+                if self.ivars().last_runtime_revision.replace(revision) != revision {
+                    self.refresh_runtime(&message);
+                }
+            }
+            Err(error) => {
+                self.refresh_runtime(&format!("Couldn’t check Limen’s status: {error:#}"));
+            }
+        }
+    }
+
+    fn reconcile_vm_exit(&self) {
+        let result = self.ivars().controller.borrow_mut().reap_exited_process();
+        let result = match result {
+            Ok(None) => return,
+            Ok(Some(status)) => Ok(VmProcessObservation::Exited(status)),
+            Err(error) => Err(error),
+        };
+        match self.vm_status_message(result, false) {
+            Ok(message) => self.refresh_runtime(&message),
+            Err(error) => {
+                self.refresh_runtime(&format!("Couldn’t check Limen’s status: {error:#}"));
+            }
+        }
+    }
+
+    fn vm_status_message(
+        &self,
+        result: Result<VmProcessObservation>,
+        automatic_cleanup: bool,
+    ) -> Result<String> {
+        if !self.ivars().controller.borrow().owns_process() {
+            self.end_home_presentation();
+            let app = NSApplication::sharedApplication(self.mtm());
+            if let Some(window) = self.ivars().quit_alert_window.borrow().as_ref()
+                && app.modalWindow().as_deref() == Some(window.as_ref())
+            {
+                // The VM exited while the quit confirmation was already open.
+                app.stopModalWithCode(objc2_app_kit::NSAlertFirstButtonReturn);
+            }
+        }
+        let observation = result?;
         match observation {
             VmProcessObservation::Running => {
                 let controller = self.ivars().controller.borrow();
@@ -2975,7 +3447,17 @@ impl AppDelegate {
                         .borrow()
                         .record_session_diagnostic(warning);
                 }
-                if status.success() {
+                let restart = self.ivars().restart.borrow_mut().stopped(status.success())
+                    && !self.ivars().termination_pending.get();
+                if restart {
+                    self.schedule_restart();
+                    return Ok("Restarting Limen…".to_owned());
+                }
+                if status.success()
+                    && automatic_cleanup
+                    && self.ivars().quit_alert_window.borrow().is_none()
+                    && !self.ivars().termination_pending.get()
+                {
                     self.start_automatic_storage_cleanup();
                 }
                 Ok(stopped_session_message(
@@ -3409,6 +3891,11 @@ impl AppDelegate {
         unsafe { close.setTarget(Some(self)) };
         window_menu.addItem(&close);
         window_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        for item in home_popout::window_menu_items(mtm, self) {
+            window_menu.addItem(&item);
+        }
+        window_menu.setDelegate(Some(ProtocolObject::from_ref(self)));
+        window_menu.addItem(&NSMenuItem::separatorItem(mtm));
         window_menu.addItem(&Self::menu_item(
             mtm,
             "Bring All to Front",
@@ -3512,6 +3999,23 @@ impl AppDelegate {
         );
         unsafe { fullscreen.setTarget(Some(self)) };
         view_menu.addItem(&fullscreen);
+        for item in home_pip::view_menu_items(mtm, self) {
+            view_menu.addItem(&item);
+        }
+        let always = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Enter Always on Mac"),
+                Some(sel!(toggleAlwaysOnMac:)),
+                &NSString::from_str("c"),
+            )
+        };
+        always.setKeyEquivalentModifierMask(
+            NSEventModifierFlags::Control | NSEventModifierFlags::Command,
+        );
+        // SAFETY: this retained delegate implements toggleAlwaysOnMac:.
+        unsafe { always.setTarget(Some(self)) };
+        view_menu.addItem(&always);
         let release = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -3522,6 +4026,17 @@ impl AppDelegate {
         };
         unsafe { release.setTarget(Some(self)) };
         view_menu.addItem(&release);
+        let desktop = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Show Limen Desktop"),
+                Some(sel!(showLimenDesktop:)),
+                &NSString::from_str(""),
+            )
+        };
+        // SAFETY: this retained delegate implements showLimenDesktop:.
+        unsafe { desktop.setTarget(Some(self)) };
+        view_menu.addItem(&desktop);
         let overlay = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -3606,18 +4121,14 @@ impl AppDelegate {
         if display_preferences.resize_policy == ResizePolicy::FollowWindow {
             style |= NSWindowStyleMask::Resizable;
         }
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                NSRect::new(
-                    NSPoint::new(0.0, 0.0),
-                    NSSize::new(content_size.width, content_size.height),
-                ),
-                style,
-                NSBackingStoreType::Buffered,
-                false,
-            )
-        };
+        let window = home_pip::home_window(
+            mtm,
+            NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(content_size.width, content_size.height),
+            ),
+            style,
+        );
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str("Limen"));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
@@ -3660,6 +4171,16 @@ impl AppDelegate {
 
         let presentation = HomePresentationHost::new(mtm, content.bounds(), &display_preferences)
             .expect("Limen Home needs a Metal presentation host");
+        // Settings → Frame buffering.
+        if let Some(Ok(0)) = self
+            .ivars()
+            .model
+            .borrow()
+            .as_ref()
+            .map(SettingsModel::selected_drawable_depth_index)
+        {
+            presentation.set_drawable_count(2);
+        }
         content.addSubview(presentation.view());
         let (notice_card, stopped_notice, recovery_button) =
             self.make_stopped_home_controls(mtm, &content);
@@ -3693,6 +4214,7 @@ impl AppDelegate {
             hide_notice_button,
             display_failed: Cell::new(false),
             setup,
+            pip: home_pip::PictureInPicture::new(mtm, self),
         });
         self.layout_home();
         views
@@ -3739,6 +4261,100 @@ impl AppDelegate {
         (card, notice, recovery_button)
     }
 
+    /// Restore Home from Picture in Picture; no-op otherwise. Always on Mac
+    /// calls this before it starts, since the two modes are exclusive.
+    fn leave_picture_in_picture(&self) {
+        if let Some(home) = self.ivars().home_views.get()
+            && home.pip.active()
+        {
+            home.pip
+                .exit(&home.window, &home.toolbar, &home.presentation, false);
+            self.layout_home();
+        }
+    }
+
+    /// Dock every app window back into the Limen window and show it; no-op
+    /// unless Always on Mac is on. Picture in Picture calls this first,
+    /// since the two modes are exclusive.
+    fn leave_always_on_mac(&self) {
+        if let Some(home) = self.ivars().home_views.get()
+            && home.presentation.always_on_mac()
+        {
+            home.presentation.set_always_on_mac(false);
+        }
+    }
+
+    /// Limen's Dock menu: the installed apps, then the desktop and Library.
+    fn dock_menu(&self) -> Retained<NSMenu> {
+        const DOCK_APPS: usize = 24;
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        let item = |title: &str, action: objc2::runtime::Sel| {
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    Some(action),
+                    &NSString::from_str(""),
+                )
+            };
+            // SAFETY: this retained delegate implements every Dock action.
+            unsafe { item.setTarget(Some(self)) };
+            item
+        };
+        let running = self.ivars().controller.borrow().owns_process();
+        let mut ids = Vec::new();
+        if running && let Ok(LibrarySnapshot::Reported(report)) = self.library_snapshot() {
+            self.prepare_library_window(mtm);
+            let mut titles: Vec<_> = report
+                .titles
+                .iter()
+                .filter(|title| {
+                    title.installation_state == limen_core::AppInstallationState::Installed
+                })
+                .collect();
+            titles.sort_by_cached_key(|title| title.display_name.to_lowercase());
+            for title in titles.into_iter().take(DOCK_APPS) {
+                let entry = item(&title.display_name, sel!(launchFromDock:));
+                entry.setTag(isize::try_from(ids.len()).unwrap_or(0));
+                if let Some(icon) = self.library_icon(&title.title_id) {
+                    let icon = objc2_foundation::NSCopying::copy(&*icon);
+                    icon.setSize(NSSize::new(16.0, 16.0));
+                    entry.setImage(Some(&icon));
+                }
+                menu.addItem(&entry);
+                ids.push(title.title_id.clone());
+            }
+            if !ids.is_empty() {
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+            }
+        }
+        *self.ivars().dock_titles.borrow_mut() = ids;
+        if running && let Some(home) = self.ivars().home_views.get() {
+            let pop = home_popout::dock_items(mtm, &home.presentation.pop_windows(), self);
+            for entry in &pop {
+                menu.addItem(entry);
+            }
+            if !pop.is_empty() {
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+            }
+            menu.addItem(&item("Show Limen Desktop", sel!(showLimenDesktop:)));
+        }
+        menu.addItem(&item("Library", sel!(showLibrary:)));
+        menu
+    }
+
+    fn validate_always_on_mac(&self, item: &NSMenuItem) -> bool {
+        let home = self.ivars().home_views.get();
+        let always = home.is_some_and(|home| home.presentation.always_on_mac());
+        item.setTitle(&NSString::from_str(if always {
+            "Exit Always on Mac"
+        } else {
+            "Enter Always on Mac"
+        }));
+        home.is_some_and(|home| home.presentation.can_switch_always_on_mac())
+    }
+
     fn prepare_home_resize(&self) {
         if let Some(home) = self.ivars().home_views.get()
             && let Err(error) = home.presentation.prepare_for_resize()
@@ -3776,7 +4392,10 @@ impl AppDelegate {
         let Some(content) = views.window.contentView() else {
             return;
         };
-        views.presentation.set_frame(content.bounds());
+        views
+            .presentation
+            .set_frame(views.pip.presentation_frame(content.bounds()));
+        views.pip.window_resized(&views.window);
         let bounds = content.bounds();
         // Lay the notice and whichever actions are visible out as one centered
         // group, so a long message never pushes its buttons away from it.
@@ -4207,7 +4826,7 @@ impl AppDelegate {
             telemetry_notice[0].setAction(Some(sel!(showTelemetryNotice:)));
         }
         let display_form = SettingsForm::new(mtm, frame, 456.0, "Display", "Screen and window");
-        let group = display_form.group(5);
+        let group = display_form.group(6);
         let resolution = self.bind_settings_choice(
             &display_form.choice(
                 &group,
@@ -4257,6 +4876,16 @@ impl AppDelegate {
                 &SettingsModel::refresh_target_labels(),
             ),
             sel!(selectRefreshTarget:),
+        );
+        let app_windows = self.bind_settings_choice(
+            &display_form.choice(
+                &group,
+                5,
+                "App windows",
+                "Where app windows appear",
+                &SettingsModel::app_window_labels(),
+            ),
+            sel!(selectAppWindowMode:),
         );
         let (stack_labels, option_settings) = {
             let model = self.ivars().model.borrow();
@@ -4485,9 +5114,9 @@ impl AppDelegate {
                 &group,
                 0,
                 "Translation cache",
-                "Keeps translated code until Limen restarts · 256 MB",
+                "Games start and load faster after the first time",
                 &SettingsModel::fex_cache_policy_labels(),
-                1,
+                0,
             ),
             sel!(selectFexCachePolicy:),
         );
@@ -4496,7 +5125,7 @@ impl AppDelegate {
                 &group,
                 1,
                 "Detailed app logs",
-                "Slower · applies the next time an app starts",
+                "Slower · applies the next time Limen starts",
                 &SettingsModel::game_log_labels(),
                 0,
             ),
@@ -4582,8 +5211,22 @@ impl AppDelegate {
         message.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
         message.setFrame(NSRect::new(
             NSPoint::new(24.0, 8.0),
-            NSSize::new(480.0, 30.0),
+            NSSize::new(376.0, 30.0),
         ));
+        let restart = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Restart Now"),
+                Some(self),
+                Some(sel!(restartLimen:)),
+                mtm,
+            )
+        };
+        restart.setFrame(NSRect::new(
+            NSPoint::new(408.0, 10.0),
+            NSSize::new(108.0, 26.0),
+        ));
+        restart.setHidden(true);
+        content.addSubview(&restart);
         let done = unsafe {
             NSButton::buttonWithTitle_target_action(
                 &NSString::from_str("Done"),
@@ -4606,6 +5249,7 @@ impl AppDelegate {
             fullscreen,
             resize_policy,
             refresh_target,
+            app_windows,
             cpu_cores,
             memory,
             graphics_memory,
@@ -4647,6 +5291,7 @@ impl AppDelegate {
             preferences,
             switches,
             message,
+            restart,
         });
         if let Some(model) = self.ivars().model.borrow().as_ref() {
             Self::refresh_resource_pickers(model, &views.preferences);
@@ -4757,6 +5402,24 @@ impl AppDelegate {
         }
     }
 
+    /// "Share Folder" from a notification about a dropped file. The file
+    /// opens once the VM serves the new share.
+    fn share_dropped_folder(&self, path: std::path::PathBuf) {
+        let already = self.ivars().model.borrow().as_ref().is_some_and(|model| {
+            model
+                .preferences()
+                .vm
+                .shared_folders
+                .iter()
+                .any(|folder| folder.path == path)
+        });
+        if !already {
+            self.change(|model| model.add_shared_folder(path).map(|_| ()));
+            self.refresh_shared_folders();
+        }
+        self.publish_shared_folders();
+    }
+
     /// Hand the saved share list to a running VM, which rereads it within
     /// half a second; without a VM the next start writes it anyway.
     fn publish_shared_folders(&self) {
@@ -4767,13 +5430,20 @@ impl AppDelegate {
                 .unwrap_or_else(|_| model.preferences().vm.shared_folders.clone()),
             None => return,
         };
+        if let (Some(home), Some(model)) = (
+            self.ivars().home_views.get(),
+            self.ivars().model.borrow().as_ref(),
+        ) {
+            home.presentation
+                .set_shared_folders(&model.preferences().vm.shared_folders);
+        }
         let file = limen_app::vm_service::shared_folders_file(&disk);
         let running = self.ivars().controller.borrow().owns_process();
         let written = limen_core::SharedFolder::write_live_list(&file, &folders);
         // With no VM running, the next start writes the list itself.
         let message = match (written, running) {
             (Ok(()), true) => "Saved. The change appears in Limen within a second.".to_owned(),
-            (_, false) => "Saved. Applies the next time Limen starts.".to_owned(),
+            (_, false) => "Saved.".to_owned(),
             (Err(_), true) => "Saved. Restart Limen to apply it.".to_owned(),
         };
         if let Some(views) = self.ivars().settings_views.get() {
@@ -5707,10 +6377,14 @@ impl AppDelegate {
                 let restart = model
                     .restart_required_changes(&previous)
                     .unwrap_or_default();
-                Ok((model.desktop_switch_summary(&previous), restart))
+                Ok((
+                    model.desktop_switch_summary(&previous),
+                    restart,
+                    previous.display,
+                ))
             });
         match result {
-            Ok((desktop_summary, restart)) => {
+            Ok((desktop_summary, restart, previous_display)) => {
                 let resource_error = self
                     .ivars()
                     .model
@@ -5725,35 +6399,35 @@ impl AppDelegate {
                     }
                     return;
                 }
-                let live_message = self.apply_live_refresh();
+                let live_message = self.apply_live_refresh().or_else(|| {
+                    self.apply_live_settings(&previous_display)
+                        .map(str::to_owned)
+                });
                 let routes_message = self
                     .publish_graphics_routes()
                     .or(self.publish_renderer_settings());
-                // A changed option the running VM can't pick up wins over any
+                // Anything the running VM can't pick up wins over an
                 // "applies now" message, so the player knows to restart.
-                let restart_message = (!restart.is_empty()
-                    && self.ivars().controller.borrow().owns_process())
-                .then(|| format!("Saved. Restart Limen to apply {}.", restart.join(", ")));
-                let live_message = restart_message.or(live_message);
-                let combined_message = desktop_summary.map(|summary| {
-                    format!(
-                        "{} {summary}",
-                        live_message
-                            .as_deref()
-                            .or(routes_message)
-                            .unwrap_or("Saved. Applies the next time Limen starts.")
-                    )
-                });
-                let message = combined_message
-                    .as_deref()
-                    .or(live_message.as_deref())
-                    .or(routes_message);
-                self.refresh(message.unwrap_or("Saved. Applies the next time Limen starts."));
-                if let Some(views) = self.ivars().settings_views.get() {
-                    views.message.setStringValue(&NSString::from_str(
-                        message.unwrap_or("Saved. Applies the next time Limen starts."),
-                    ));
+                let mut pending: Vec<&str> = self.pending_restart();
+                for label in &restart {
+                    if !pending.contains(&label.as_str()) {
+                        pending.push(label.as_str());
+                    }
                 }
+                let running = self.ivars().controller.borrow().owns_process();
+                let saved = limen_app::settings_apply::saved_message(
+                    running,
+                    &pending,
+                    live_message.as_deref(),
+                    routes_message,
+                );
+                let message = desktop_summary
+                    .map_or_else(|| saved.clone(), |summary| format!("{saved} {summary}"));
+                self.refresh(&message);
+                if let Some(views) = self.ivars().settings_views.get() {
+                    views.message.setStringValue(&NSString::from_str(&message));
+                }
+                self.sync_restart_button();
             }
             Err(error) => {
                 let message = format!("Couldn’t save: {error:#}");
@@ -5763,6 +6437,84 @@ impl AppDelegate {
                 }
             }
         }
+    }
+
+    /// Settings a running session takes at once: window resizing, a
+    /// resolution that fits, App windows and Frame buffering.
+    fn apply_live_settings(
+        &self,
+        previous: &limen_core::DisplayPreferences,
+    ) -> Option<&'static str> {
+        use crate::presentation_host::LiveDisplay;
+        let home = self.ivars().home_views.get()?;
+        if !self.ivars().controller.borrow().owns_process() {
+            return None;
+        }
+        let (display, drawables) = {
+            let model = self.ivars().model.borrow();
+            let model = model.as_ref()?;
+            let drawables = match model.selected_drawable_depth_index() {
+                Ok(0) => 2,
+                _ => 3,
+            };
+            (model.preferences().display.clone(), drawables)
+        };
+        let mut applied = home.presentation.set_drawable_count(drawables);
+        if display.app_windows != previous.app_windows {
+            let switched = home.presentation.set_app_window_mode(display.app_windows);
+            self.ivars()
+                .restart
+                .borrow_mut()
+                .set_applied("App windows", switched);
+            applied |= switched;
+        }
+        let size = (display.width, display.height);
+        let size_changed = size != (previous.width, previous.height);
+        if size_changed || display.resize_policy != previous.resize_policy {
+            let result = home.presentation.apply_display_live(&display);
+            self.ivars()
+                .restart
+                .borrow_mut()
+                .set_applied("Resolution", result != LiveDisplay::NotApplied);
+            let window = &home.window;
+            let mut style = window.styleMask();
+            let resizable = display.resize_policy == ResizePolicy::FollowWindow;
+            // A full-screen window's style is left alone.
+            if style.contains(NSWindowStyleMask::Resizable) != resizable
+                && !style.contains(NSWindowStyleMask::FullScreen)
+            {
+                style.set(NSWindowStyleMask::Resizable, resizable);
+                window.setStyleMask(style);
+            }
+            window.setContentAspectRatio(NSSize::new(
+                f64::from(display.width),
+                f64::from(display.height),
+            ));
+            // A new size resizes the window as at start; a following guest
+            // then takes the window's size.
+            if size_changed
+                && result != LiveDisplay::NotApplied
+                && !home.pip.active()
+                && !style.contains(NSWindowStyleMask::FullScreen)
+            {
+                let content = display.initial_content_size_points();
+                let factor = window.screen().map_or(1.0, |screen| {
+                    let available = screen.visibleFrame().size;
+                    ((available.width - 64.0) / content.width)
+                        .min((available.height - 96.0) / content.height)
+                        .min(1.0)
+                });
+                if factor > 0.0 {
+                    window.setContentSize(NSSize::new(
+                        content.width * factor,
+                        content.height * factor,
+                    ));
+                }
+            }
+            applied |=
+                result == LiveDisplay::Applied || size_changed && result != LiveDisplay::NotApplied;
+        }
+        applied.then_some("Saved and applied.")
     }
 
     fn apply_live_refresh(&self) -> Option<String> {
@@ -5930,6 +6682,10 @@ impl AppDelegate {
                         &views.preferences.refresh_target,
                         model.selected_refresh_target_index(),
                     );
+                    Self::select_picker(
+                        &views.preferences.app_windows,
+                        model.selected_app_window_index(),
+                    );
                     Self::refresh_resource_pickers(model, &views.preferences);
                     Self::select_picker(
                         &views.preferences.disk_size,
@@ -5997,11 +6753,13 @@ impl AppDelegate {
     fn refresh_runtime(&self, message: &str) {
         self.refresh_home(message);
         self.refresh_recovery();
-        if self.ivars().library_views.get().is_some_and(|views| {
-            views.window.isVisible()
-                && views.last_guest_revision.get()
-                    != self.ivars().controller.borrow().library_revision()
-        }) {
+        self.sync_restart_button();
+        if self
+            .ivars()
+            .library_views
+            .get()
+            .is_some_and(|views| self.library_is_stale(views))
+        {
             self.refresh_library();
         }
     }
@@ -7121,7 +7879,7 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
                 .rows
                 .borrow()
                 .iter()
-                .any(|row| row.name == "Example Launcher App" && row.status == "Needs setup"),
+                .any(|row| row.name == "Example Launcher App" && row.subtitle() == "Needs setup"),
         "unresolved install was hidden or given playable/settings controls"
     );
     snapshot_native_view(&library_content, "library-needs-setup")?;
@@ -7165,7 +7923,7 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
             .rows
             .borrow()
             .iter()
-            .any(|row| row.status == "Missing")
+            .any(|row| row.state == Some(limen_app::library_grid::TileState::Missing))
             && !library.play.isEnabled(),
         "missing executable still looked available"
     );
@@ -7221,6 +7979,13 @@ fn check_settings_panes(settings: &SettingsViews) -> Result<()> {
     anyhow::ensure!(
         controls >= 30,
         "Settings inventory lost controls: {controls}"
+    );
+    // Restart Now shows only while saved settings wait for a running VM.
+    anyhow::ensure!(
+        settings.restart.isHidden()
+            && settings.restart.title().to_string() == "Restart Now"
+            && settings.restart.action() == Some(sel!(restartLimen:)),
+        "Restart Now must stay hidden without a running VM"
     );
     println!(
         "Settings: {controls} pickers across all five panes; bounds, actions and disabled explanations checked"
@@ -7283,6 +8048,13 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
             && !library.play.isEnabled(),
         "Library before Settings did not populate its unavailable state"
     );
+    snapshot_native_view(
+        &*library
+            .window
+            .contentView()
+            .context("Library content absent")?,
+        "library-not-started",
+    )?;
     library
         .empty_title
         .setStringValue(&NSString::from_str("stale"));
@@ -7574,6 +8346,20 @@ pub fn run() -> Result<()> {
         }
     };
     let support = application_support_root()?;
+    // Each guest app with a window on the Mac runs as its own app from here.
+    limen_app::app_bundles::set_root(support.join("Apps"));
+    let apps = support.join("Apps");
+    let _ = std::thread::Builder::new()
+        .name("limen-app-prune".into())
+        .spawn(move || {
+            for folder in limen_app::app_bundles::prune(
+                &apps,
+                std::time::SystemTime::now(),
+                limen_app::app_bundles::UNUSED_FOR,
+            ) {
+                eprintln!("Limen removed unused app {}", folder.display());
+            }
+        });
     let executable = std::env::current_exe().context("could not locate Limen executable")?;
     let resources = BundleResources::from_executable(&executable)?;
     let requirement = RuntimeRequirement::load_bundle(&resources.runtime_requirement())?;
@@ -7634,6 +8420,10 @@ fn application_support_root() -> Result<PathBuf> {
 }
 
 fn application_cache_root(application_support: &Path) -> Result<PathBuf> {
+    // An explicit root keeps its cache with it, even in a bundle that names one.
+    if std::env::args_os().nth(1).is_some() {
+        return Ok(application_support.join("cache"));
+    }
     let key = NSString::from_str("LimenTestCacheRoot");
     if let Some(value) = NSBundle::mainBundle().objectForInfoDictionaryKey(&key) {
         let root = value
@@ -7643,9 +8433,6 @@ fn application_cache_root(application_support: &Path) -> Result<PathBuf> {
             PathBuf::from(root.to_string()),
             "LimenTestCacheRoot in the app bundle",
         );
-    }
-    if std::env::args_os().nth(1).is_some() {
-        return Ok(application_support.join("cache"));
     }
     let home = std::env::var_os("HOME").context("HOME is required for Library/Caches")?;
     Ok(Path::new(&home).join("Library/Caches/Limen"))
@@ -7720,6 +8507,32 @@ fn graphics_option_hint(option: &limen_app::settings_model::GraphicsOptionSettin
         )
     } else {
         option.description.clone()
+    }
+}
+
+#[cfg(test)]
+mod home_restore_tests {
+    use super::{NSDate, NSTimer, schedule_visible_poll};
+    use block2::RcBlock;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[test]
+    fn visible_poll_advances_timer_without_running_inside_notification() {
+        let fired = Arc::new(AtomicBool::new(false));
+        let called = Arc::clone(&fired);
+        let callback = RcBlock::new(move |_| called.store(true, Ordering::Relaxed));
+        // The callback captures only a thread-safe atomic. The timer remains
+        // unscheduled so the test can verify the deadline without a run loop.
+        let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(60.0, true, &callback) };
+        let original_date = timer.fireDate();
+        schedule_visible_poll(false, Some(&timer));
+        assert!(timer.fireDate().isEqualToDate(&original_date));
+        schedule_visible_poll(true, Some(&timer));
+        assert!(timer.fireDate().timeIntervalSinceDate(&NSDate::date()) <= 0.0);
+        assert!(!fired.load(Ordering::Relaxed));
     }
 }
 

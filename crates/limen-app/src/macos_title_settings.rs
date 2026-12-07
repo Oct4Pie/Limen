@@ -52,6 +52,7 @@ pub(super) struct TitleSettingsViews {
     pub(super) option_rows: Vec<Retained<NSView>>,
     option_marks: Vec<Retained<NSTextField>>,
     faster: Retained<NSSwitch>,
+    pub(super) full_speed_in_background: Retained<NSButton>,
     advanced: Retained<NSButton>,
     advanced_label: Retained<NSTextField>,
     pub(super) show_advanced: Cell<bool>,
@@ -325,6 +326,20 @@ impl AppDelegate {
                     }
                 })
                 .collect();
+            // SAFETY: the retained delegate implements this action.
+            let full_speed_in_background = unsafe {
+                NSButton::checkboxWithTitle_target_action(
+                    &NSString::from_str("Keep full speed in background"),
+                    Some(self),
+                    Some(sel!(toggleFullSpeedInBackground:)),
+                    mtm,
+                )
+            };
+            full_speed_in_background.setToolTip(Some(&NSString::from_str(
+                "Limen slows hidden windows by default. Turn this on to keep this game at full speed when Home is hidden. Applies right away.",
+            )));
+            full_speed_in_background.sizeToFit();
+            content.addSubview(&full_speed_in_background);
             let advanced = self.sheet_button(mtm, "Advanced", sel!(toggleTitleAdvanced:));
             advanced.setBezelStyle(NSBezelStyle::PushDisclosure);
             advanced.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
@@ -414,6 +429,7 @@ impl AppDelegate {
                 option_rows,
                 option_marks,
                 faster,
+                full_speed_in_background,
                 advanced,
                 advanced_label,
                 show_advanced: Cell::new(false),
@@ -459,6 +475,13 @@ impl AppDelegate {
                 && self.ivars().resources.linux_games_requirement().is_file(),
         );
         let model = self.library_model()?;
+        let pacing_enabled = self.ivars().background_rate.is_some();
+        views.full_speed_in_background.setHidden(!pacing_enabled);
+        if pacing_enabled {
+            views
+                .full_speed_in_background
+                .setState(isize::from(model.keeps_full_speed_in_background(&id)?));
+        }
         let capabilities = self.ivars().controller.borrow().capabilities().cloned();
         let recommendation = model.title_recommendation(&id, capabilities.as_ref())?;
         views.recommendation_row.setHidden(recommendation.is_none());
@@ -684,6 +707,11 @@ impl AppDelegate {
             } else {
                 advanced_rows.push(view);
             }
+        }
+        if !views.full_speed_in_background.isHidden() {
+            let height = views.full_speed_in_background.frame().size.height;
+            placed.push((&views.full_speed_in_background, y + 4.0, height));
+            y += height + 8.0;
         }
         y += 18.0;
         views

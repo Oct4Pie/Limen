@@ -336,7 +336,7 @@ fn indexed_refresh_never_unpacks_the_seed_and_gives_the_same_disk() {
 #[test]
 #[ignore = "requires pinned native ext4 tools and disposable build/results root"]
 fn an_index_that_does_not_verify_falls_back_to_unpacking() {
-    for case in ["other seed", "wrong file hash"] {
+    for case in ["other seed", "wrong file hash", "other runtime paths"] {
         let (work, disks, _, tools) = fixture();
         fs::write(
             disks.default_machine_record_path(),
@@ -358,6 +358,12 @@ fn an_index_that_does_not_verify_falls_back_to_unpacking() {
         let mut text = String::from_utf8(plain.stdout).unwrap();
         if case == "other seed" {
             text = text.replace(&hash, &"0".repeat(64));
+        } else if case == "other runtime paths" {
+            // Made by an app that owned other paths: it would remove the
+            // paths it doesn't list.
+            let policy = limen_app::runtime_migration::ownership_policy();
+            assert!(text.contains(&policy));
+            text = text.replace(&policy, &"0".repeat(64));
         } else {
             // "new" is the content of /opt/limen/proton/proton in the seed.
             let real = format!("{:x}", Sha256::digest(b"new"));

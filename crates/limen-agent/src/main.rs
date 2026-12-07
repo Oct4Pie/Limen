@@ -14,6 +14,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod clipboard_image;
+
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
 
 #[cfg(target_os = "linux")]
@@ -515,11 +517,14 @@ impl CapabilitySource for CommandCapabilitySource {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent negotiated flags.
 struct AgentSession {
     handshake_complete: bool,
     gamepads_enabled: bool,
     capabilities: Option<RuntimeCapabilities>,
     shutdown_requested: bool,
+    images_enabled: bool,
+    images: clipboard_image::ClipboardImages,
 }
 
 impl AgentSession {
@@ -538,6 +543,7 @@ impl AgentSession {
                 maximum_protocol,
                 requested_features,
                 gamepad_forwarding,
+                clipboard_images,
             } => {
                 if minimum_protocol > maximum_protocol
                     || !(*minimum_protocol..=*maximum_protocol).contains(&PROTOCOL_VERSION)
@@ -559,6 +565,11 @@ impl AgentSession {
                     ];
                     if requested_features.contains(&AgentFeature::WindowOverview) {
                         features.push(AgentFeature::WindowOverview);
+                    }
+                    self.images_enabled = *clipboard_images;
+                    if self.images_enabled {
+                        self.images.start();
+                        features.push(AgentFeature::ClipboardImage);
                     }
                     self.gamepads_enabled =
                         *gamepad_forwarding && Path::new("/run/limen/gamepads.sock").exists();
@@ -656,9 +667,47 @@ impl AgentSession {
                 "send hello before requesting guest clipboard".to_owned(),
                 false,
             ),
-            RequestCommand::GetClipboardText => match read_clipboard_text() {
-                Ok(text) => success(ResponsePayload::ClipboardText { text }),
-                Err(message) => error("clipboard-read-failed", message, true),
+            RequestCommand::GetClipboardText => {
+                let image = if self.images_enabled {
+                    self.images.current()
+                } else {
+                    None
+                };
+                if image.is_some() {
+                    success(ResponsePayload::ClipboardText {
+                        text: String::new(),
+                        image,
+                    })
+                } else {
+                    match read_clipboard_text() {
+                        Ok(text) => success(ResponsePayload::ClipboardText { text, image: None }),
+                        Err(message) => error("clipboard-read-failed", message, true),
+                    }
+                }
+            }
+            RequestCommand::GetClipboardImage { .. } | RequestCommand::SetClipboardImage { .. }
+                if !self.handshake_complete || !self.images_enabled =>
+            {
+                error(
+                    "handshake-required",
+                    "ask for clipboard images in hello first".to_owned(),
+                    false,
+                )
+            }
+            RequestCommand::GetClipboardImage { sha256, offset } => {
+                match self.images.chunk(sha256, *offset) {
+                    Ok(data) => success(ResponsePayload::ClipboardImageChunk { data }),
+                    Err(message) => error("clipboard-read-failed", message, true),
+                }
+            }
+            RequestCommand::SetClipboardImage {
+                sha256,
+                total,
+                offset,
+                data,
+            } => match self.images.receive(sha256, *total, *offset, data) {
+                Ok(complete) => success(ResponsePayload::ClipboardImageSet { complete }),
+                Err(message) => error("clipboard-write-failed", message, true),
             },
             RequestCommand::GetDisplayReport if !self.handshake_complete => error(
                 "handshake-required",
@@ -1116,6 +1165,7 @@ mod tests {
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
             gamepad_forwarding: false,
+            clipboard_images: false,
             requested_features: vec![],
         };
         let response = session.handle(&request(1, hello), &mut source, &mut libraries);
@@ -1146,6 +1196,7 @@ mod tests {
                         minimum_protocol: PROTOCOL_VERSION,
                         maximum_protocol: PROTOCOL_VERSION,
                         gamepad_forwarding: false,
+                        clipboard_images: false,
                         requested_features: if wants_overview {
                             vec![AgentFeature::WindowOverview]
                         } else {
@@ -1201,6 +1252,7 @@ mod tests {
                     minimum_protocol: PROTOCOL_VERSION + 1,
                     maximum_protocol: PROTOCOL_VERSION + 3,
                     gamepad_forwarding: false,
+                    clipboard_images: false,
                     requested_features: vec![],
                 },
             ),
@@ -1249,6 +1301,7 @@ mod tests {
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
             gamepad_forwarding: false,
+            clipboard_images: false,
             requested_features: vec![],
         };
         session.handle(&request(2, hello), &mut source, &mut libraries);
@@ -1277,6 +1330,7 @@ mod tests {
                     minimum_protocol: PROTOCOL_VERSION,
                     maximum_protocol: PROTOCOL_VERSION,
                     gamepad_forwarding: false,
+                    clipboard_images: false,
                     requested_features: vec![],
                 },
             ),

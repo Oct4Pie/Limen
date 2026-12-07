@@ -162,7 +162,7 @@ impl ConsoleDevice {
     fn collect_receive_buffers(
         &mut self,
         port: usize,
-        memory: &impl GuestAddressSpace,
+        memory: &mut impl GuestAddressSpace,
     ) -> Result<()> {
         let queue_index = port_queue(port, false)?;
         while let Some(chain) = self
@@ -176,7 +176,7 @@ impl ConsoleDevice {
         Ok(())
     }
 
-    fn collect_control_buffers(&mut self, memory: &impl GuestAddressSpace) -> Result<()> {
+    fn collect_control_buffers(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
         while let Some(chain) = self.transport.queue_mut(2)?.pop_available(memory)? {
             validate_direction(&chain, true)?;
             self.control_receive_buffers.push_back(chain);

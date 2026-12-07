@@ -13,6 +13,9 @@ const PART_BYTES: u64 = 2 * 1024 * 1024;
 const PARTS: usize = 4;
 const SESSIONS: usize = 10;
 const MARKER_BYTES: u64 = 512 * 1024;
+/// Renderer-loss lines go to `failures.log` as well. Per-pipeline markers can
+/// push them out of both `output.log` and the marker tail within a minute.
+const FAILURE_BYTES: u64 = 256 * 1024;
 /// Status lines the app parses at a high rate (every pipeline, every
 /// second). `output.log` keeps them; the marker summary would otherwise be
 /// rewritten for each one once it is full.
@@ -42,6 +45,8 @@ struct Writer {
     marker_tail: std::collections::VecDeque<Vec<u8>>,
     marker_head_sealed: bool,
     marker_rewrites: u64,
+    failures: File,
+    failure_bytes: u64,
 }
 
 /// Omit whole lines containing credential fields. Arbitrary user text isn't
@@ -85,6 +90,7 @@ impl SessionLog {
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         let file = private_file(&path.join("output.log"))?;
         let markers = private_file(&path.join("markers.log"))?;
+        let failures = private_file(&path.join("failures.log"))?;
         prune_sessions(root)?;
         Ok(Self {
             path,
@@ -99,6 +105,8 @@ impl SessionLog {
                 marker_tail: std::collections::VecDeque::new(),
                 marker_head_sealed: false,
                 marker_rewrites: 0,
+                failures,
+                failure_bytes: 0,
             })),
         })
     }
@@ -137,6 +145,10 @@ impl SessionLog {
         let text = format!("[{stream}] {safe}\n");
         if is_marker(line) {
             persist_marker(&mut w, text.as_bytes())?;
+        }
+        if is_renderer_failure(line) && w.failure_bytes + text.len() as u64 <= FAILURE_BYTES {
+            w.failures.write_all(text.as_bytes())?;
+            w.failure_bytes += text.len() as u64;
         }
         if w.bytes + text.len() as u64 > w.limit {
             w.file.flush()?;
@@ -267,6 +279,7 @@ fn known_session(path: &Path) -> Result<bool> {
                     "output.2.log",
                     "output.3.log",
                     "markers.log",
+                    "failures.log",
                     "session.txt",
                     "capabilities.json",
                 ]
@@ -317,6 +330,79 @@ fn is_marker(line: &str) -> bool {
     (line.starts_with("LIMEN_") && !STATUS_MARKERS.iter().any(|status| line.starts_with(status)))
         || limen_core::GuestSessionFailure::from_log_line(line).is_some()
 }
+/// Renderer worker exits and context losses, with the vkr error that caused
+/// them. These are rare; ordinary vkr chatter stays in `output.log`.
+fn is_renderer_failure(line: &str) -> bool {
+    let line = line.trim_start();
+    if line.starts_with(limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX)
+        || line.starts_with("LIMEN_GRAPHICS_CONTEXT_DESTROYED_AFTER_LOSS:")
+        || line.starts_with("virtio-gpu renderer worker for context ")
+    {
+        return true;
+    }
+    line.contains("virgl_render_server[")
+        && [
+            "exited with status",
+            "DIED on signal",
+            "resulted in CS error",
+            "fatal ring command stream error",
+            "failed to set reply stream",
+        ]
+        .iter()
+        .any(|needle| line.contains(needle))
+}
+/// Graphics and VM switches only; the rest of the launch environment stays out.
+const SETTINGS_PREFIXES: [&str; 16] = [
+    "LIMEN_KK_",
+    "LIMEN_VKR_",
+    "LIMEN_VENUS_",
+    "LIMEN_NPT_",
+    "LIMEN_MVK_",
+    "LIMEN_RENDERER_",
+    "LIMEN_VIRTIO_",
+    "LIMEN_EXPERIMENTAL_",
+    "LIMEN_DEBUG_",
+    "MESA_",
+    "MVK_",
+    "MTL_",
+    "VN_",
+    "VK_",
+    "VIRGL_",
+    "DYLD_",
+];
+
+/// `LIMEN_HOST_SETTINGS`: the switches the VMM child gets, and those Home has
+/// that never reach it (the VMM environment is rebuilt from an allowlist).
+pub(crate) fn host_settings_line(
+    child: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    home: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> String {
+    let selected = |key: &std::ffi::OsStr| {
+        key.to_str()
+            .is_some_and(|key| SETTINGS_PREFIXES.iter().any(|p| key.starts_with(p)))
+    };
+    let child: std::collections::BTreeMap<_, _> =
+        child.into_iter().filter(|(key, _)| selected(key)).collect();
+    let home_only: std::collections::BTreeSet<_> = home
+        .into_iter()
+        .filter(|(key, value)| selected(key) && child.get(key) != Some(value))
+        .map(|(key, _)| key.to_string_lossy().into_owned())
+        .collect();
+    let child: serde_json::Map<_, _> = child
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into(),
+            )
+        })
+        .collect();
+    format!(
+        "LIMEN_HOST_SETTINGS:{}",
+        serde_json::json!({"vmm": child, "home_only": home_only})
+    )
+}
+
 fn private_file(path: &Path) -> std::io::Result<File> {
     crate::private_storage::create_private_file(path)
 }
@@ -325,6 +411,38 @@ fn private_file(path: &Path) -> std::io::Result<File> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn host_settings_line_lists_child_switches_and_home_only_ones() {
+        let pairs = |items: &[(&str, &str)]| -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+            items
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect()
+        };
+        let line = host_settings_line(
+            pairs(&[
+                ("LIMEN_KK_MSC_LEAN", "1"),
+                ("VK_DRIVER_FILES", "/a/kk.json"),
+                ("HOME", "/Users/limen"),
+            ]),
+            pairs(&[
+                ("LIMEN_KK_MSC_LEAN", "1"),
+                ("LIMEN_KK_DRAW_SKIP", "1"),
+                ("VK_DRIVER_FILES", "/opt/homebrew/mvk.json"),
+                ("PATH", "/usr/bin"),
+            ]),
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(line.strip_prefix("LIMEN_HOST_SETTINGS:").unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "vmm": {"LIMEN_KK_MSC_LEAN": "1", "VK_DRIVER_FILES": "/a/kk.json"},
+                "home_only": ["LIMEN_KK_DRAW_SKIP", "VK_DRIVER_FILES"],
+            })
+        );
+        assert!(is_marker(&line));
+    }
     #[test]
     fn session_rotation_preserves_unknown_and_symlinked_entries() {
         let root = tempfile::tempdir().unwrap();
@@ -395,6 +513,41 @@ mod tests {
         assert!(markers.contains("LIMEN_MEMORY_READY"));
         assert!(markers.contains("late failure"));
         assert!(fs::metadata(log.path.join("markers.log")).unwrap().len() <= MARKER_BYTES);
+    }
+    #[test]
+    fn renderer_failures_survive_per_pipeline_marker_floods() {
+        let root = tempfile::tempdir().unwrap();
+        let log = SessionLog::create(root.path()).unwrap();
+        log.writer.lock().unwrap().limit = 4096;
+        let lost =
+            r#"LIMEN_GRAPHICS_CONTEXT_LOST:{"context":19,"owner":"limen-fossilize-replay-exact"}"#;
+        let host = [
+            "Dec  2 03:02:48  virgl_render_server[23886] <Debug>: vkr: failed to set reply stream: invalid res_id 683",
+            "Dec  2 03:02:48  virgl_render_server[23378] <Debug>: worker 23886 exited with status 1",
+        ];
+        for line in host {
+            log.line("stderr", line).unwrap();
+        }
+        log.line("stderr", lost).unwrap();
+        log.line(
+            "stderr",
+            "Dec  2 03:02:49  virgl_render_server[23886] <Debug>: vkr: ring idle",
+        )
+        .unwrap();
+        let future = format!(
+            r#"LIMEN_PIPELINE_FUTURE:{{"worker":1,"pad":"{}"}}"#,
+            "x".repeat(900)
+        );
+        for _ in 0..2000 {
+            log.line("stderr", &future).unwrap();
+        }
+        let failures = fs::read_to_string(log.path.join("failures.log")).unwrap();
+        assert_eq!(failures.lines().count(), 3, "{failures}");
+        assert!(host.iter().all(|line| failures.contains(line)));
+        assert!(failures.contains(lost));
+        assert!(!failures.contains("ring idle"));
+        // A session folder with this file is still recognized and pruned.
+        assert!(known_session(&log.path).unwrap());
     }
     #[test]
     fn a_full_marker_log_is_rewritten_rarely_and_skips_status_lines() {

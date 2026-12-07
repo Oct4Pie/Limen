@@ -7,15 +7,23 @@
 //! unpacking the seed; see `limen_app::runtime_migration::write_seed_index`.
 //! `zstd` is taken from this executable's own directory, then the system
 //! directories, as in the app.
+//!
+//! `limen-seed-index --print-ownership-policy` prints the policy an index
+//! made by this build records, so a cached index made for other paths is
+//! made again.
 
 use anyhow::{Context, Result, bail};
 use limen_app::{
-    runtime_migration::{MigrationTools, write_seed_index},
+    runtime_migration::{MigrationTools, ownership_policy, write_seed_index},
     setup_control::SetupControl,
 };
 use std::{collections::BTreeMap, path::PathBuf};
 
 fn main() -> Result<()> {
+    if std::env::args_os().skip(1).eq(["--print-ownership-policy"]) {
+        println!("{}", ownership_policy());
+        return Ok(());
+    }
     let mut values: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut arguments = std::env::args_os().skip(1);
     while let Some(flag) = arguments.next() {

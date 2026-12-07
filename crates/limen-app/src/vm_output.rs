@@ -548,12 +548,14 @@ fn is_lifecycle_evidence(line: &str) -> bool {
     let line = line.trim_start_matches("\u{1b}[0m");
     is_desktop_ready_line(line)
         || line.starts_with("LIMEN_DESKTOP_RESTARTING:")
+        || line.starts_with("LIMEN_DESKTOP_FAILED:")
         || line == "LIMEN_DESKTOP_RECOVERED"
         || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
         || line.starts_with("LIMEN_LINUX_SHELL_FAILED:")
         || line.starts_with("direct guest backend unavailable:")
         || line.starts_with(limen_core::GRAPHICS_FAILURE_PREFIX)
         || line.starts_with(limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX)
+        || line.starts_with(limen_core::GRAPHICS_IMPORT_FAILURE_PREFIX)
         || line.contains("LIMEN_KK_MSC worker_failed ")
         || line.starts_with("LIMEN_GRAPHICS_PROFILE_REJECTED:")
         || line.starts_with("LIMEN_GRAPHICS_ROUTE_REJECTED:")
@@ -565,6 +567,7 @@ fn is_control_log_line(line: &str) -> bool {
     let line = line.trim_start_matches("\u{1b}[0m");
     is_desktop_ready_line(line)
         || line.starts_with("LIMEN_DESKTOP_RESTARTING:")
+        || line.starts_with("LIMEN_DESKTOP_FAILED:")
         || line == "LIMEN_DESKTOP_RECOVERED"
         || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
         || line.starts_with(limen_core::DISK_SPACE_PREFIX)
@@ -577,6 +580,7 @@ fn is_control_log_line(line: &str) -> bool {
         || line.starts_with("direct guest backend unavailable:")
         || line.starts_with(limen_core::GRAPHICS_FAILURE_PREFIX)
         || line.starts_with(limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX)
+        || line.starts_with(limen_core::GRAPHICS_IMPORT_FAILURE_PREFIX)
         || line.contains(limen_core::PIPELINE_EVENT_PREFIX)
         || line.contains(limen_core::RENDERER_ACTIVITY_PREFIX)
         || line.contains("LIMEN_KK_MSC worker_failed ")
@@ -751,6 +755,13 @@ mod tests {
         assert!(is_control_log_line(
             limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX
         ));
+        for line in [
+            "LIMEN_GRAPHICS_IMPORT_UNSUPPORTED:{}",
+            "LIMEN_DESKTOP_FAILED:labwc-restart-limit:attempts=10:status=134",
+        ] {
+            assert!(is_control_log_line(line));
+            assert!(is_lifecycle_evidence(line));
+        }
     }
     use std::{
         fmt::Write as _,

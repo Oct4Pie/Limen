@@ -199,10 +199,8 @@ considered complete.
 
 ## First release
 
-1. Create and inspect the history-free export using
-   `python3 tools/export_public_tree.py --output /absolute/new-public-tree`.
-   Repository creation, initial commit and publication of that tree are
-   maintainer operations. Never publish the private checkout or its Git history.
+1. Repository creation, the initial commit and publication are maintainer
+   operations.
 2. Configure the environment, tag ruleset, variables and secrets above. For a
    private staging repository, confirm Enterprise Cloud support for required
    reviewers and artifact attestations before enabling releases.

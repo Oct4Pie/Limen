@@ -2,7 +2,7 @@
 //! The only installable paths are recordings and content-addressed AIR cache
 //! entries. Metal archives are deliberately omitted from portable packages.
 use crate::{RuntimeManifestSignature, decode_manifest_public_key};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,6 +16,12 @@ pub const PUBLIC_KEY: &str = include_str!("../../../config/shader-signing.pub");
 pub const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 pub const MAX_MANIFEST: usize = 1024 * 1024;
 pub const MAX_FILES: usize = 65536;
+/// One piece of a piece-addressed package (a recording or one AIR entry).
+pub const MAX_OBJECT: u64 = 1024 * 1024 * 1024;
+/// All pieces of one piece-addressed package; storage checks still apply.
+pub const MAX_PIECED: u64 = 16 * 1024 * 1024 * 1024;
+pub const MAX_CHUNKS: usize = 4096;
+pub const CHUNK_MAGIC: &[u8; 8] = b"LMNSCHK1";
 pub const MAGIC: &[u8; 8] = b"LMNSHDR1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +122,50 @@ pub struct PackageIndex {
     pub document_type: String,
     pub packages: Vec<IndexEntry>,
 }
+/// A package published as separate content-addressed pieces. The manifest is
+/// the same signed document a whole package carries in its header.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiecedEntry {
+    pub key: PackageKey,
+    /// SHA-256 of the signed manifest piece.
+    pub manifest: String,
+    pub size: u64,
+    pub pipeline_count: u32,
+    /// GPU family the curator prepared on, for example `apple10`.
+    pub gpu_family: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChunkRef {
+    pub sha256: String,
+    pub size: u64,
+    pub files: u32,
+}
+/// Signed list of pieces. Updates append chunks of new AIR entries, and the
+/// recording grows by appending, so a player fetches only what is new.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiecedManifest {
+    pub schema_version: u32,
+    pub document_type: String,
+    pub key: PackageKey,
+    pub pipeline_count: u32,
+    pub recording: Vec<PackageFile>,
+    pub chunks: Vec<ChunkRef>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChunkHeader {
+    files: Vec<PackageFile>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiecedIndex {
+    pub schema_version: u32,
+    pub document_type: String,
+    pub packages: Vec<PiecedEntry>,
+}
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignedDocument {
@@ -169,6 +219,157 @@ pub fn verify_index(bytes: &[u8], public_key: &str) -> Result<PackageIndex> {
     Ok(index)
 }
 
+/// # Errors
+/// Rejects any invalid entry, excessive count, duplicate manifest or wrong document.
+pub fn verify_pieced_index(bytes: &[u8], public_key: &str) -> Result<PiecedIndex> {
+    let index: PiecedIndex = serde_json::from_slice(&verify_document(bytes, public_key)?)?;
+    ensure!(
+        index.schema_version == 1 && index.document_type == "shader-index-v2",
+        "wrong shader index"
+    );
+    ensure!(index.packages.len() <= 2000, "too many shader packages");
+    let mut seen = BTreeSet::new();
+    for p in &index.packages {
+        p.key.validate()?;
+        ensure!(
+            p.size > 0
+                && p.size <= MAX_PIECED
+                && p.pipeline_count > 0
+                && hex(&p.manifest, 64)
+                && valid_gpu_family(&p.gpu_family)
+                && seen.insert(p.manifest.clone()),
+            "invalid shader entry"
+        );
+    }
+    Ok(index)
+}
+
+#[must_use]
+pub fn valid_gpu_family(family: &str) -> bool {
+    family
+        .strip_prefix("apple")
+        .is_some_and(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn check_manifest(
+    manifest: &PackageManifest,
+    expected: &PackageKey,
+    member_limit: u64,
+) -> Result<()> {
+    ensure!(
+        manifest.schema_version == 1
+            && manifest.document_type == "shader-package"
+            && &manifest.key == expected,
+        "shader key mismatch"
+    );
+    manifest.key.validate()?;
+    ensure!(
+        !manifest.files.is_empty() && manifest.files.len() <= MAX_FILES,
+        "invalid member count"
+    );
+    let mut paths = BTreeSet::new();
+    for file in &manifest.files {
+        ensure!(
+            valid_path(&file.path)
+                && paths.insert(&file.path)
+                && hex(&file.sha256, 64)
+                && file.size > 0
+                && file.size <= member_limit,
+            "invalid member"
+        );
+    }
+    Ok(())
+}
+
+/// Verify a signed piece-addressed manifest. Recording files and chunks are
+/// verified against these hashes as they arrive.
+/// # Errors
+/// Rejects bad signatures, key mismatches, unsafe paths and oversized pieces.
+pub fn verify_pieced_manifest(
+    signed: &[u8],
+    expected: &PackageKey,
+    public_key: &str,
+) -> Result<PiecedManifest> {
+    let manifest: PiecedManifest = serde_json::from_slice(&verify_document(signed, public_key)?)?;
+    ensure!(
+        manifest.schema_version == 1
+            && manifest.document_type == "shader-package-v2"
+            && &manifest.key == expected
+            && manifest.pipeline_count > 0,
+        "shader key mismatch"
+    );
+    manifest.key.validate()?;
+    let names: Vec<String> = ["profile.json", "complete.json", "recording.foz"]
+        .iter()
+        .map(|n| format!("recordings/{}/{n}", expected.device_profile_sha256))
+        .collect();
+    ensure!(
+        manifest.recording.len() == 3
+            && manifest.recording.iter().zip(&names).all(|(f, n)| {
+                &f.path == n && hex(&f.sha256, 64) && f.size > 0 && f.size <= MAX_OBJECT
+            }),
+        "invalid recording pieces"
+    );
+    let mut seen = BTreeSet::new();
+    ensure!(
+        manifest.chunks.len() <= MAX_CHUNKS
+            && manifest.chunks.iter().all(|c| {
+                hex(&c.sha256, 64)
+                    && c.size > 12
+                    && c.size <= MAX_PACKAGE
+                    && c.files > 0
+                    && seen.insert(c.sha256.clone())
+            }),
+        "invalid shader chunks"
+    );
+    let total = manifest.recording.iter().map(|f| f.size).sum::<u64>()
+        + manifest.chunks.iter().map(|c| c.size).sum::<u64>();
+    ensure!(total <= MAX_PIECED, "shader package too large");
+    Ok(manifest)
+}
+
+/// Read a verified chunk's header. The caller has already checked the whole
+/// chunk's hash against the signed manifest; each file's hash is checked as
+/// it is installed. Returns files with their data offsets.
+/// # Errors
+/// Rejects unknown formats, unsafe or duplicate paths and size mismatches.
+pub fn chunk_files<R: Read + Seek>(reader: &mut R, files: u32) -> Result<Vec<(PackageFile, u64)>> {
+    let length = reader.seek(SeekFrom::End(0))?;
+    reader.rewind()?;
+    let mut header = [0u8; 12];
+    reader.read_exact(&mut header)?;
+    ensure!(&header[..8] == CHUNK_MAGIC, "unknown chunk format");
+    let size = u32::from_le_bytes(header[8..12].try_into()?) as usize;
+    ensure!(size <= MAX_MANIFEST * 2, "chunk header too large");
+    let mut bytes = vec![0; size];
+    reader.read_exact(&mut bytes)?;
+    let list: ChunkHeader = serde_json::from_slice(&bytes)?;
+    ensure!(
+        list.files.len() == files as usize
+            && !list.files.is_empty()
+            && list.files.len() <= MAX_FILES,
+        "chunk file count mismatch"
+    );
+    let mut at = 12 + size as u64;
+    let mut paths = BTreeSet::new();
+    let mut out = Vec::with_capacity(list.files.len());
+    for file in list.files {
+        ensure!(
+            file.path.starts_with("air/")
+                && valid_path(&file.path)
+                && paths.insert(file.path.clone())
+                && hex(&file.sha256, 64)
+                && file.size > 0,
+            "invalid chunk file"
+        );
+        let end = at.checked_add(file.size).context("chunk too large")?;
+        out.push((file, at));
+        at = end;
+    }
+    ensure!(at == length, "chunk length mismatch");
+    Ok(out)
+}
+
 /// A package never supplies absolute paths, links, executable files, caches
 /// belonging to another store, or arbitrary directory names.
 #[must_use]
@@ -207,25 +408,10 @@ pub fn verify_package<R: Read + Seek>(
     let mut signed = vec![0; size];
     reader.read_exact(&mut signed)?;
     let manifest: PackageManifest = serde_json::from_slice(&verify_document(&signed, public_key)?)?;
-    ensure!(
-        manifest.schema_version == 1
-            && manifest.document_type == "shader-package"
-            && &manifest.key == expected,
-        "shader key mismatch"
-    );
-    manifest.key.validate()?;
-    ensure!(
-        !manifest.files.is_empty() && manifest.files.len() <= MAX_FILES,
-        "invalid member count"
-    );
-    let mut paths = BTreeSet::new();
+    check_manifest(&manifest, expected, MAX_PACKAGE)?;
     let mut offsets = Vec::new();
     let mut buffer = vec![0u8; 65536];
     for file in &manifest.files {
-        ensure!(
-            valid_path(&file.path) && paths.insert(&file.path) && hex(&file.sha256, 64),
-            "invalid member"
-        );
         let at = reader.stream_position()?;
         ensure!(
             file.size > 0
@@ -357,5 +543,124 @@ mod tests {
         manifest.files.push(manifest.files[0].clone());
         let (bytes, public) = bundle(&manifest, &[data.as_slice(), data.as_slice()].concat());
         assert!(verify_package(&mut std::io::Cursor::new(bytes), &key, &public).is_err());
+    }
+
+    #[test]
+    fn pieced_index_and_manifest_bind_keys_families_and_member_bounds() {
+        let key = PackageKey {
+            steam_app_id: 570,
+            build_id: "123".into(),
+            route: "dxvk-kosmickrisp".into(),
+            codegen_identity: "a".repeat(64),
+            converter_sha256: "b".repeat(64),
+            translator_revision: "c".repeat(40),
+            venus_revision: "d".repeat(40),
+            transport_revision: "e".repeat(40),
+            device_profile_sha256: "f".repeat(64),
+            runtime_sha256: "1".repeat(64),
+        };
+        let entry = |family: &str, manifest: &str| PiecedEntry {
+            key: key.clone(),
+            manifest: manifest.into(),
+            size: 9,
+            pipeline_count: 1,
+            gpu_family: family.into(),
+        };
+        let index = |packages: Vec<PiecedEntry>| {
+            signed(
+                &serde_json::to_vec(&PiecedIndex {
+                    schema_version: 1,
+                    document_type: "shader-index-v2".into(),
+                    packages,
+                })
+                .unwrap(),
+            )
+        };
+        let (bytes, public) = index(vec![entry("apple10", &"2".repeat(64))]);
+        assert_eq!(
+            verify_pieced_index(&bytes, &public).unwrap().packages.len(),
+            1
+        );
+        for bad in [
+            vec![entry("m5", &"2".repeat(64))],
+            vec![entry("apple10", "short")],
+            vec![
+                entry("apple10", &"2".repeat(64)),
+                entry("apple9", &"2".repeat(64)),
+            ],
+        ] {
+            let (bytes, public) = index(bad);
+            assert!(verify_pieced_index(&bytes, &public).is_err());
+        }
+        // The whole-package index is a different document and can't stand in.
+        let (old, public) =
+            signed(br#"{"schema_version":1,"document_type":"shader-index","packages":[]}"#);
+        assert!(verify_pieced_index(&old, &public).is_err());
+        let piece = |name: &str, size: u64| PackageFile {
+            path: format!("recordings/{}/{name}", "f".repeat(64)),
+            size,
+            sha256: "3".repeat(64),
+        };
+        let mut manifest = PiecedManifest {
+            schema_version: 1,
+            document_type: "shader-package-v2".into(),
+            key: key.clone(),
+            pipeline_count: 1,
+            recording: vec![
+                piece("profile.json", 10),
+                piece("complete.json", 10),
+                piece("recording.foz", MAX_PACKAGE + 1),
+            ],
+            chunks: vec![ChunkRef {
+                sha256: "4".repeat(64),
+                size: 100,
+                files: 1,
+            }],
+        };
+        let sign = |m: &PiecedManifest| signed(&serde_json::to_vec(m).unwrap());
+        let (bytes, public) = sign(&manifest);
+        assert!(verify_pieced_manifest(&bytes, &key, &public).is_ok());
+        let mut wrong = key.clone();
+        wrong.route = "venus-kosmickrisp".into();
+        assert!(verify_pieced_manifest(&bytes, &wrong, &public).is_err());
+        manifest.recording[2].size = MAX_OBJECT + 1;
+        let (bytes, public) = sign(&manifest);
+        assert!(verify_pieced_manifest(&bytes, &key, &public).is_err());
+        manifest.recording[2].size = 10;
+        manifest.recording.swap(0, 1);
+        let (bytes, public) = sign(&manifest);
+        assert!(verify_pieced_manifest(&bytes, &key, &public).is_err());
+        manifest.recording.swap(0, 1);
+        manifest.chunks.push(manifest.chunks[0].clone());
+        let (bytes, public) = sign(&manifest);
+        assert!(verify_pieced_manifest(&bytes, &key, &public).is_err());
+    }
+
+    #[test]
+    fn chunk_files_bind_paths_counts_and_lengths() {
+        // Chunks: a header, then each AIR file in order, nothing else.
+        let chunk = |files: &[(&str, &[u8])], tail: &[u8]| {
+            let list: Vec<_> = files
+                .iter()
+                .map(|(path, data)| serde_json::json!({"path":path,"size":data.len(),"sha256":format!("{:x}", Sha256::digest(data))}))
+                .collect();
+            let header = serde_json::to_vec(&serde_json::json!({ "files": list })).unwrap();
+            let mut bytes = CHUNK_MAGIC.to_vec();
+            bytes.extend(u32::try_from(header.len()).unwrap().to_le_bytes());
+            bytes.extend(header);
+            for (_, data) in files {
+                bytes.extend(*data);
+            }
+            bytes.extend(tail);
+            std::io::Cursor::new(bytes)
+        };
+        let air = format!("air/mesa_shader_cache/aa/{}", "b".repeat(62));
+        let files = chunk_files(&mut chunk(&[(&air, b"AIR one")], b""), 1).unwrap();
+        assert_eq!(files[0].0.size, 7);
+        assert!(chunk_files(&mut chunk(&[(&air, b"AIR one")], b"x"), 1).is_err());
+        assert!(chunk_files(&mut chunk(&[(&air, b"AIR one")], b""), 2).is_err());
+        assert!(chunk_files(&mut chunk(&[(&air, b"a"), (&air, b"b")], b""), 2).is_err());
+        let recording = format!("recordings/{}/recording.foz", "f".repeat(64));
+        assert!(chunk_files(&mut chunk(&[(&recording, b"r")], b""), 1).is_err());
     }
 }

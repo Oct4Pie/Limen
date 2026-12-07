@@ -1,6 +1,8 @@
 //! Bounded host-event ingress. The VMM only performs nonblocking queue reads.
 
 use crate::{PresentationClient, VmmEvent};
+#[cfg(target_os = "macos")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::{
     sync::{
         Arc,
@@ -23,6 +25,52 @@ const ERROR_GRACE: Duration = if cfg!(test) {
 const FIRST_RETRY: Duration = Duration::from_millis(50);
 const MAX_RETRY: Duration = Duration::from_secs(1);
 
+#[derive(Default)]
+struct IdleWait {
+    #[cfg(target_os = "macos")]
+    reader: Option<OwnedFd>,
+}
+
+impl IdleWait {
+    #[cfg(target_os = "macos")]
+    fn inherited() -> Result<Self, String> {
+        let Some(value) = std::env::var_os(crate::EVENT_WAKE_SLOT_ENV) else {
+            return Ok(Self::default());
+        };
+        let slot = value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or("invalid inherited presentation event slot")?;
+        let fd = unsafe { crate::limen_mach_relay_event_wake_connect(slot) };
+        if fd < 0 {
+            return Err("could not acquire the inherited presentation event descriptor".into());
+        }
+        // The spawn contract grants this VMM one owned, read-only descriptor.
+        let reader = unsafe { OwnedFd::from_raw_fd(fd) };
+        if unsafe { crate::limen_xpc_event_wake_claim(fd) } != 0 {
+            return Err("could not claim the inherited presentation event pipe".into());
+        }
+        eprintln!("LIMEN_EVENT_WAKE inherited queue readiness pipe");
+        Ok(Self {
+            reader: Some(reader),
+        })
+    }
+
+    fn wait(&mut self, queue_was_empty: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(reader) = &self.reader {
+            if unsafe { crate::limen_xpc_event_wake_wait(reader.as_raw_fd()) } == 0 {
+                return;
+            }
+            eprintln!("LIMEN_EVENT_WAKE pipe closed, resuming broker polls");
+            self.reader = None;
+        }
+        if queue_was_empty {
+            thread::park_timeout(IDLE_POLL_INTERVAL);
+        }
+    }
+}
+
 pub struct VmmEventPump {
     receiver: Option<Receiver<Result<VmmEvent, String>>>,
     stopped: Arc<AtomicBool>,
@@ -40,7 +88,11 @@ impl VmmEventPump {
         if client.relay_raw().is_some() {
             // Reuse the request's session string on every empty-queue poll.
             let request = crate::RelayRequest::PollVmmEvent { session_id };
-            return Self::spawn(move || {
+            let idle_wait = IdleWait::inherited().unwrap_or_else(|error| {
+                eprintln!("LIMEN_EVENT_WAKE {error}; resuming broker polls");
+                IdleWait::default()
+            });
+            return Self::spawn_with_wait(idle_wait, move || {
                 let (response, surface) = client.relay_request(&request)?;
                 if !surface.is_null() {
                     unsafe { crate::limen_xpc_release_surface(surface) };
@@ -56,6 +108,13 @@ impl VmmEventPump {
     }
 
     fn spawn(
+        poll: impl FnMut() -> Result<Option<VmmEvent>, String> + Send + 'static,
+    ) -> Result<Self, String> {
+        Self::spawn_with_wait(IdleWait::default(), poll)
+    }
+
+    fn spawn_with_wait(
+        mut idle_wait: IdleWait,
         mut poll: impl FnMut() -> Result<Option<VmmEvent>, String> + Send + 'static,
     ) -> Result<Self, String> {
         let (sender, receiver) = sync_channel(EVENT_CAPACITY);
@@ -66,8 +125,25 @@ impl VmmEventPump {
             .spawn(move || {
                 let mut failing_since: Option<Instant> = None;
                 let mut retry = FIRST_RETRY;
+                let profile = std::env::var_os("LIMEN_PROFILE").is_some_and(|value| value == "1");
+                let mut last_report = Instant::now();
+                let mut polls = 0_u64;
+                let mut empty = 0_u64;
                 while !worker_stop.load(Ordering::Acquire) {
                     let result = poll();
+                    if profile {
+                        polls += 1;
+                        empty += u64::from(matches!(result, Ok(None)));
+                        let elapsed = last_report.elapsed().as_secs_f64();
+                        if elapsed >= 5.0 {
+                            eprintln!(
+                                "LIMEN_EVENT_POLL elapsed={elapsed:.3} calls={polls} empty={empty}"
+                            );
+                            last_report = Instant::now();
+                            polls = 0;
+                            empty = 0;
+                        }
+                    }
                     if result.is_ok() {
                         failing_since = None;
                         retry = FIRST_RETRY;
@@ -79,8 +155,9 @@ impl VmmEventPump {
                             if sender.send(Ok(event)).is_err() {
                                 break;
                             }
+                            idle_wait.wait(false);
                         }
-                        Ok(None) => thread::park_timeout(IDLE_POLL_INTERVAL),
+                        Ok(None) => idle_wait.wait(true),
                         Err(error) => {
                             let since = *failing_since.get_or_insert_with(Instant::now);
                             if since.elapsed() >= ERROR_GRACE {

@@ -32,7 +32,10 @@ fn main() {
             limen_app::prepared_shaders::install_package(
                 std::path::Path::new(&arguments[1]),
                 std::path::Path::new(&arguments[0]),
-                &requirement.package_sha256,
+                &limen_app::prepared_shaders::RuntimeIdentity::new(
+                    requirement.package_sha256,
+                    &resources.guest_graphics_provenance(),
+                ),
             )
         })();
         if let Err(error) = result {
@@ -64,6 +67,16 @@ fn main() {
     {
         if let Err(error) = presentation_host::check_offscreen_capture_release() {
             eprintln!("Offscreen input check failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(feature = "developer-tools")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--offscreen-app-windows-check"))
+    {
+        if let Err(error) = presentation_host::app_window_fixture::check() {
+            eprintln!("Offscreen app windows check failed: {error:#}");
             std::process::exit(1);
         }
         return;
@@ -174,7 +187,7 @@ fn xpc_presentation_cross_process_smoke() -> Result<(), String> {
     client.send_refresh_rate(SESSION, 120)?;
     client.send_clipboard_mode(SESSION, 2)?;
     eprintln!("Home smoke presentation broker pid: {}", client.peer_pid());
-    let relay = limen_xpc::PresentationRelay::new(client.clone())?;
+    let relay = limen_xpc::PresentationRelay::new(client.clone(), SESSION)?;
 
     let result = (|| -> Result<(), String> {
         let executable = std::env::current_exe()
@@ -248,6 +261,7 @@ fn verify_clear_retirement(
         source_y: 0,
         source_width: width,
         source_height: height,
+        guest_size: None,
         pixel_format: limen_xpc::PixelFormat::Bgra8Unorm,
     };
     client.frame_ready(session, "clear-probe", 0, 1, &frame)?;

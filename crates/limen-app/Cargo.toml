@@ -15,6 +15,10 @@ name = "Limen"
 path = "src/main.rs"
 
 [[bin]]
+name = "limen-app-helper"
+path = "src/bin/app_helper.rs"
+
+[[bin]]
 name = "limen-seed-index"
 path = "src/bin/seed_index.rs"
 
@@ -44,11 +48,13 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
   "NSApplication",
   "NSAppearance",
+  "NSGraphics",
   "NSGraphicsContext",
   "NSBezierPath",
   "NSAlert",
   "NSButton",
   "NSBox",
+  "NSScreen",
   "NSScrollView",
   "NSSearchField",
   "NSClipView",
@@ -72,6 +78,9 @@ objc2-app-kit = { version = "0.3", features = [
   "NSResponder",
   "NSSavePanel",
   "NSSlider",
+  "NSStatusBar",
+  "NSStatusBarButton",
+  "NSStatusItem",
   "NSStepper",
   "NSSwitch",
   "NSText",
@@ -95,11 +104,13 @@ objc2-foundation = { version = "0.3", features = [
     "NSBundle",
     "NSDate",
     "NSDateFormatter",
+  "NSDictionary",
     "NSIndexSet",
     "NSNotification",
     "NSObject",
     "NSRunLoop",
     "NSRegularExpression",
+  "NSSet",
     "NSString",
     "NSTimer",
     "NSUserDefaults",

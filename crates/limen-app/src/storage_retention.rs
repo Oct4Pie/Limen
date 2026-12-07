@@ -107,6 +107,10 @@ pub(crate) fn clear_inspection(path: &Path) -> Result<()> {
     remove(path)
 }
 
+/// The record of which seed and ownership policy a disk's runtime files
+/// match, beside its machine record. A disk made in seed staging has one too.
+pub(crate) const REFRESH_RECORD: &str = "refresh-record.json";
+
 pub(crate) fn clear_seed(path: &Path) -> Result<()> {
     real_path(path)?;
     if !seed_contents_known(path, "")? {
@@ -140,7 +144,9 @@ fn seed_contents_known(root: &Path, relative: &str) -> Result<bool> {
             }
         } else if entry.file_type()?.is_file() {
             let allowed = if relative == "machines/default" {
-                ["machine.json", "runtime.ext4"].contains(&name) || temporary(name)
+                ["machine.json", "runtime.ext4"].contains(&name)
+                    || name == REFRESH_RECORD
+                    || temporary(name)
             } else {
                 relative.starts_with("machines/default/.")
                     && ["runtime-root.ext4", ".limen-seed-staging"].contains(&name)

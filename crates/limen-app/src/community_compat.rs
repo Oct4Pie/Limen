@@ -20,6 +20,8 @@ struct Cheat {
 struct Game {
     steam_app_id: u32,
     #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
     newly_working: Option<Improvement>,
 }
 #[derive(Deserialize)]
@@ -46,6 +48,18 @@ pub fn blocked(root: &Path, id: &str) -> bool {
             .iter()
             .any(|c| c.app_id == id && c.status == "blocked")
     })
+}
+/// Community status per Steam app id, e.g. `Runs`.
+#[must_use]
+pub fn statuses(root: &Path) -> std::collections::BTreeMap<u32, String> {
+    read(root)
+        .map(|d| {
+            d.games
+                .into_iter()
+                .filter_map(|g| Some((g.steam_app_id, g.status?)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 #[must_use]
 pub fn improved(root: &Path, id: &str) -> bool {

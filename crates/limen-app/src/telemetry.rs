@@ -10,21 +10,22 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Version 2 adds public per-game totals and the 30-day limit. Version 3
 /// discloses the service's daily anonymous sender code
 /// (`services/telemetry/src/abuse.ts`). A new version asks everyone again.
-pub const PRIVACY_VERSION: u32 = 7;
-pub const PRIVACY_NOTICE: &str = "If you share, Limen sends a summary after each game: its Steam ID, how long it ran, whether it started, crashed or hung (with any Windows error code), its frame rate and shader preparation counts, the graphics settings used, the Limen and runtime versions, and a random ID so no summary is counted twice. It also includes your Mac chip family, memory class and macOS major version; VM startup time, app or VM failures, memory pressure and time waiting for shaders; coarse display size and refresh rate, full screen or window, battery or plugged in, Low Power Mode and thermal pressure; route mismatches and counts of settings changes. Unavailable measurements stay empty.\n\nIf you rate a session, its rating is sent with that summary's random ID. Setup progress sends only the step reached, elapsed time and failure kind, with a separate random install ID that changes monthly. Summaries, ratings and setup events never send account details, serial numbers, exact memory, logs, file names or screenshots. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game are public. Individual summaries and setup events are deleted after 30 days.\n\nLimen downloads recommended settings, compatibility results and a prepared-shader list for all games, even if you don't share summaries. Prepared shader downloads tell the service which package you request. These requests send no account details; the service sees your internet address but does not keep it.\n\nShare Shaders is on unless you turn it off in Limen Settings or for a game in the Library. It sends each game's shader recordings, including the game's program name and enabled graphics features, and game-build and graphics versions, checked for personal information, so the developers can prepare shaders for other players. Player uploads are never served directly and are deleted after 30 days.";
+/// Version 8 adds problem notes sent when a problem happens.
+pub const PRIVACY_VERSION: u32 = 8;
+pub const PRIVACY_NOTICE: &str = "If you share, Limen sends a summary after each game: its Steam ID, how long it ran, whether it started, crashed or hung (with any Windows error code), its frame rate and shader preparation counts, the graphics settings used, the Limen and runtime versions, and a random ID so no summary is counted twice. It also includes your Mac chip family, memory class and macOS major version; VM startup time, app or VM failures, memory pressure and time waiting for shaders; coarse display size and refresh rate, full screen or window, battery or plugged in, Low Power Mode and thermal pressure; route mismatches and counts of settings changes. Unavailable measurements stay empty.\n\nWhen a game crashes, hangs or doesn't start, its graphics stop working or aren't supported, or Limen or its Linux system quits unexpectedly, Limen sends a short problem note right away: the kind of problem, the game's Steam ID and Windows error code if any, the graphics settings, the Limen and runtime versions, how long the game had been running and your Mac class, with a random ID so it's counted once.\n\nIf you rate a session, its rating is sent with that summary's random ID. Setup progress sends only the step reached, elapsed time and failure kind, with a separate random install ID that changes monthly. Summaries, problem notes, ratings and setup events never send account details, serial numbers, exact memory, logs, file names or screenshots. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game are public. Individual summaries and setup events are deleted after 30 days.\n\nLimen downloads recommended settings, compatibility results and a prepared-shader list for all games, even if you don't share summaries. Prepared shader downloads tell the service which package you request. These requests send no account details; the service sees your internet address but does not keep it.\n\nShare Shaders is on unless you turn it off in Limen Settings or for a game in the Library. It sends each game's shader recordings, including the game's program name and enabled graphics features, and game-build and graphics versions, checked for personal information, so the developers can prepare shaders for other players. Player uploads are never served directly and are deleted after 30 days.";
 
 /// Whether this build was given the service's address (`LIMEN_TELEMETRY_ENDPOINT`).
 /// Without it, sharing is recorded but nothing is ever sent.
 #[must_use]
 pub fn uploads_built_in() -> bool {
-    crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT.is_some()
+    crate::telemetry_upload::summary_endpoint().is_some()
 }
 
 /// The same service's `/v1/reports` address, for reports a tester chooses to
 /// send. None when the build has no service address.
 #[must_use]
 pub fn report_endpoint() -> Option<String> {
-    crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT
+    crate::telemetry_upload::summary_endpoint()
         .and_then(|events| events.strip_suffix("/v1/events"))
         .map(|base| format!("{base}/v1/reports"))
 }
@@ -508,6 +509,16 @@ impl SessionRecord {
     }
 }
 
+impl SessionRecord {
+    /// The summary's route and version fields, for an incident event.
+    pub(crate) fn incident_route(&self) -> Option<String> {
+        recommendation_route(&self.route, self.identity.executable_name.as_deref())
+    }
+    pub(crate) fn incident_version(&self, key: &str) -> Option<String> {
+        approved_version(self.versions.get(key))
+    }
+}
+
 fn approved_version(value: Option<&String>) -> Option<String> {
     value
         .filter(|s| {
@@ -839,6 +850,36 @@ mod tests {
         listed.sort();
         assert_eq!(sent, listed);
         for (field, words) in NOTICE_FIELDS {
+            assert!(PRIVACY_NOTICE.contains(words), "{field}: {words}");
+        }
+    }
+    #[test]
+    fn privacy_notice_names_every_problem_report_field() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../services/telemetry/test/fixtures/incident-hang.json"
+        ))
+        .unwrap();
+        let event: crate::incidents::IncidentEvent = serde_json::from_value(fixture).unwrap();
+        let fields = [
+            ("schema_version", "problem note"),
+            ("incident_id", "random ID so it's counted once"),
+            ("class", "the kind of problem"),
+            ("detail", "the kind of problem"),
+            ("steam_app_id", "Steam ID"),
+            ("windows_exception", "Windows error code"),
+            ("route", "graphics settings"),
+            ("app_version", "Limen and runtime versions"),
+            ("runtime_version", "Limen and runtime versions"),
+            ("seconds_into_session", "how long the game had been running"),
+            ("mac_class", "your Mac class"),
+        ];
+        let sent = serde_json::to_value(event).unwrap();
+        let mut keys: Vec<_> = sent.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        let mut listed: Vec<_> = fields.iter().map(|(f, _)| (*f).to_owned()).collect();
+        listed.sort();
+        assert_eq!(keys, listed);
+        for (field, words) in fields {
             assert!(PRIVACY_NOTICE.contains(words), "{field}: {words}");
         }
     }

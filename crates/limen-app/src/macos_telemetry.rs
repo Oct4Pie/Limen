@@ -44,16 +44,6 @@ impl Drop for RatingPanel {
     }
 }
 
-impl RatingPanel {
-    /// The Library title this rating belongs to.
-    pub(super) fn title_id(&self) -> Option<String> {
-        self.record
-            .identity
-            .steam_app_id
-            .map(|id| format!("steam-{id}"))
-    }
-}
-
 pub(super) fn rating_view(
     mtm: MainThreadMarker,
     name: &str,

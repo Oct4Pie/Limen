@@ -418,6 +418,17 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
             request.cpus
         );
     }
+    eprintln!(
+        "{}",
+        settings_line(
+            &request.command_line,
+            request.cpus,
+            request.memory_bytes,
+            hardware_tso,
+            advertise_tso,
+            crate::virtio::event_idx_offered()
+        )
+    );
     let gic = GicLayout::query()?;
     let advertised_gicr_size = gic.redistributor_size_for(request.cpus)?;
     let kernel_start = kernel_entry(&kernel)?;
@@ -630,6 +641,37 @@ fn create_gpu(
         gpu.set_display_refresh_hz(display.refresh_hz);
     }
     Ok(gpu)
+}
+
+/// One `LIMEN_VM_SETTINGS` line: the switches this VM actually runs with.
+fn settings_line(
+    command_line: &str,
+    cpus: usize,
+    memory_bytes: u64,
+    mode: GuestMemoryModel,
+    tso_abi: bool,
+    event_idx: bool,
+) -> String {
+    let kernel: serde_json::Map<_, _> = command_line
+        .split_ascii_whitespace()
+        .filter(|argument| argument.starts_with("limen."))
+        .map(|argument| {
+            let (key, value) = argument.split_once('=').unwrap_or((argument, ""));
+            (key.to_owned(), value.into())
+        })
+        .collect();
+    format!(
+        "LIMEN_VM_SETTINGS:{}",
+        serde_json::json!({
+            "tso": if mode == GuestMemoryModel::Tso { "hardware" } else { "off" },
+            "actlr_el1": if mode == GuestMemoryModel::Tso { "0x2" } else { "0x0" },
+            "tso_abi": tso_abi,
+            "event_idx": event_idx,
+            "vcpus": cpus,
+            "memory_mib": memory_bytes >> 20,
+            "kernel": kernel,
+        })
+    )
 }
 
 fn command_line_has_flag(command_line: &str, flag: &str) -> bool {
@@ -928,11 +970,14 @@ struct DirectControl {
     clipboard_last_mac_text: Option<String>,
     clipboard_retry_mac_text: Option<String>,
     clipboard_error_logged: bool,
+    supports_clipboard_images: bool,
+    clipboard_images: crate::clipboard_image::ImageTransfer,
 }
 
 enum ClipboardPending {
     Get { id: u64 },
     Set { id: u64, text: String },
+    Image { id: u64 },
 }
 
 fn window_response_report(body: &ResponseBody) -> limen_protocol::WindowReport {
@@ -1036,6 +1081,8 @@ impl DirectControl {
             clipboard_last_mac_text: None,
             clipboard_retry_mac_text: None,
             clipboard_error_logged: false,
+            supports_clipboard_images: false,
+            clipboard_images: crate::clipboard_image::ImageTransfer::default(),
         })
     }
 
@@ -1053,6 +1100,7 @@ impl DirectControl {
         self.clipboard_last_mac_text = None;
         self.clipboard_retry_mac_text = None;
         self.clipboard_error_logged = false;
+        self.clipboard_images.reset();
         self.clipboard_last_poll = Instant::now()
             .checked_sub(Duration::from_millis(400))
             .unwrap_or_else(Instant::now);
@@ -1079,6 +1127,7 @@ impl DirectControl {
                     maximum_protocol: PROTOCOL_VERSION,
                     requested_features: vec![AgentFeature::WindowOverview],
                     gamepad_forwarding: true,
+                    clipboard_images: true,
                 },
             });
             queue_message(console, memory, &hello)?;
@@ -1375,6 +1424,7 @@ impl DirectControl {
         eprintln!("direct control connected: protocol {protocol_version}, agent {agent_version}");
         self.supports_steam_library = features.contains(&AgentFeature::SteamLibrary);
         self.supports_clipboard = features.contains(&AgentFeature::ClipboardText);
+        self.supports_clipboard_images = features.contains(&AgentFeature::ClipboardImage);
         queue_message(
             console,
             memory,
@@ -1485,8 +1535,18 @@ impl DirectControl {
             || self.clipboard_mode == ClipboardSharing::Off
             || !self.supports_clipboard
             || self.clipboard_pending.is_some()
-            || self.clipboard_last_poll.elapsed() < POLL_INTERVAL
         {
+            return Ok(());
+        }
+        // An image transfer sends its next chunk at once.
+        if let Some(command) = self.clipboard_images.next_command() {
+            let id = self.clipboard_next_id;
+            self.clipboard_next_id = self.clipboard_next_id.wrapping_add(1);
+            queue_message(console, memory, &Message::Request(Request { id, command }))?;
+            self.clipboard_pending = Some(ClipboardPending::Image { id });
+            return Ok(());
+        }
+        if self.clipboard_last_poll.elapsed() < POLL_INTERVAL {
             return Ok(());
         }
         self.clipboard_last_poll = Instant::now();
@@ -1504,6 +1564,14 @@ impl DirectControl {
                 }
                 PasteboardChange::NonText => {
                     self.clipboard_retry_mac_text = None;
+                    if self.supports_clipboard_images
+                        && let Some(png) =
+                            self.clipboard.as_ref().and_then(HostClipboard::image_png)
+                        && self.clipboard_images.offer_mac(png)
+                    {
+                        self.clipboard_last_mac_text = None;
+                        return Ok(());
+                    }
                     None
                 }
                 PasteboardChange::Unchanged => self.clipboard_retry_mac_text.take(),
@@ -1539,12 +1607,15 @@ impl DirectControl {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One arm per request and reply.
     fn handle_clipboard_response(&mut self, response: &Response) -> Result<bool> {
         let Some(pending) = self.clipboard_pending.as_ref() else {
             return Ok(false);
         };
         let expected_id = match pending {
-            ClipboardPending::Get { id } | ClipboardPending::Set { id, .. } => *id,
+            ClipboardPending::Get { id }
+            | ClipboardPending::Set { id, .. }
+            | ClipboardPending::Image { id } => *id,
         };
         if response.id != expected_id {
             return Ok(false);
@@ -1571,7 +1642,54 @@ impl DirectControl {
             (
                 ClipboardPending::Get { .. },
                 ResponseBody::Success {
-                    payload: ResponsePayload::ClipboardText { text },
+                    payload:
+                        ResponsePayload::ClipboardText {
+                            image: Some(image), ..
+                        },
+                },
+            ) => {
+                self.clipboard_error_logged = false;
+                if self.clipboard_mode.allows_linux_to_mac() && self.supports_clipboard_images {
+                    self.clipboard_images.offer_guest(image);
+                }
+            }
+            (
+                ClipboardPending::Image { .. },
+                ResponseBody::Success {
+                    payload: ResponsePayload::ClipboardImageChunk { data },
+                },
+            ) => match self.clipboard_images.guest_chunk(data) {
+                Ok(Some(png)) => {
+                    if let Some(clipboard) = self.clipboard.as_mut() {
+                        if clipboard.set_png(&png) {
+                            // Text from before the image must be sent again.
+                            self.clipboard_last_mac_text = None;
+                            self.clipboard_last_guest_text = None;
+                        } else {
+                            eprintln!("could not update Mac image clipboard");
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("{error}"),
+            },
+            (
+                ClipboardPending::Image { .. },
+                ResponseBody::Success {
+                    payload: ResponsePayload::ClipboardImageSet { complete },
+                },
+            ) => self.clipboard_images.mac_chunk_sent(*complete),
+            (ClipboardPending::Image { .. }, ResponseBody::Error { error }) => {
+                self.clipboard_images.cancel();
+                if !self.clipboard_error_logged {
+                    eprintln!("guest clipboard image unavailable: {}", error.code);
+                    self.clipboard_error_logged = true;
+                }
+            }
+            (
+                ClipboardPending::Get { .. },
+                ResponseBody::Success {
+                    payload: ResponsePayload::ClipboardText { text, .. },
                 },
             ) => {
                 self.clipboard_error_logged = false;
@@ -2518,6 +2636,17 @@ fn run_vcpus(
                                 },
                         } => {
                             let _profile = crate::profiling::span("loop.mmio", 0);
+                            let _notify = if posted
+                                || (crate::profiling::enabled()
+                                    && is_posted_mmio_write(
+                                        exception.physical_address,
+                                        exception.syndrome,
+                                        write_value,
+                                    )) {
+                                crate::profiling::span("loop.virtio_queue_notify", 0)
+                            } else {
+                                None
+                            };
                             let result = host_graphics_scope(|_| {
                                 handle_mmio_access(
                                     &exception,
@@ -4370,6 +4499,7 @@ mod tests {
             body: ResponseBody::Success {
                 payload: ResponsePayload::ClipboardText {
                     text: "new".to_owned(),
+                    image: None,
                 },
             },
         };
@@ -4390,6 +4520,7 @@ mod tests {
             body: ResponseBody::Success {
                 payload: ResponsePayload::ClipboardText {
                     text: "retry me".to_owned(),
+                    image: None,
                 },
             },
         };
@@ -4403,6 +4534,29 @@ mod tests {
                 .text_for_test()
                 .as_deref(),
             Some("retry me")
+        );
+    }
+
+    #[test]
+    fn settings_line_reports_effective_vm_switches() {
+        let line = settings_line(
+            "console=hvc0 limen.fex_cache=1 limen.control quiet",
+            5,
+            8 << 30,
+            GuestMemoryModel::Tso,
+            false,
+            true,
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(line.strip_prefix("LIMEN_VM_SETTINGS:").unwrap()).unwrap();
+        assert_eq!(json["tso"], "hardware");
+        assert_eq!(json["actlr_el1"], "0x2");
+        assert_eq!(json["event_idx"], true);
+        assert_eq!(json["vcpus"], 5);
+        assert_eq!(json["memory_mib"], 8192);
+        assert_eq!(
+            json["kernel"],
+            serde_json::json!({"limen.fex_cache": "1", "limen.control": ""})
         );
     }
 

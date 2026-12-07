@@ -32,9 +32,9 @@ pub use shader_activity::{
 
 pub use app_state::{
     CLEAN_GUEST_POWEROFF_MARKER, DISK_OPENING_MARKER, FailureStage,
-    GRAPHICS_CONTEXT_FAILURE_PREFIX, GRAPHICS_FAILURE_PREFIX, GUEST_FAILURE_PREFIX,
-    GraphicsContextFailure, GraphicsSessionFailure, GuestSessionFailure, LifecycleError,
-    VmLifecycle, VmLifecycleEvent, VmLifecycleState,
+    GRAPHICS_CONTEXT_FAILURE_PREFIX, GRAPHICS_FAILURE_PREFIX, GRAPHICS_IMPORT_FAILURE_PREFIX,
+    GUEST_FAILURE_PREFIX, GraphicsContextFailure, GraphicsImportFailure, GraphicsSessionFailure,
+    GuestSessionFailure, LifecycleError, VmLifecycle, VmLifecycleEvent, VmLifecycleState,
 };
 pub use capabilities::{
     BackendCapabilities, FexCapabilities, GuestCapabilities, RuntimeCapabilities,
@@ -44,7 +44,7 @@ pub use catalogue::{
     ArtifactManifestDefinition, CatalogueError, CompilationDefaults, GraphicsCatalogue,
     GraphicsCatalogueReport, GraphicsOption, GraphicsStack, GraphicsStackAvailability,
     GraphicsStackRequirements, GraphicsStackStatus, HostVulkanLaneDefinition,
-    PipelineGuestCreation, PresentationPolicy, ShaderCompiler,
+    PipelineGuestCreation, PresentationPolicy, ShaderCompiler, SparseQueueOrder,
 };
 pub use disk_space::{
     DISK_SPACE_PREFIX, DISK_SPACE_RESERVE_BYTES, DISK_SPACE_RETRY_BYTES, DISK_SPACE_WARNING_BYTES,
@@ -64,10 +64,10 @@ pub use measurement::{
 };
 pub use preferences::CONTROL_SHARE;
 pub use preferences::{
-    AUTOMATIC_GRAPHICS_MEMORY, AppPreferences, BackgroundShaderMode, ClipboardSharing,
-    ColdDrawMode, ColdDrawPolicy, DEFAULT_DISK_GIB, DEPENDENCIES_SHARE, DesktopProfile,
-    DisplayPointSize, DisplayPreferences, FexCachePolicy, GAME_LOGS_SHARE, GameLogs,
-    GraphicsOptionValue, GraphicsPreferences, MAX_DISK_GIB, MAX_GRAPHICS_MEMORY_MIB,
+    AUTOMATIC_GRAPHICS_MEMORY, AppPreferences, AppWindowMode, BackgroundShaderMode,
+    ClipboardSharing, ColdDrawMode, ColdDrawPolicy, DEFAULT_DISK_GIB, DEPENDENCIES_SHARE,
+    DesktopProfile, DisplayPointSize, DisplayPreferences, FexCachePolicy, GAME_LOGS_SHARE,
+    GameLogs, GraphicsOptionValue, GraphicsPreferences, MAX_DISK_GIB, MAX_GRAPHICS_MEMORY_MIB,
     MAX_SHARED_FOLDERS, MIN_DISK_GIB, MIN_GRAPHICS_MEMORY_MIB, PREPARED_SHADERS_SHARE,
     PreferencesError, PreferencesStore, ResizePolicy, ResolvedGraphicsPolicy,
     ResolvedGraphicsPreferences, RetinaScale, SETTINGS_SHARE, SHARED_FOLDERS_GUEST_ROOT,

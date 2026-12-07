@@ -100,10 +100,60 @@ impl HomeState {
     }
 }
 
+/// The question ⌘Q and the main window's close button ask before quitting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuitPrompt {
+    pub title: &'static str,
+    pub message: &'static str,
+    pub confirm: &'static str,
+    pub cancel: &'static str,
+}
+
+/// Ask before quitting only while a game runs in the session this app owns.
+/// A quit that is already shutting down never asks again, and with no game
+/// running Limen quits as it always has.
+#[must_use]
+pub const fn quit_prompt(
+    owns_process: bool,
+    game_running: bool,
+    quitting: bool,
+) -> Option<QuitPrompt> {
+    if owns_process && game_running && !quitting {
+        Some(QuitPrompt {
+            title: "Quit Limen?",
+            message: "Your game will close. Unsaved progress may be lost.",
+            confirm: "Quit",
+            cancel: "Cancel",
+        })
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn quitting_asks_only_while_a_game_runs_and_only_once() {
+        let prompt = quit_prompt(true, true, false).unwrap();
+        assert_eq!(prompt.title, "Quit Limen?");
+        assert_eq!(prompt.confirm, "Quit");
+        // AppKit gives a button titled Cancel the Escape key.
+        assert_eq!(prompt.cancel, "Cancel");
+        for owns in [false, true] {
+            for game in [false, true] {
+                for quitting in [false, true] {
+                    assert_eq!(
+                        quit_prompt(owns, game, quitting).is_some(),
+                        owns && game && !quitting,
+                        "owns={owns} game={game} quitting={quitting}"
+                    );
+                }
+            }
+        }
+    }
 
     fn status(state: &HomeState, disk: &VmDiskState) -> HomeStatus {
         state.status(

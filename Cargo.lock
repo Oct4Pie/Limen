@@ -400,10 +400,12 @@ name = "limen-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "limen-core",
  "limen-protocol",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -563,6 +565,7 @@ name = "limen-vmm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "block2",
  "cc",
  "clap",
@@ -885,9 +888,9 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags",
  "errno",

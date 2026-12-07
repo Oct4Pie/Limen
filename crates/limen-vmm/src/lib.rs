@@ -23,6 +23,10 @@ mod audio_deadline;
 #[cfg(target_os = "macos")]
 mod clipboard;
 #[cfg(target_os = "macos")]
+mod clipboard_image;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+mod embedded_app_windows;
+#[cfg(target_os = "macos")]
 mod embedded_presentation;
 #[cfg(target_os = "macos")]
 mod gfxstream_image;

@@ -441,6 +441,35 @@ impl LibraryModel {
         self.store.save_title(&title)?;
         Ok(())
     }
+
+    /// # Errors
+    /// Returns an error if the title preferences cannot be read.
+    pub fn keeps_full_speed_in_background(&self, title_id: &str) -> Result<bool> {
+        Ok(self
+            .store
+            .load_title(title_id)?
+            .is_some_and(|title| title.graphics.keep_full_speed_in_background))
+    }
+
+    /// # Errors
+    /// Returns an error if the title preferences cannot be read or saved.
+    pub fn set_full_speed_in_background(&self, title_id: &str, enabled: bool) -> Result<()> {
+        let mut title = self
+            .store
+            .load_title(title_id)?
+            .unwrap_or(TitlePreferences {
+                schema_version: 1,
+                title_id: title_id.into(),
+                graphics: TitleGraphicsOverrides::default(),
+            });
+        anyhow::ensure!(
+            title.title_id == title_id,
+            "Title preference identity mismatch"
+        );
+        title.graphics.keep_full_speed_in_background = enabled;
+        self.store.save_title(&title)?;
+        Ok(())
+    }
     /// Open the model against the same persistent settings root as Settings.
     ///
     /// # Errors
@@ -867,13 +896,7 @@ impl LibraryModel {
             title.graphics.option_values.remove(option_id);
         }
         resolve_graphics_preferences(&self.catalogue, &app, Some(&title))?;
-        if title.graphics.stack.is_none()
-            && title.graphics.api_stacks.is_empty()
-            && title.graphics.option_values.is_empty()
-            && title.graphics.cold_draws.is_none()
-            && title.graphics.faster_shader_preparation.is_none()
-            && title.graphics.shader_preparation() == limen_core::BackgroundShaderMode::Off
-        {
+        if title.graphics == TitleGraphicsOverrides::default() {
             self.store.remove_title(title_id)?;
         } else {
             self.store.save_title(&title)?;
@@ -1476,6 +1499,26 @@ mod tests {
     }
 
     #[test]
+    fn resetting_the_last_option_keeps_presentation_settings() {
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().to_path_buf();
+        let model = model(root.clone());
+        let store = PreferencesStore::new(root).unwrap();
+        model
+            .set_title_compatibility_option("steam-480", "reported-gpu", 1)
+            .unwrap();
+        let mut title = store.load_title("steam-480").unwrap().unwrap();
+        title.graphics.present_wait = Some(true);
+        store.save_title(&title).unwrap();
+        model
+            .set_title_compatibility_option("steam-480", "reported-gpu", 0)
+            .unwrap();
+        let kept = store.load_title("steam-480").unwrap().unwrap();
+        assert_eq!(kept.graphics.present_wait, Some(true));
+        assert!(kept.graphics.option_values.is_empty());
+    }
+
+    #[test]
     fn option_only_title_record_displays_inherited_api_routes() {
         let temporary = tempdir().unwrap();
         let root = temporary.path().to_path_buf();
@@ -1517,8 +1560,11 @@ mod tests {
                 title_id: "steam-480".to_owned(),
                 graphics: TitleGraphicsOverrides {
                     stack: Some("dxmt".to_owned()),
+                    keep_full_speed_in_background: false,
                     api_stacks: BTreeMap::new(),
                     acknowledged_routes: BTreeMap::new(),
+                    present_wait: None,
+                    present_trace: false,
                     option_values: BTreeMap::new(),
                     cold_draws: None,
                     background_shaders: false,

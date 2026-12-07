@@ -197,7 +197,7 @@ impl Default for VmPreferences {
             audio: true,
             input: true,
             clipboard: ClipboardSharing::Off,
-            fex_cache_policy: FexCachePolicy::Disabled,
+            fex_cache_policy: FexCachePolicy::Off,
             shared_folders: Vec::new(),
             game_logs: GameLogs::Minimal,
             disk_gib: DEFAULT_DISK_GIB,
@@ -474,14 +474,16 @@ impl ClipboardSharing {
 
 /// FEX JIT-cache policy for a VM start.
 ///
-/// The bounded option is deliberately boot-local: it is a diagnostic control,
-/// not a persistent warm-cache feature. It gives a run an isolated 256 MiB
-/// tmpfs cache that vanishes with the guest shutdown.
+/// `Persistent`: per-title cache on the Linux disk. `EphemeralBounded`:
+/// 256 MiB tmpfs diagnostic. Off is the default; the older saved value
+/// `disabled` reads as `Off`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FexCachePolicy {
+    Persistent,
     #[default]
-    Disabled,
+    #[serde(alias = "disabled")]
+    Off,
     EphemeralBounded,
 }
 
@@ -489,7 +491,8 @@ impl FexCachePolicy {
     #[must_use]
     pub const fn kernel_value(self) -> &'static str {
         match self {
-            Self::Disabled => "disabled",
+            Self::Persistent => "persistent",
+            Self::Off => "disabled",
             Self::EphemeralBounded => "ephemeral-bounded",
         }
     }
@@ -528,6 +531,8 @@ pub struct DisplayPreferences {
     pub retina_scale: RetinaScale,
     pub refresh_hz: u16,
     pub resize_policy: ResizePolicy,
+    #[serde(default, skip_serializing_if = "AppWindowMode::is_off")]
+    pub app_windows: AppWindowMode,
     #[serde(default)]
     pub display_id: Option<String>,
 }
@@ -544,6 +549,7 @@ impl Default for DisplayPreferences {
             retina_scale: RetinaScale::Standard,
             refresh_hz: 60,
             resize_policy: ResizePolicy::FollowWindow,
+            app_windows: AppWindowMode::Off,
             display_id: None,
         }
     }
@@ -619,6 +625,31 @@ pub enum RetinaScale {
 pub enum ResizePolicy {
     Fixed,
     FollowWindow,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppWindowMode {
+    #[default]
+    Off,
+    DragOut,
+    Always,
+}
+
+impl AppWindowMode {
+    #[must_use]
+    pub const fn is_off(&self) -> bool {
+        matches!(self, Self::Off)
+    }
+
+    #[must_use]
+    pub const fn guest_value(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::DragOut => "drag-out",
+            Self::Always => "always",
+        }
+    }
 }
 
 /// Independent API policies and a separately qualified desktop profile.
@@ -738,6 +769,8 @@ impl TitlePreferences {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TitleGraphicsOverrides {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_full_speed_in_background: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faster_shader_preparation: Option<bool>,
     #[serde(default)]
@@ -760,6 +793,12 @@ pub struct TitleGraphicsOverrides {
     pub acknowledged_routes: BTreeMap<GraphicsApiFamily, String>,
     #[serde(default)]
     pub option_values: BTreeMap<String, GraphicsOptionValue>,
+    /// Overrides the catalogue's Venus present-wait policy for this title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub present_wait: Option<bool>,
+    /// Diagnostic: VKD3D-Proton present timing lines in the Proton log.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub present_trace: bool,
 }
 
 impl TitleGraphicsOverrides {
@@ -1507,6 +1546,38 @@ mod tests {
     }
 
     #[test]
+    fn saved_disabled_fex_cache_reads_as_the_off_default() {
+        #[derive(Deserialize, Serialize)]
+        struct Holder {
+            policy: FexCachePolicy,
+        }
+        let read = |value: &str| {
+            toml::from_str::<Holder>(&format!("policy = \"{value}\""))
+                .unwrap()
+                .policy
+        };
+        assert_eq!(read("disabled"), FexCachePolicy::Off);
+        assert_eq!(read("persistent"), FexCachePolicy::Persistent);
+        assert_eq!(read("off"), FexCachePolicy::Off);
+        assert_eq!(read("ephemeral-bounded"), FexCachePolicy::EphemeralBounded);
+        let saved = toml::to_string(&Holder {
+            policy: FexCachePolicy::Off,
+        })
+        .unwrap();
+        assert_eq!(
+            read(
+                saved
+                    .trim()
+                    .trim_start_matches("policy = ")
+                    .trim_matches('"')
+            ),
+            FexCachePolicy::Off
+        );
+        assert_eq!(FexCachePolicy::default(), FexCachePolicy::Off);
+        assert_eq!(FexCachePolicy::Off.kernel_value(), "disabled");
+    }
+
+    #[test]
     fn internal_shares_stop_writing_where_linux_disk_writes_pause() {
         for name in [GAME_LOGS_SHARE, CONTROL_SHARE, DEPENDENCIES_SHARE] {
             assert_eq!(
@@ -1824,9 +1895,12 @@ mod tests {
             schema_version: 1,
             title_id: "steam-123".to_owned(),
             graphics: TitleGraphicsOverrides {
+                keep_full_speed_in_background: false,
                 stack: Some("dxmt".to_owned()),
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
+                present_wait: None,
+                present_trace: false,
                 cold_draws: None,
                 background_shaders: false,
                 background_shader_mode: None,
@@ -1923,9 +1997,12 @@ mod tests {
             schema_version: 1,
             title_id: "steam-480".to_owned(),
             graphics: TitleGraphicsOverrides {
+                keep_full_speed_in_background: true,
                 stack: Some("dxmt".to_owned()),
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
+                present_wait: None,
+                present_trace: false,
                 cold_draws: None,
                 background_shaders: false,
                 background_shader_mode: None,

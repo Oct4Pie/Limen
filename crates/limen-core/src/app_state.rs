@@ -26,6 +26,12 @@ pub struct GraphicsContextFailure {
     pub context: u32,
     #[serde(default)]
     pub message: String,
+    /// Guest process that created the context, when its name was valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The launcher named this process as the compositor.
+    #[serde(default)]
+    pub desktop: bool,
 }
 
 impl GraphicsContextFailure {
@@ -34,6 +40,32 @@ impl GraphicsContextFailure {
         let failure: Self =
             serde_json::from_str(line.strip_prefix(GRAPHICS_CONTEXT_FAILURE_PREFIX)?).ok()?;
         (failure.context != 0).then_some(failure)
+    }
+}
+
+pub const GRAPHICS_IMPORT_FAILURE_PREFIX: &str = "LIMEN_GRAPHICS_IMPORT_UNSUPPORTED:";
+
+/// A program shared a buffer that another context cannot import. The
+/// importer keeps running; only that buffer (usually a window) is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicsImportFailure {
+    pub resource: u32,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer_context: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub importer: Option<String>,
+    pub importer_context: u32,
+}
+
+impl GraphicsImportFailure {
+    #[must_use]
+    pub fn from_log_line(line: &str) -> Option<Self> {
+        let failure: Self =
+            serde_json::from_str(line.strip_prefix(GRAPHICS_IMPORT_FAILURE_PREFIX)?).ok()?;
+        (failure.resource != 0 && failure.importer_context != 0).then_some(failure)
     }
 }
 
@@ -239,6 +271,34 @@ mod tests {
             assert!(
                 GraphicsContextFailure::from_log_line(&format!(
                     "{GRAPHICS_CONTEXT_FAILURE_PREFIX}{text}"
+                ))
+                .is_none()
+            );
+        }
+        let owned = GraphicsContextFailure::from_log_line(
+            "LIMEN_GRAPHICS_CONTEXT_LOST:{\"context\":9,\"owner\":\"Xwayland\",\"desktop\":false}",
+        )
+        .unwrap();
+        assert_eq!(owned.owner.as_deref(), Some("Xwayland"));
+        assert!(!owned.desktop);
+    }
+
+    #[test]
+    fn import_failure_names_both_programs_and_rejects_empty_ids() {
+        let failure = GraphicsImportFailure::from_log_line(
+            "LIMEN_GRAPHICS_IMPORT_UNSUPPORTED:{\"resource\":33,\"reason\":\"classic-resource-not-exportable\",\"producer\":\"explorer.exe\",\"producer_context\":12,\"importer\":\"Xwayland\",\"importer_context\":9}",
+        )
+        .unwrap();
+        assert_eq!(failure.producer.as_deref(), Some("explorer.exe"));
+        assert_eq!(failure.importer_context, 9);
+        for text in [
+            "{\"resource\":0,\"reason\":\"x\",\"importer_context\":9}",
+            "{\"resource\":3,\"reason\":\"x\",\"importer_context\":0}",
+            "{\"resource\":3,\"importer_context\":9}",
+        ] {
+            assert!(
+                GraphicsImportFailure::from_log_line(&format!(
+                    "{GRAPHICS_IMPORT_FAILURE_PREFIX}{text}"
                 ))
                 .is_none()
             );

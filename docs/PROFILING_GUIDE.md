@@ -52,6 +52,15 @@ measuring:
 - **Stop other GPU work.** A browser playing video, a game launcher or a screen
   recorder takes GPU time. `sample` names any other process using 2% or more of
   the GPU.
+- **Check what each run used.** Settings → Advanced → **Saved logs** →
+  **Show in Finder** opens Limen's logs. Each session's `markers.log` has
+  `LIMEN_VM_SETTINGS` (TSO, vCPUs, kernel options), `LIMEN_HOST_SETTINGS`
+  (graphics switches the VM got, and any in Limen's own environment that it
+  did not), and one `LIMEN_RENDERER_SETTINGS` per graphics worker: its
+  switches and the Vulkan driver file and SHA-256 that actually loaded. The
+  game's Proton log has a `LIMEN_GAME_SETTINGS` line: its Proton, DXVK,
+  VKD3D, FEX and Wine switches and FEX's TSO mode. If these differ between
+  A and B, the comparison tests more than one change.
 - **Use mains power** and keep Low Power Mode off.
 - **Turn off debug logging** in the game's launch options (see
   [`guest`](#guest-the-linux-side)).

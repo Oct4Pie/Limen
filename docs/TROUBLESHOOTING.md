@@ -74,6 +74,9 @@ allow **limen-vmm**. Allow it, then try again.
 
 ## Games
 
+If a game behaves differently with Home hidden or minimized, open
+**Library → App Settings…** and turn on **Keep full speed in background**.
+
 ### A game doesn't start or draws incorrectly
 
 Follow [First try this](#first-try-this). Then, in the game's **App Settings…**,
@@ -136,6 +139,8 @@ high count doesn't mean every item caused a pause. Missing counts stay
 "unavailable". New areas can still pause while their graphics are prepared.
 
 ### A game is much slower than it should be
+
+If frame pacing regresses on a runtime with deadline waits, test `LIMEN_DEADLINE_WAIT=0 %command%` in the game's Steam **Launch Options**.
 
 - **Cold-scene effects** reduces freezes in new scenes by skipping effects
   while they're prepared. If effects stay missing, set it to **Off** and
@@ -366,6 +371,13 @@ Press **Command–Escape**, then use the Limen toolbar. If a game stops
 responding, use **Close Window** first. Use **Force Quit** only when closing
 normally fails; unsaved progress may be lost.
 
+### I can't find the toolbar or move the small window
+
+That's Picture in Picture. Point at the window's top edge and drag the bar
+that appears, or press **Control–Command–P** to return to the normal window.
+Text is small there because the whole desktop is scaled down; resize the
+window or exit Picture in Picture to read it.
+
 ### The window switcher stays open after Option–Tab
 
 Press **Space** (or any other key) to close it. If you see this with a real
@@ -414,8 +426,8 @@ storage fills up, without losing data. Free some space, then choose **Resume**
 
 ### The game disk is full
 
-Make it bigger in Settings → General → **Disk size**; the new size applies the
-next time Limen starts. It can be as large as your Mac's drive, and it can't
+Make it bigger in Settings → General → **Disk size**; the new size applies
+after Limen restarts (**Restart Now** in Settings). It can be as large as your Mac's drive, and it can't
 be made smaller later. See [Disk space](USER_GUIDE.md#disk-space).
 
 ### Limen asks to check or recover the disk
@@ -521,6 +533,12 @@ An early exit without a game frame is recorded as a launch failure. A nonzero
 game exit is a game failure even when Windows supplies no exception code.
 Stopping Limen deliberately remains an interruption. These outcomes help the
 anonymous compatibility totals distinguish a refusal to start from normal play.
+
+When a game stops responding, its graphics stop working, it runs out of memory,
+or Limen quit unexpectedly last time, Limen shows a short notice with
+**Report a Problem…**. If you share anonymous summaries, a short problem note
+(the kind of problem, the game and its settings, no logs) has already been
+sent; a report adds your description and logs.
 
 Choose **Help → Report a Problem…**, or select a game in the Library and
 choose **…** → **Report a Problem…**. Add a description and, if useful, an

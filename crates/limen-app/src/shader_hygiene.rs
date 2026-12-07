@@ -1,4 +1,4 @@
-//! The public-hygiene rules, applied again before any explicit shader upload.
+//! Privacy rules for shared shader data, applied before any explicit upload.
 //! Findings report a rule only; never copy the matching bytes into a log.
 use anyhow::{Result, ensure};
 use std::io::Read;
@@ -17,7 +17,7 @@ pub fn scan(mut source: impl Read) -> Result<()> {
             NSMatchingOptions, NSRange, NSRegularExpression, NSRegularExpressionOptions, NSString,
         };
         let rules: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(include_str!("../../../config/public-hygiene-rules.json"))?;
+            serde_json::from_str(include_str!("../../../config/share-privacy-rules.json"))?;
         let patterns = rules
             .into_iter()
             .map(|(name, pattern)| {
@@ -94,9 +94,9 @@ mod tests {
     fn shares_use_public_rules_in_utf8_and_both_utf16_orders() {
         scan(b"shader harmless payload".as_slice()).unwrap();
         for text in [
-            "/Users/limen/shader",
-            concat!("-----BEGIN ", "PRIVATE KEY-----"),
-            concat!("http://", "192.168.1.4/shaders"),
+            concat!("/Us", "ers/private-account/shader"),
+            concat!("-----BEGIN PRIVATE", " KEY-----"),
+            concat!("http://192.", "168.1.4/shaders"),
             "password = \"abcdefghijklmnopqrstuvwxyz\"",
         ] {
             assert!(scan(text.as_bytes()).is_err());

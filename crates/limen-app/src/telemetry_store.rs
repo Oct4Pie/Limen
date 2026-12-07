@@ -319,6 +319,60 @@ impl TelemetryStore {
             },
         )
     }
+    /// Save a detected problem locally and, with consent, queue it for the
+    /// next upload attempt. Returns false when this incident was already
+    /// recorded, so one problem is sent once however often it is observed.
+    /// # Errors
+    /// Returns an error for an invalid event or a failed local write.
+    pub fn record_incident(
+        &self,
+        event: &crate::incidents::IncidentEvent,
+        now: u64,
+    ) -> Result<bool> {
+        ensure!(event.valid(), "invalid incident");
+        let directory = self.root.join("Incidents");
+        private_dir(&directory)?;
+        let path = directory.join(format!("{}.json", event.incident_id));
+        if fs::symlink_metadata(&path).is_ok() {
+            return Ok(false);
+        }
+        let mut retained = Vec::new();
+        for existing in json_files(&directory)? {
+            let modified = fs::metadata(&existing)?
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            if now.saturating_sub(modified) > 30 * 86400 {
+                fs::remove_file(existing)?;
+            } else {
+                retained.push((modified, existing));
+            }
+        }
+        retained.sort();
+        for (_, existing) in retained.iter().take(retained.len().saturating_sub(255)) {
+            fs::remove_file(existing)?;
+        }
+        atomic_json(&path, event)?;
+        self.queue_community(
+            crate::community_events::CommunityEvent::Incident(event.clone()),
+            now,
+        )?;
+        Ok(true)
+    }
+    /// Locally recorded incidents, newest first (for diagnostics and tests).
+    /// # Errors
+    /// Returns an error when the folder cannot be listed.
+    pub fn incidents(&self) -> Result<Vec<crate::incidents::IncidentEvent>> {
+        let mut result = Vec::new();
+        for path in json_files(&self.root.join("Incidents"))? {
+            if let Ok(event) = read_json::<crate::incidents::IncidentEvent>(&path) {
+                let modified = fs::metadata(&path)?.modified()?;
+                result.push((modified, event));
+            }
+        }
+        result.sort_by_key(|a| std::cmp::Reverse(a.0));
+        Ok(result.into_iter().map(|(_, e)| e).collect())
+    }
     /// First-run progress is opt-in only. An existing installation without a
     /// funnel record isn't retroactively treated as a new setup after upgrade.
     /// # Errors
@@ -379,6 +433,12 @@ impl TelemetryStore {
     /// Returns an error when the consent file cannot be read or has an
     /// unsupported format.
     pub fn consent(&self) -> Result<ConsentRecord> {
+        if uploads_disabled(&self.root) {
+            return Ok(ConsentRecord {
+                choice: ConsentChoice::Declined,
+                ..ConsentRecord::default()
+            });
+        }
         let path = self.consent_path();
         if !path.try_exists()? {
             return Ok(ConsentRecord::default());
@@ -665,9 +725,37 @@ impl TelemetryStore {
                 }
             }
         }
-        let community_paths = json_files(&self.community_queue_path())?;
+        let (community, failure) = self.upload_community(endpoint, transport, now, &allowed)?;
+        sent += community;
+        match failure {
+            Some(error) if sent == 0 => Err(error),
+            _ => Ok(sent),
+        }
+    }
+
+    /// Ratings, setup steps and incidents, one request each. Returns how many
+    /// were sent and the last refusal.
+    fn upload_community(
+        &self,
+        endpoint: &str,
+        transport: &impl SummaryTransport,
+        now: u64,
+        allowed: &dyn Fn() -> bool,
+    ) -> Result<(usize, Option<anyhow::Error>)> {
+        let mut sent = 0;
+        let mut community_paths = json_files(&self.community_queue_path())?;
+        // Incidents last: a service without their route must not hold back
+        // ratings and setup steps.
+        community_paths.sort_by_key(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("incident-"))
+        });
+        // One refused event (a service without that route yet, a rate limit)
+        // must not hold back the others; two failures in a row end the attempt.
+        let mut failure = None;
+        let mut failures_in_row = 0;
         for path in community_paths.iter().take(MAX_PENDING) {
-            if !allowed() {
+            if !allowed() || failures_in_row >= 2 {
                 break;
             }
             let queued: QueuedCommunityEvent = read_json(path)?;
@@ -678,11 +766,16 @@ impl TelemetryStore {
             let base = endpoint
                 .strip_suffix("/v1/events")
                 .context("community events need the approved service")?;
-            transport.post_controlled(
+            if let Err(error) = transport.post_controlled(
                 &format!("{base}/v1/{}", queued.event.endpoint()),
                 &queued.event.body()?,
-                &allowed,
-            )?;
+                allowed,
+            ) {
+                failure = Some(error);
+                failures_in_row += 1;
+                continue;
+            }
+            failures_in_row = 0;
             let _edit = QUEUE_EDITS
                 .lock()
                 .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
@@ -693,7 +786,7 @@ impl TelemetryStore {
                 sent += 1;
             }
         }
-        Ok(sent)
+        Ok((sent, failure))
     }
 }
 
@@ -732,6 +825,15 @@ pub trait SummaryTransport {
     }
 }
 
+/// Marker a harness or agent puts in a disposable app-state root. Such a root
+/// never sends summaries, community events or shared shaders, whatever its
+/// copied consent says. Downloads still work.
+pub const NO_UPLOADS_MARKER: &str = ".limen-no-uploads";
+#[must_use]
+pub fn uploads_disabled(root: &Path) -> bool {
+    fs::symlink_metadata(root.join(NO_UPLOADS_MARKER)).is_ok()
+}
+
 /// macOS ships curl; keep its config, redirects, cookies and credentials out.
 /// Call only on a worker thread. It makes at most one bounded attempt; queue
 /// retention/retry is controlled above rather than by a hidden curl loop.
@@ -755,7 +857,7 @@ impl SummaryTransport for HttpsSummaryTransport {
                 "--show-error",
                 "--fail",
                 "--proto",
-                "=https",
+                crate::telemetry_upload::curl_protocol(endpoint),
                 "--connect-timeout",
                 "5",
                 "--max-time",
@@ -851,7 +953,12 @@ pub(crate) fn run_curl(
 }
 
 pub(crate) fn validate_endpoint(endpoint: &str) -> Result<()> {
-    let Some(rest) = endpoint.strip_prefix("https://") else {
+    // Plain HTTP only to this Mac's loopback (developer local service).
+    let Some(rest) = endpoint.strip_prefix("https://").or_else(|| {
+        crate::telemetry_upload::loopback_url(endpoint)
+            .then(|| endpoint.strip_prefix("http://"))
+            .flatten()
+    }) else {
         bail!("telemetry endpoint must use HTTPS");
     };
     ensure!(
@@ -923,6 +1030,7 @@ fn json_files(root: &Path) -> Result<Vec<PathBuf>> {
                 .is_some_and(|name| {
                     if root.file_name().is_some_and(|v| v == "CommunityPending") {
                         name.strip_prefix("rating-").is_some_and(valid_id)
+                            || name.strip_prefix("incident-").is_some_and(valid_id)
                             || name
                                 .strip_prefix("setup-")
                                 .and_then(|v| v.split_once('-'))
@@ -1036,7 +1144,7 @@ impl ReportPreview {
                 "--show-error",
                 "--fail",
                 "--proto",
-                "=https",
+                crate::telemetry_upload::curl_protocol(endpoint),
                 "--connect-timeout",
                 "10",
                 "--max-time",
@@ -1066,8 +1174,8 @@ impl ReportPreview {
         Ok(())
     }
     /// Writes the report beside `path` and renames it into place, so a file
-    /// the player chose to replace is swapped whole and a symlink at `path`
-    /// is replaced, never followed.
+    /// the player chose to replace is swapped whole and a symlink at `path` is
+    /// replaced, never followed.
     ///
     /// # Errors
     ///
@@ -1281,6 +1389,97 @@ mod tests {
         assert!(!store.has_pending().unwrap());
     }
     #[test]
+    fn incidents_are_deduplicated_sent_to_their_route_and_a_refusal_does_not_block_others() {
+        use crate::incidents::{IncidentClass, IncidentDetail, IncidentEvent};
+        struct Service(std::cell::RefCell<Vec<String>>);
+        impl SummaryTransport for Service {
+            fn post(&self, endpoint: &str, body: &[u8]) -> Result<()> {
+                self.0
+                    .borrow_mut()
+                    .push(endpoint.rsplit('/').next().unwrap().to_owned());
+                // An older service without the incidents route answers 404.
+                ensure!(
+                    !endpoint.ends_with("/v1/incidents") || body.is_empty(),
+                    "404"
+                );
+                Ok(())
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(temp.path()).unwrap();
+        store.set_consent(ConsentChoice::Granted, 1).unwrap();
+        let mut rec = record();
+        rec.finalized = true;
+        let event = IncidentEvent::for_session(&rec, IncidentClass::Hang, IncidentDetail::NoFrames);
+        assert!(store.record_incident(&event, 101).unwrap());
+        assert!(!store.record_incident(&event, 102).unwrap());
+        store
+            .rate_session(&rec, crate::community_events::Rating::Issues, 103)
+            .unwrap();
+        let service = Service(std::cell::RefCell::default());
+        assert_eq!(
+            store
+                .upload_pending("https://example.invalid/v1/events", &service, 104)
+                .unwrap(),
+            1
+        );
+        let mut calls = service.0.borrow().clone();
+        calls.sort();
+        assert_eq!(calls, ["incidents", "ratings"]);
+        // The refused incident stays queued for a later attempt.
+        assert!(store.has_pending().unwrap());
+        let mut bad = event.clone();
+        bad.windows_exception = Some("c0000005".into());
+        assert!(store.record_incident(&bad, 105).is_err());
+        let local = std::fs::read_to_string(
+            temp.path()
+                .join("Incidents")
+                .join(format!("{}.json", event.incident_id)),
+        )
+        .unwrap();
+        assert!(
+            !local.contains("alice")
+                && !local.contains("Warframe")
+                && local.contains("\"no-frames\"")
+        );
+    }
+    /// The real curl transport and payloads against a local service
+    /// (`wrangler dev`), never the live one: only a loopback URL is accepted.
+    #[test]
+    #[ignore = concat!("needs LIMEN_TEST_LOCAL_SERVICE=http://", "127.0.0.1:<port>/v1/events")]
+    fn local_service_accepts_summary_incident_and_rating() {
+        use crate::incidents::{IncidentClass, IncidentDetail, IncidentEvent};
+        let endpoint = std::env::var("LIMEN_TEST_LOCAL_SERVICE").unwrap();
+        assert!(
+            crate::telemetry_upload::loopback_url(&endpoint) && endpoint.ends_with("/v1/events")
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let temp = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(temp.path()).unwrap();
+        store.set_consent(ConsentChoice::Granted, now - 60).unwrap();
+        let mut rec = record();
+        rec.session_id = random_install_id().unwrap();
+        rec.started_unix_seconds = now - 30;
+        rec.versions.insert("limen".into(), "0.1.0".into());
+        rec.outcomes[0].class = Outcome::Hang;
+        store.save_session(&rec, true, now).unwrap();
+        rec.finalized = true;
+        let event = IncidentEvent::for_session(&rec, IncidentClass::Hang, IncidentDetail::NoFrames);
+        assert!(store.record_incident(&event, now).unwrap());
+        store
+            .rate_session(&rec, crate::community_events::Rating::Issues, now)
+            .unwrap();
+        assert_eq!(store.upload_pending_https(&endpoint, now).unwrap(), 3);
+        assert!(!store.has_pending().unwrap());
+        println!(
+            "LOCAL_SERVICE_OK session={} incident={}",
+            rec.session_id, event.incident_id
+        );
+    }
+    #[test]
     fn setup_progress_is_new_install_only_idempotent_coarse_and_rotates_monthly() {
         use crate::community_events::{CommunityEvent, SetupStep};
         let temp = tempfile::tempdir().unwrap();
@@ -1416,6 +1615,36 @@ mod tests {
             0
         );
         assert_eq!(transport.calls.get(), 0);
+    }
+    #[test]
+    fn no_uploads_marker_overrides_copied_consent_and_keeps_queued_records() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(directory.path()).unwrap();
+        store.set_consent(ConsentChoice::Granted, 99).unwrap();
+        store.save_session(&record(), true, 101).unwrap();
+        fs::write(directory.path().join(NO_UPLOADS_MARKER), b"").unwrap();
+        assert_eq!(store.consent().unwrap().choice, ConsentChoice::Declined);
+        let transport = Fake {
+            calls: Cell::new(0),
+            fail: false,
+        };
+        store.save_session(&record(), true, 102).unwrap();
+        assert_eq!(
+            store
+                .upload_pending("https://example.invalid/events", &transport, 103)
+                .unwrap(),
+            0
+        );
+        assert_eq!(transport.calls.get(), 0);
+        // Removing the marker restores the root's own choice and queue.
+        fs::remove_file(directory.path().join(NO_UPLOADS_MARKER)).unwrap();
+        assert_eq!(store.consent().unwrap().choice, ConsentChoice::Granted);
+        assert_eq!(
+            store
+                .upload_pending("https://example.invalid/events", &transport, 104)
+                .unwrap(),
+            1
+        );
     }
     #[test]
     fn retry_expiry_revocation_and_anonymous_allowlist() {

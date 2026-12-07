@@ -7,6 +7,7 @@ const DESCRIPTOR_F_NEXT: u16 = 1;
 const DESCRIPTOR_F_WRITE: u16 = 2;
 const DESCRIPTOR_F_INDIRECT: u16 = 4;
 const AVAILABLE_F_NO_INTERRUPT: u16 = 1;
+const USED_F_NO_NOTIFY: u16 = 1;
 
 pub(crate) trait GuestAddressSpace {
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;
@@ -53,6 +54,13 @@ pub(crate) struct DescriptorChain {
     pub(crate) descriptors: Vec<Descriptor>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotificationMode {
+    Legacy,
+    LegacySuppression,
+    EventIndex,
+}
+
 #[derive(Debug)]
 pub(crate) struct SplitQueue {
     maximum_size: u16,
@@ -63,6 +71,8 @@ pub(crate) struct SplitQueue {
     device_address: u64,
     next_available: u16,
     next_used: u16,
+    notification_mode: NotificationMode,
+    kicks_suppressed: bool,
 }
 
 impl SplitQueue {
@@ -77,6 +87,8 @@ impl SplitQueue {
             device_address: 0,
             next_available: 0,
             next_used: 0,
+            notification_mode: NotificationMode::Legacy,
+            kicks_suppressed: false,
         }
     }
 
@@ -121,6 +133,7 @@ impl SplitQueue {
                 }
                 self.next_available = 0;
                 self.next_used = 0;
+                self.kicks_suppressed = false;
                 self.ready = true;
             }
             _ => bail!("QueueReady only accepts zero or one, got {value}"),
@@ -172,17 +185,76 @@ impl SplitQueue {
         self.device_address = 0;
         self.next_available = 0;
         self.next_used = 0;
+        self.notification_mode = NotificationMode::Legacy;
+        self.kicks_suppressed = false;
+    }
+
+    pub(crate) fn set_notification_features(&mut self, event_idx: bool, suppress_kicks: bool) {
+        self.notification_mode = if event_idx {
+            NotificationMode::EventIndex
+        } else if suppress_kicks {
+            NotificationMode::LegacySuppression
+        } else {
+            NotificationMode::Legacy
+        };
     }
 
     pub(crate) fn pop_available(
         &mut self,
-        memory: &impl GuestAddressSpace,
+        memory: &mut impl GuestAddressSpace,
     ) -> Result<Option<DescriptorChain>> {
-        let chain = self.peek_available(memory, 0)?;
+        let chain = self.peek_available_for_service(memory, 0)?;
         if chain.is_some() {
             self.consume_peeked(1)?;
         }
         Ok(chain)
+    }
+
+    /// Keep kicks suppressed while serving available buffers. On shortage,
+    /// request a kick at the first missing slot and recheck after publication.
+    /// The caller must keep serving or arrange an independent retry until it
+    /// reaches shortage. An RX queue may also stop once it has no host data.
+    pub(crate) fn peek_available_for_service(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        offset: u16,
+    ) -> Result<Option<DescriptorChain>> {
+        let chain = self.peek_available(memory, offset)?;
+        if self.notification_mode == NotificationMode::Legacy {
+            return Ok(chain);
+        }
+        let chain = if chain.is_none() && offset < self.size {
+            let event = self.next_available.wrapping_add(offset);
+            if self.notification_mode == NotificationMode::EventIndex {
+                self.write_available_event(memory, event)?;
+            } else if self.kicks_suppressed {
+                write_u16(memory, self.device_address, 0)?;
+            } else {
+                return Ok(None);
+            }
+            self.kicks_suppressed = false;
+            // Pair with the driver's StoreLoad barrier before it reads the
+            // event/flags. A descriptor racing with rearming must be seen by
+            // this load or cause a kick.
+            fence(Ordering::SeqCst);
+            self.peek_available(memory, offset)?
+        } else {
+            chain
+        };
+        if chain.is_some() && !self.kicks_suppressed {
+            if self.notification_mode == NotificationMode::EventIndex {
+                self.write_available_event(memory, self.next_available.wrapping_sub(1))?;
+            } else {
+                write_u16(memory, self.device_address, USED_F_NO_NOTIFY)?;
+            }
+            self.kicks_suppressed = true;
+        }
+        Ok(chain)
+    }
+
+    fn write_available_event(&self, memory: &mut impl GuestAddressSpace, event: u16) -> Result<()> {
+        let address = self.device_address + 4 + u64::from(self.size) * 8;
+        write_u16(memory, address, event)
     }
 
     /// Inspect a chain without consuming it, so a device can reserve all the
@@ -253,9 +325,14 @@ impl SplitQueue {
             write_u32(memory, element + 4, written)?;
         }
         fence(Ordering::Release);
-        self.next_used = self.next_used.wrapping_add(u16::try_from(entries.len())?);
+        let old_used = self.next_used;
+        self.next_used = old_used.wrapping_add(u16::try_from(entries.len())?);
         write_u16(memory, self.device_address + 2, self.next_used)?;
         fence(Ordering::SeqCst);
+        if self.notification_mode == NotificationMode::EventIndex {
+            let event = read_u16(memory, self.driver_address + 4 + u64::from(self.size) * 2)?;
+            return Ok(event_passed(event, self.next_used, old_used));
+        }
         let available_flags = read_u16(memory, self.driver_address)?;
         Ok(available_flags & AVAILABLE_F_NO_INTERRUPT == 0)
     }
@@ -335,6 +412,10 @@ impl SplitQueue {
     }
 }
 
+fn event_passed(event: u16, new: u16, old: u16) -> bool {
+    new.wrapping_sub(event).wrapping_sub(1) < new.wrapping_sub(old)
+}
+
 struct RawDescriptor {
     address: u64,
     length: u32,
@@ -376,6 +457,7 @@ mod tests {
     struct TestMemory {
         bytes: Vec<u8>,
         used_publications: Vec<u16>,
+        publish_on_available_event: Option<(u64, u16)>,
     }
 
     impl TestMemory {
@@ -383,6 +465,7 @@ mod tests {
             Self {
                 bytes: vec![0; 0x5000],
                 used_publications: Vec::new(),
+                publish_on_available_event: None,
             }
         }
 
@@ -412,6 +495,12 @@ mod tests {
             }
             let range = self.range(address, bytes.len())?;
             self.bytes[range].copy_from_slice(bytes);
+            if let Some((event_address, index)) = self.publish_on_available_event
+                && address == event_address
+            {
+                self.publish_on_available_event = None;
+                write_u16(self, AVAIL + 2, index)?;
+            }
             Ok(())
         }
     }
@@ -444,7 +533,7 @@ mod tests {
         memory.write(AVAIL + 4, &2_u16.to_le_bytes()).unwrap();
 
         let mut queue = queue();
-        let chain = queue.pop_available(&memory).unwrap().unwrap();
+        let chain = queue.pop_available(&mut memory).unwrap().unwrap();
         assert_eq!(chain.head, 2);
         assert_eq!(chain.descriptors.len(), 2);
         assert!(!chain.descriptors[0].writable);
@@ -465,7 +554,7 @@ mod tests {
         descriptor(&mut memory, 1, 0x5200, DESCRIPTOR_F_NEXT, 0);
         memory.write(AVAIL + 2, &1_u16.to_le_bytes()).unwrap();
         memory.write(AVAIL + 4, &0_u16.to_le_bytes()).unwrap();
-        assert!(queue().pop_available(&memory).is_err());
+        assert!(queue().pop_available(&mut memory).is_err());
     }
 
     #[test]
@@ -495,7 +584,7 @@ mod tests {
         assert!(queue.peek_available(&memory, 2).unwrap().is_none());
         assert_eq!(queue.next_available, u16::MAX);
         queue.consume_peeked(2).unwrap();
-        assert!(queue.pop_available(&memory).unwrap().is_none());
+        assert!(queue.pop_available(&mut memory).unwrap().is_none());
         assert!(
             queue
                 .add_used_batch(&mut memory, &[(2, 512), (3, 32)])
@@ -504,5 +593,77 @@ mod tests {
         assert_eq!(memory.used_publications, [1]);
         assert_eq!(read_u16(&memory, USED + 4 + 7 * 8).unwrap(), 2);
         assert_eq!(read_u16(&memory, USED + 4).unwrap(), 3);
+    }
+
+    #[test]
+    fn event_idx_interrupts_only_for_thresholds_crossed_by_a_used_batch() {
+        let mut memory = TestMemory::new();
+        let mut queue = queue();
+        queue.set_notification_features(true, true);
+        queue.next_used = u16::MAX - 1;
+        let used_event = AVAIL + 4 + 8 * 2;
+        write_u16(&mut memory, AVAIL, AVAILABLE_F_NO_INTERRUPT).unwrap();
+        write_u16(&mut memory, used_event, 0).unwrap();
+        assert!(
+            !queue
+                .add_used_batch(&mut memory, &[(1, 0), (2, 0)])
+                .unwrap()
+        );
+        assert!(queue.add_used(&mut memory, 3, 0).unwrap());
+        assert!(!queue.add_used(&mut memory, 4, 0).unwrap());
+        assert_eq!(memory.used_publications, [0, 1, 2]);
+    }
+
+    #[test]
+    fn avail_event_suppresses_kicks_then_rearms_across_wrap() {
+        let mut memory = TestMemory::new();
+        let mut queue = queue();
+        queue.set_notification_features(true, true);
+        queue.next_available = u16::MAX;
+        let avail_event = USED + 4 + 8 * 8;
+        write_u16(&mut memory, AVAIL + 2, 0).unwrap();
+        assert!(
+            queue
+                .peek_available_for_service(&mut memory, 0)
+                .unwrap()
+                .is_some()
+        );
+        let event = read_u16(&memory, avail_event).unwrap();
+        assert!(!event_passed(event, 1, 0));
+        assert!(
+            queue
+                .peek_available_for_service(&mut memory, 1)
+                .unwrap()
+                .is_none()
+        );
+        let event = read_u16(&memory, avail_event).unwrap();
+        assert_eq!(event, 0);
+        assert!(event_passed(event, 1, 0));
+        assert_eq!(read_u16(&memory, USED).unwrap(), 0);
+    }
+
+    #[test]
+    fn rearming_rechecks_a_buffer_published_in_the_suppression_window() {
+        let mut memory = TestMemory::new();
+        let mut queue = queue();
+        queue.set_notification_features(true, true);
+        write_u16(&mut memory, AVAIL + 2, 1).unwrap();
+        assert!(queue.pop_available(&mut memory).unwrap().is_some());
+        memory.publish_on_available_event = Some((USED + 4 + 8 * 8, 2));
+        assert!(queue.pop_available(&mut memory).unwrap().is_some());
+        assert!(queue.pop_available(&mut memory).unwrap().is_none());
+        assert_eq!(read_u16(&memory, USED + 4 + 8 * 8).unwrap(), 2);
+    }
+
+    #[test]
+    fn legacy_no_notify_flag_is_cleared_when_the_drain_reaches_empty() {
+        let mut memory = TestMemory::new();
+        let mut queue = queue();
+        queue.set_notification_features(false, true);
+        write_u16(&mut memory, AVAIL + 2, 1).unwrap();
+        assert!(queue.pop_available(&mut memory).unwrap().is_some());
+        assert_eq!(read_u16(&memory, USED).unwrap(), USED_F_NO_NOTIFY);
+        assert!(queue.pop_available(&mut memory).unwrap().is_none());
+        assert_eq!(read_u16(&memory, USED).unwrap(), 0);
     }
 }

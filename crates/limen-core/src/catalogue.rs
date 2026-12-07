@@ -49,6 +49,8 @@ pub struct GraphicsCatalogue {
 pub struct PresentationPolicy {
     pub present_wait: bool,
     pub d3d12_overlap: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub present_trace: bool,
 }
 
 /// Product policy; per-app overrides inherit these values when reset.
@@ -434,6 +436,27 @@ impl GraphicsStackRequirements {
     }
 }
 
+/// KK 0223 `LIMEN_KK_SPARSE_QUEUE_ORDER`. `Vertex` also lets 0214's vertex
+/// release run on devices with sparseBinding enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SparseQueueOrder {
+    Off,
+    Bind,
+    Vertex,
+}
+
+impl SparseQueueOrder {
+    #[must_use]
+    pub const fn driver_value(self) -> &'static str {
+        match self {
+            Self::Off => "0",
+            Self::Bind => "1",
+            Self::Vertex => "vertex",
+        }
+    }
+}
+
 /// Host Vulkan implementation metadata consumed by both Rust and Python from
 /// this one catalogue. Exact source revisions remain in runtime/build manifests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -455,6 +478,18 @@ pub struct HostVulkanLaneDefinition {
     pub msc_prune: Option<bool>,
     #[serde(default)]
     pub msc_observed: Option<bool>,
+    /// Tessellation and geometry pipelines through the converter's mesh
+    /// emulation (KK 0220) instead of the MSL fallback.
+    #[serde(default)]
+    pub msc_tess: Option<bool>,
+    /// Later vertex stages skip an encoder's end barrier when they cannot
+    /// read what it wrote (KK 0214).
+    #[serde(default)]
+    pub vertex_release: Option<bool>,
+    /// Sparse mapping updates order the queue once per bind instead of a
+    /// barrier at every encoder start (KK 0223).
+    #[serde(default)]
+    pub sparse_queue_order: Option<SparseQueueOrder>,
     #[serde(default)]
     pub compile_qos: Option<bool>,
     #[serde(default)]

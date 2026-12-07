@@ -6,7 +6,6 @@
 //! covered by each block to macOS, so freed guest memory stops counting
 //! against the Mac and is never compressed or swapped. Inflation is never
 //! requested (`num_pages` stays 0): configured guest RAM does not change.
-//!
 
 use anyhow::{Result, bail};
 

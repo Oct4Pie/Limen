@@ -102,6 +102,14 @@ impl BundleResources {
             .join("Resources/config/runtime-requirement.json")
     }
 
+    /// The runtime package's guest graphics record, with its shader runtime
+    /// identity (`tools/shader_runtime.py`).
+    #[must_use]
+    pub fn guest_graphics_provenance(&self) -> PathBuf {
+        self.contents
+            .join("Resources/config/guest-graphics-provenance.json")
+    }
+
     /// The file index of this app's exact runtime seed, when the build made
     /// one. With it an in-place update never unpacks the seed image.
     #[must_use]

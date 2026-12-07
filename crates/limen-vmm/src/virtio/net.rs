@@ -177,8 +177,7 @@ impl NetDevice {
     }
 
     pub(crate) fn pump_backend(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
-        // A guest may refill without kicking (the device never suppresses
-        // kicks, but notifications are advisory). Retry the existing backlog
+        // A guest may refill without kicking. Retry the existing backlog
         // first. Do not read more host data while that backlog is blocked.
         self.flush_rx(memory)?;
         if !self.pending_rx.is_empty()
@@ -227,7 +226,7 @@ impl NetDevice {
                 let Some(chain) = self
                     .transport
                     .queue_mut(RX_QUEUE)?
-                    .peek_available(memory, offset)?
+                    .peek_available_for_service(memory, offset)?
                 else {
                     return Ok(());
                 };

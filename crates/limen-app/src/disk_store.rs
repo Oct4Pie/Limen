@@ -338,12 +338,21 @@ impl DiskStore {
         } else {
             None
         };
-        self.install_machine_record(runtime_version, seed_sha256)?;
+        self.install_machine_record(runtime_version, seed_sha256.clone())?;
         match fs::hard_link(&extracted, &destination) {
             Ok(()) => {
                 fs::File::open(parent)?
                     .sync_all()
                     .context("could not sync the published personal environment")?;
+                // A disk made whole from the seed needs no refresh. Without
+                // this record the next start only checks it once more.
+                if let Some(seed) = &seed_sha256
+                    && let Err(error) = crate::runtime_migration::record_runtime_files(self, seed)
+                {
+                    control.log(&format!(
+                        "Couldn't record the new disk's runtime: {error:#}"
+                    ));
+                }
                 Ok(PreparedDisk::Created(destination))
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -368,7 +377,9 @@ impl DiskStore {
     /// The data root may be a chosen location; it must belong to this account
     /// and must not carry an ACL that grants other accounts access.
     ///
-    /// # Errors Refuses an unsafe root or machine folder.
+    /// # Errors
+    /// Refuses an unsafe root or machine folder. A single entry that can't be
+    /// repaired is reported but does not block the player's machine.
     pub fn secure_storage(&self) -> Result<()> {
         crate::private_storage::validate_private_root(&self.root)?;
         let machine = self
@@ -1254,14 +1265,17 @@ mod tests {
             .unwrap()
             .set_len(1024 * 1024)
             .unwrap();
-        grow_disk(&path, 1024).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().len(), 1024_u64.pow(4));
-        // But never beyond the drive that holds it.
+        // Up to the size of the drive that holds it, whatever is free.
         let largest = crate::storage_capacity::largest_disk_gib(&path).unwrap();
+        let size = largest.min(limen_core::MAX_DISK_GIB);
+        grow_disk(&path, size).unwrap();
+        let bytes = u64::from(size) * 1024_u64.pow(3);
+        assert_eq!(fs::metadata(&path).unwrap().len(), bytes);
+        // But never beyond it.
         if largest < limen_core::MAX_DISK_GIB {
             let message = grow_disk(&path, largest + 1).unwrap_err().to_string();
             assert!(message.contains("size of your Mac’s drive"), "{message}");
-            assert_eq!(fs::metadata(&path).unwrap().len(), 1024_u64.pow(4));
+            assert_eq!(fs::metadata(&path).unwrap().len(), bytes);
         }
     }
 

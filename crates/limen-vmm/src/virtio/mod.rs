@@ -24,6 +24,8 @@ pub(crate) use balloon::covered_host_pages;
 pub(crate) use block::BlockDevice;
 pub(crate) use console::ConsoleDevice;
 pub(crate) use fs::{FsDevice, ShareListWatcher};
+#[cfg(all(target_os = "macos", feature = "venus"))]
+pub(crate) use gpu::{AppWindowFrame, AppWindowLayout};
 pub(crate) use gpu::{
     CpuFrame, CursorFrame, CursorPosition, FrameSink, GpuDevice, HostPresentationEvent, MetalFrame,
     MetalFramePath, PresentationPath, PresentationReceipt, PresentationRectangle,
@@ -31,7 +33,7 @@ pub(crate) use gpu::{
 };
 pub(crate) use input::{HostInputEvent, InputDevice};
 pub(crate) use irq::InterruptLine;
-pub(crate) use mmio::{MmioAction, MmioTransport};
+pub(crate) use mmio::{MmioAction, MmioTransport, event_idx_offered};
 pub(crate) use net::NetDevice;
 pub(crate) use queue::{Descriptor, DescriptorChain, GuestAddressSpace};
 pub(crate) use sound::SoundDevice;

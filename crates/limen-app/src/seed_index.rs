@@ -40,6 +40,11 @@ pub(crate) struct SeedIndex {
     pub seed_archive_sha256: String,
     pub image_bytes: u64,
     pub block_bytes: u64,
+    /// [`crate::runtime_migration::ownership_policy`] of the app that made
+    /// it. An index made for other paths would make an update remove the
+    /// paths it doesn't list, so a mismatched one is never used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ownership_policy: Option<String>,
     pub entries: Vec<IndexEntry>,
 }
 
@@ -420,6 +425,7 @@ mod tests {
             seed_archive_sha256: "a".repeat(64),
             image_bytes: 64 * 4096,
             block_bytes: 4096,
+            ownership_policy: None,
             entries,
         }
     }

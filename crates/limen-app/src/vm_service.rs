@@ -191,24 +191,28 @@ fn prepare_direct_boot(
             "this guest lacks current developer shell support; update the runtime before enabling SSH or the recovery console"
         );
     }
-    if preferences.graphics.desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp {
-        let manifest = limen_host_tools::debugfs::read_file(
+    let read_manifest = || {
+        limen_host_tools::debugfs::read_file(
             &resources.debugfs(),
             &disk_path,
             "/usr/local/share/limen/runtime-manifest.toml",
             GUEST_MANIFEST_MAX_BYTES,
         )
-        .context("could not read Zink desktop guest manifest")?;
+    };
+    if preferences.graphics.desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp {
+        let manifest = read_manifest().context("could not read Zink desktop guest manifest")?;
         validate_zink_desktop_manifest(std::str::from_utf8(&manifest)?)?;
     }
+    let adjusted = guest_fex_cache_preferences(preferences, || {
+        read_manifest().is_ok_and(|manifest| {
+            std::str::from_utf8(&manifest).is_ok_and(guest_supports_persistent_fex_cache)
+        })
+    });
+    let preferences = adjusted.as_ref().unwrap_or(preferences);
     let mut request = build_direct_boot_request_with_steam(
         preferences,
         stack,
-        RuntimeArtifacts {
-            kernel: runtime.kernel(),
-            initrd: runtime.initrd(),
-            disk: disk_path,
-        },
+        direct_boot_artifacts(runtime, disk_path)?,
         launch_steam,
     )?;
     if preferences.vm.developer_ssh || preferences.vm.developer_console {
@@ -258,6 +262,69 @@ fn prepare_direct_boot(
         disk,
         request,
         launch,
+    })
+}
+
+fn direct_boot_artifacts(runtime: &RuntimeResources, disk: PathBuf) -> Result<RuntimeArtifacts> {
+    // Diagnostic boots leave the installed runtime and guest disk in place.
+    // A supplemental initrd is only supported with an explicit kernel.
+    let mut artifacts = RuntimeArtifacts {
+        kernel: runtime.kernel(),
+        initrd: runtime.initrd(),
+        disk,
+    };
+    if let Some(kernel) = diagnostic_boot_file("LIMEN_DIAGNOSTIC_KERNEL")? {
+        artifacts.kernel = kernel;
+        if let Some(initrd) = diagnostic_boot_file("LIMEN_DIAGNOSTIC_INITRD")? {
+            artifacts.initrd = initrd;
+        }
+    }
+    Ok(artifacts)
+}
+
+fn diagnostic_boot_file(name: &str) -> Result<Option<PathBuf>> {
+    std::env::var_os(name)
+        .map(|value| {
+            let path = PathBuf::from(value);
+            anyhow::ensure!(
+                path.is_absolute() && path.is_file(),
+                "{name} must point to an absolute file path"
+            );
+            Ok(path)
+        })
+        .transpose()
+}
+
+/// An older guest's init rejects the persistent mode and powers off, and its
+/// FEX lacks the checked disk cache, so such a guest boots with the cache off.
+fn guest_fex_cache_preferences(
+    preferences: &AppPreferences,
+    guest_supports_persistent: impl FnOnce() -> bool,
+) -> Option<AppPreferences> {
+    (preferences.vm.fex_cache_policy == limen_core::FexCachePolicy::Persistent
+        && !guest_supports_persistent())
+    .then(|| {
+        let mut adjusted = preferences.clone();
+        adjusted.vm.fex_cache_policy = limen_core::FexCachePolicy::Off;
+        adjusted
+    })
+}
+
+const FEX_DISK_CACHE_MARKER: &str = "/opt/limen/proton/limen-fex-disk-cache";
+
+/// True when the signed guest manifest lists the persistent FEX cache marker.
+/// Only runtimes whose init and FEX bridges support per-title caching ship it.
+fn guest_supports_persistent_fex_cache(source: &str) -> bool {
+    limen_core::RuntimeManifest::from_toml(source).is_ok_and(|manifest| {
+        manifest
+            .components
+            .get("fex-disk-cache")
+            .is_some_and(|component| {
+                component
+                    .artifacts
+                    .iter()
+                    .any(|artifact| artifact.path == std::path::Path::new(FEX_DISK_CACHE_MARKER))
+            })
     })
 }
 
@@ -339,6 +406,21 @@ pub fn build_bundle_launch_plan(
         artifacts.virgl_render_server.clone_from(server);
     }
     let mut environment = graphics_environment(&resolved.option_values, &artifacts);
+    // Compare the VirGL presentation experiment with the same binary,
+    // through an explicit developer launch plan.
+    if std::env::var_os("LIMEN_VIRGL_ASYNC_PRESENT").is_some_and(|value| value == "1") {
+        environment.insert("LIMEN_VIRGL_ASYNC_PRESENT".into(), "1".into());
+    }
+    if std::env::var_os("LIMEN_VIRTIO_EVENT_IDX").is_some_and(|value| value == "1") {
+        environment.insert("LIMEN_VIRTIO_EVENT_IDX".into(), "1".into());
+    }
+    // Hardware-TSO FEX A/B and the weak-ordering control. The VMM rejects
+    // values other than 0 and 1, and the ABI without EnTSO.
+    for key in ["LIMEN_EXPERIMENTAL_TSO_ABI", "LIMEN_DEBUG_DISABLE_TSO"] {
+        if let Some(value) = std::env::var_os(key) {
+            environment.insert(key.into(), value);
+        }
+    }
     if catalogue.venus_loader_trace {
         environment.insert("DYLD_PRINT_LIBRARIES".into(), "1".into());
         // Hardened executables may strip DYLD_* on exec. The Vulkan loader's
@@ -403,6 +485,18 @@ pub fn build_bundle_launch_plan(
             (
                 "LIMEN_KK_MSC_OBSERVED",
                 lane.msc_observed.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_MSC_TESS",
+                lane.msc_tess.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_VERTEX_RELEASE",
+                lane.vertex_release.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_SPARSE_QUEUE_ORDER",
+                lane.sparse_queue_order.map(|v| v.driver_value().to_owned()),
             ),
             (
                 "LIMEN_KK_DRAW_SKIP",
@@ -941,6 +1035,13 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
         limen_core::RetinaScale::Standard => " limen.desktop_scale=1",
         limen_core::RetinaScale::Retina => " limen.desktop_scale=2",
     });
+    if !preferences.display.app_windows.is_off() {
+        write!(
+            command_line,
+            " limen.app_windows={}",
+            preferences.display.app_windows.guest_value()
+        )?;
+    }
     if let Some(graphics_mib) = boot_graphics_memory_mib(&preferences.vm) {
         write!(command_line, " limen.graphics_memory_mib={graphics_mib}")?;
     }
@@ -1648,8 +1749,9 @@ fn time_zone_name(target: &std::path::Path) -> Option<String> {
 }
 
 fn boot_local_cache_key(preferences: &AppPreferences, stack: &GraphicsStack) -> Result<String> {
-    let preferences = toml::to_string(&identity_preferences(preferences))
-        .context("could not serialize cache identity")?;
+    let mut identity = identity_preferences(preferences);
+    identity.display.app_windows = limen_core::AppWindowMode::Off;
+    let preferences = toml::to_string(&identity).context("could not serialize cache identity")?;
     let mut hasher = Sha256::new();
     hasher.update(b"limen-fex-cache-v1\0");
     hasher.update(stack.id.as_bytes());
@@ -1981,6 +2083,7 @@ mod tests {
             assert!(arguments.contains(&expected), "missing {expected}");
         }
         assert!(!arguments.contains(&"limen.desktop_profile=opengl-virgl"));
+        assert!(!request.command_line.contains("limen.app_windows="));
         let resources =
             complete_bundle_resources(&directory.path().join("Limen.app/Contents/MacOS/Limen"));
         let plan = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
@@ -1989,6 +2092,37 @@ mod tests {
                 .get(std::ffi::OsStr::new("LIMEN_DESKTOP_CONTEXT_NAMES")),
             Some(&OsString::from("labwc"))
         );
+        let cache = boot_local_cache_key(&preferences, stack).unwrap();
+        let desktop_identity = presentation_configuration_identity(&preferences, stack).unwrap();
+        for (mode, expected) in [
+            (
+                limen_core::AppWindowMode::DragOut,
+                "limen.app_windows=drag-out",
+            ),
+            (
+                limen_core::AppWindowMode::Always,
+                "limen.app_windows=always",
+            ),
+        ] {
+            preferences.display.app_windows = mode;
+            assert_eq!(boot_local_cache_key(&preferences, stack).unwrap(), cache);
+            assert_ne!(
+                presentation_configuration_identity(&preferences, stack).unwrap(),
+                desktop_identity
+            );
+            let artifacts = RuntimeArtifacts {
+                kernel: request.kernel.clone(),
+                initrd: request.initrd.clone(),
+                disk: request.disk.clone().unwrap(),
+            };
+            let next = build_direct_boot_request(&preferences, stack, artifacts).unwrap();
+            assert_eq!(next.display.unwrap().app_windows, mode);
+            assert!(
+                next.command_line
+                    .split_whitespace()
+                    .any(|part| part == expected)
+            );
+        }
     }
 
     #[test]
@@ -2177,6 +2311,65 @@ mod tests {
             backends: BTreeMap::new(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn older_guest_boots_with_the_fex_cache_off_and_others_are_unchanged() {
+        assert_eq!(
+            preferences_with_legacy_desktop().vm.fex_cache_policy,
+            limen_core::FexCachePolicy::Off
+        );
+        let mut persistent = preferences_with_legacy_desktop();
+        persistent.vm.fex_cache_policy = limen_core::FexCachePolicy::Persistent;
+        let adjusted = guest_fex_cache_preferences(&persistent, || false).unwrap();
+        assert_eq!(
+            adjusted.vm.fex_cache_policy,
+            limen_core::FexCachePolicy::Off
+        );
+        assert!(guest_fex_cache_preferences(&persistent, || true).is_none());
+        let mut bounded = persistent;
+        bounded.vm.fex_cache_policy = limen_core::FexCachePolicy::EphemeralBounded;
+        assert!(guest_fex_cache_preferences(&bounded, || panic!("not consulted")).is_none());
+    }
+
+    #[test]
+    fn persistent_fex_cache_needs_the_manifest_marker() {
+        let manifest = |name: &str, path: &str| {
+            toml::to_string(&limen_core::RuntimeManifest {
+                schema_version: 1,
+                id: "fex-test".into(),
+                components: BTreeMap::from([(
+                    name.into(),
+                    limen_core::RuntimeComponent {
+                        version: "32813".into(),
+                        source_repository: "https://github.com/FEX-Emu/FEX".into(),
+                        source_revision: "test-revision".into(),
+                        patches: Vec::new(),
+                        artifacts: vec![limen_core::RuntimeArtifact {
+                            path: path.into(),
+                            sha256: "0".repeat(64),
+                        }],
+                    },
+                )]),
+                backends: BTreeMap::new(),
+            })
+            .unwrap()
+        };
+        assert!(guest_supports_persistent_fex_cache(&manifest(
+            "fex-disk-cache",
+            FEX_DISK_CACHE_MARKER
+        )));
+        assert!(!guest_supports_persistent_fex_cache(&manifest(
+            "proton-fex",
+            FEX_DISK_CACHE_MARKER
+        )));
+        assert!(!guest_supports_persistent_fex_cache(&manifest(
+            "fex-disk-cache",
+            "/opt/limen/proton/other"
+        )));
+        assert!(!guest_supports_persistent_fex_cache(
+            "schema_version = 1\nid = 'older-runtime'\n"
+        ));
     }
 
     #[test]
@@ -2578,9 +2771,19 @@ mod tests {
         ))
         .unwrap();
         let stack = catalogue.stacks.first().unwrap();
-        let disabled = preferences_with_legacy_desktop();
+        let mut disabled = preferences_with_legacy_desktop();
+        disabled.vm.fex_cache_policy = limen_core::FexCachePolicy::Off;
         let mut bounded = disabled.clone();
         bounded.vm.fex_cache_policy = limen_core::FexCachePolicy::EphemeralBounded;
+        let mut persistent = disabled.clone();
+        persistent.vm.fex_cache_policy = limen_core::FexCachePolicy::Persistent;
+        let persistent_request =
+            build_direct_boot_request(&persistent, stack, artifacts.clone()).unwrap();
+        assert!(
+            persistent_request
+                .command_line
+                .contains("limen.fex_cache=persistent")
+        );
 
         let disabled_request =
             build_direct_boot_request(&disabled, stack, artifacts.clone()).unwrap();
@@ -2763,6 +2966,29 @@ mod tests {
         }));
     }
 
+    const KOSMICKRISP_LANE_ENVIRONMENT: &[(&str, &str)] = &[
+        ("LIMEN_KK_SHADER_COMPILER", "msc"),
+        ("LIMEN_KK_MSC_WORKERS", "0"),
+        ("LIMEN_KK_MSC_LEAN", "1"),
+        ("LIMEN_KK_MAXIMIZE_COMPILATION", "1"),
+        ("LIMEN_KK_COMPILE_QOS", "1"),
+        ("LIMEN_KK_MSC_OBSERVED", "1"),
+        ("LIMEN_KK_MSC_TESS", "1"),
+        ("LIMEN_KK_VERTEX_RELEASE", "1"),
+        ("LIMEN_KK_SPARSE_QUEUE_ORDER", "vertex"),
+        ("LIMEN_KK_METAL_ASYNC", "1"),
+        ("LIMEN_KK_METAL_INFLIGHT", "0"),
+        ("LIMEN_KK_METAL_CAPTURE", "1"),
+        ("LIMEN_KK_FLEXIBLE_PIPELINES", "0"),
+        ("LIMEN_KK_MSC_WARM_WORKERS", "1"),
+        ("LIMEN_KK_MSC_PRUNE", "1"),
+        ("LIMEN_KK_PIPELINE_FUTURES", "1"),
+        ("LIMEN_KK_PIPELINE_THREADS", "0"),
+        ("LIMEN_KK_PIPELINE_PROMOTE", "1"),
+        ("LIMEN_KK_PIPELINE_DEDUPE", "1"),
+        ("VN_LIMEN_PIPELINE_CREATE", "tracked"),
+    ];
+
     #[test]
     fn kosmickrisp_stack_isolated_to_its_child_vmm_environment() {
         let directory = tempdir().unwrap();
@@ -2783,25 +3009,7 @@ mod tests {
         let request = valid_request(directory.path());
         let plan = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
 
-        for (key, value) in [
-            ("LIMEN_KK_SHADER_COMPILER", "msc"),
-            ("LIMEN_KK_MSC_WORKERS", "0"),
-            ("LIMEN_KK_MSC_LEAN", "1"),
-            ("LIMEN_KK_MAXIMIZE_COMPILATION", "1"),
-            ("LIMEN_KK_COMPILE_QOS", "1"),
-            ("LIMEN_KK_MSC_OBSERVED", "1"),
-            ("LIMEN_KK_METAL_ASYNC", "1"),
-            ("LIMEN_KK_METAL_INFLIGHT", "0"),
-            ("LIMEN_KK_METAL_CAPTURE", "1"),
-            ("LIMEN_KK_FLEXIBLE_PIPELINES", "0"),
-            ("LIMEN_KK_MSC_WARM_WORKERS", "1"),
-            ("LIMEN_KK_MSC_PRUNE", "1"),
-            ("LIMEN_KK_PIPELINE_FUTURES", "1"),
-            ("LIMEN_KK_PIPELINE_THREADS", "0"),
-            ("LIMEN_KK_PIPELINE_PROMOTE", "1"),
-            ("LIMEN_KK_PIPELINE_DEDUPE", "1"),
-            ("VN_LIMEN_PIPELINE_CREATE", "tracked"),
-        ] {
+        for &(key, value) in KOSMICKRISP_LANE_ENVIRONMENT {
             assert_eq!(
                 plan.environment.get(&OsString::from(key)),
                 Some(&OsString::from(value))
