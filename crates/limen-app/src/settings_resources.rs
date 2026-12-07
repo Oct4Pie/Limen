@@ -174,8 +174,8 @@ impl HostResources {
     /// differ by generation (M5 Pro/Max have no efficiency tier), so count
     /// all cores rather than one performance level. Base chips (M1-M5, at
     /// most 10 cores) have four fast cores: 4 vCPUs used about 35% less Mac
-    /// CPU than 8 at nearly the same DX12 frame rate, leaving the fast
-    /// cores to macOS and the renderer.
+    /// CPU than 8 at nearly the same DX12 frame rate, leaving the fast cores
+    /// to macOS and the renderer.
     pub fn default_cpus(self) -> u8 {
         let cap = if self.cores <= BASE_CHIP_MAX_CORES {
             4
@@ -380,8 +380,8 @@ mod tests {
         }
     }
 
-    /// Physical RAM, Metal working set -> default Linux RAM, automatic
-    /// graphics memory, largest graphics choice.
+    /// Physical RAM, Metal working set as macOS reports it -> default Linux
+    /// RAM, automatic graphics memory, largest graphics choice.
     const BUDGETS: [(u64, u64, u32, u32, u32); 7] = [
         (8192, 5461, 3584, 2048, 2560),
         (16_384, 10_922, 8192, 4096, 6144),

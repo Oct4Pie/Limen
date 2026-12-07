@@ -228,7 +228,7 @@ mod tests {
         saved.vm.clipboard = ClipboardSharing::Off;
         saved.vm.shared_folders.push(limen_core::SharedFolder {
             name: "Games".into(),
-            path: "/Users/limen".into(),
+            path: "/Volumes/Games".into(),
             read_only: true,
         });
         saved.display.width = 1920;

@@ -94,9 +94,8 @@ pub fn desktop_rect(width: f64, height: f64) -> Rect {
     )
 }
 
-/// Keep the desktop area's aspect while the player resizes. The axis
-/// that changed more, relative to the current size, decides the other
-/// one.
+/// Keep the desktop area's aspect during a resize. The axis that
+/// changed more, relative to the current size, decides the other one.
 #[must_use]
 pub fn constrain_size(current: (f64, f64), proposed: (f64, f64), guest: (u32, u32)) -> (f64, f64) {
     let ratio = aspect(guest);

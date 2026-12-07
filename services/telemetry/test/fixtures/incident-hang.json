@@ -9,5 +9,5 @@
   "app_version": "0.1.0",
   "runtime_version": "5",
   "seconds_into_session": 412,
-  "mac_class": { "chip": "M5 Max", "memory_gb": 128, "macos_major": 27 }
+  "mac_class": { "chip": "M2 Pro", "memory_gb": 32, "macos_major": 26 }
 }

@@ -3,9 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const DISK_SPACE_PREFIX: &str = "LIMEN_DISK_SPACE:";
-/// Limen warns below this, shortly before Linux writes would pause. A
-/// 20 GiB warning was shown constantly on an 8 GB Air with 12 GB
-/// free, so it now sits just above the pause level.
+/// Limen warns below this, shortly before Linux writes would pause. A higher
+/// level would warn constantly on Macs with little free space.
 pub const DISK_SPACE_WARNING_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Linux disk writes pause while the Mac has less than this free, so the
 /// Linux disk can use nearly all free space but never fills the Mac: macOS

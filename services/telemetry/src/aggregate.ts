@@ -96,6 +96,33 @@ export function sessionSlices(session: Session): [string,string][] {
     "out-of-memory":h?.out_of_memory_events==null?null:h.out_of_memory_events>0,
     "route-mismatch":session.route_mismatch,
   }))if(value!=null)slices.push([kind,String(value)]);
+  slices.push(...loadSlices(session));
+  return slices;
+}
+
+/** Coarse bins for what ran and how loaded the Mac and the guest were. */
+export function loadSlices(session: Session): [string, string][] {
+  const slices: [string, string][] = [];
+  if (session.actual_route) slices.push(["actual-route", session.actual_route]);
+  if (session.actual_api) slices.push(["actual-api", session.actual_api]);
+  if (session.host_driver) slices.push(["host-driver", session.host_driver]);
+  const bin = (value: number | null | undefined, limits: number[], labels: string[]) => {
+    if (value == null) return null;
+    const index = limits.findIndex((limit) => value < limit);
+    return labels[index === -1 ? labels.length - 1 : index];
+  };
+  const cores = [50, 100, 200, 400], coreLabels = ["under-0.5", "0.5-1", "1-2", "2-4", "4-up"];
+  const l = session.load;
+  const memory = l?.guest_memory_mb != null && l.guest_memory_total_mb ? (100 * l.guest_memory_mb) / l.guest_memory_total_mb : null;
+  const shown = session.frames_shown != null && session.frames_presented ? (100 * session.frames_shown) / session.frames_presented : null;
+  for (const [kind, value] of [
+    ["game-cpu", bin(l?.game_cpu_percent, cores, coreLabels)],
+    ["renderer-cpu", bin(l?.game_renderer_cpu_percent ?? l?.renderer_cpu_percent, cores, coreLabels)],
+    ["vmm-cpu", bin(l?.vmm_cpu_percent, cores, coreLabels)],
+    ["gpu-busy", bin(l?.mac_gpu_busy_percent, [50, 80, 95], ["under-50", "50-80", "80-95", "95-up"])],
+    ["guest-memory", bin(memory, [70, 90], ["under-70", "70-90", "90-up"])],
+    ["shown-share", bin(shown, [50, 90], ["under-50", "50-90", "90-up"])],
+  ] as const) if (value) slices.push([kind, value]);
   return slices;
 }
 

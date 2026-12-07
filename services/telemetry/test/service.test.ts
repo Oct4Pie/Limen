@@ -108,6 +108,36 @@ describe("uploads", () => {
     delete (old as any).compiler;
     delete (old as any).compiler_policy;
     expect((await post([old])).status).toBe(200);
+    const before = event();
+    for (const key of ["actual_api", "host_driver", "load"]) delete (before as any)[key];
+    expect((await post([before])).status).toBe(200);
+  });
+
+  it("keeps what actually ran and coarse load bins, and rejects anything else", async () => {
+    expect((await post([event()])).status).toBe(200);
+    const rows = await env.DB.prepare(
+      "SELECT kind, value FROM daily_slices WHERE app_id = 570 AND kind IN ('actual-route','actual-api','host-driver','game-cpu','renderer-cpu','vmm-cpu','gpu-busy','guest-memory','shown-share') ORDER BY kind",
+    ).all<any>();
+    expect(rows.results).toEqual([
+      { kind: "actual-api", value: "vulkan" },
+      { kind: "actual-route", value: "venus-kosmickrisp" },
+      { kind: "game-cpu", value: "1-2" },
+      { kind: "gpu-busy", value: "50-80" },
+      { kind: "guest-memory", value: "70-90" },
+      { kind: "host-driver", value: "kosmickrisp" },
+      { kind: "renderer-cpu", value: "1-2" },
+      { kind: "shown-share", value: "50-90" },
+      { kind: "vmm-cpu", value: "2-4" },
+    ]);
+    const dashboard = await get("/v1/admin/dashboard", { authorization: `Bearer ${env.ADMIN_TOKEN}` });
+    expect(dashboard.body.load).toContainEqual({ kind: "actual-route", value: "venus-kosmickrisp", sessions: 1, worked: 1, slow: 0 });
+    for (const bad of [
+      { actual_api: "d3d13" },
+      { host_driver: "Apple M5 Max" },
+      { load: { ...fixture.load, mac_gpu_busy_percent: 101 } },
+      { load: { ...fixture.load, process: "Warframe.x64.exe" } },
+      { load: { ...fixture.load, game_cpu_percent: -1 } },
+    ]) expect((await post([event(bad)])).status).toBe(400);
   });
 });
 

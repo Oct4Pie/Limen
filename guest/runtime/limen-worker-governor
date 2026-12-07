@@ -51,9 +51,8 @@ def prepare():
     ROOT.mkdir(exist_ok=True)
     (ROOT / 'cgroup.subtree_control').write_text('+cpuset')
     (ROOT / 'desktop').mkdir(exist_ok=True)
-    # The desktop stays full-width in its own leaf. The player may
-    # create children and move their own processes between siblings
-    # only.
+    # The desktop stays full-width in its own leaf. uid 1000 may create
+    # children and move its own processes between siblings only.
     os.chown(ROOT, 1000, 1000)
     os.chown(ROOT / 'cgroup.procs', 1000, 1000)
     os.chown(ROOT / 'desktop/cgroup.procs', 1000, 1000)
@@ -168,7 +167,8 @@ class Policy:
 
 
 def restore(group):
-    # Restore explicitly from the parent's current grant.
+    # The kernel can reject clearing the requested mask while tasks
+    # are present. Restore explicitly from the parent's current grant.
     (group / 'cpuset.cpus').write_text((ROOT / 'cpuset.cpus.effective').read_text())
 
 
@@ -243,8 +243,8 @@ def supervise(command, server):
     group = None
     stage = 'prefix-lock'
     try:
-        # fd 9 is the launcher's existing prefix transaction lock. An
-        # experimental run needs exclusive ownership before starting Wine.
+        # fd 9 is the launcher's existing prefix transaction lock. The
+        # governor needs exclusive ownership before starting Wine.
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
         stage = 'wineserver-wait'
         env = dict(os.environ)

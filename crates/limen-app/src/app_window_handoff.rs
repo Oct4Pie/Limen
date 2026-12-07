@@ -126,6 +126,18 @@ pub fn show_desktop(
             .any(|placement| placement != Placement::Native)
 }
 
+/// The App windows mode after View → Enter/Exit Always on Mac (⌃⌘C or an
+/// app's Exit Always on Mac). Leaving a saved Always on Mac goes to the
+/// Limen window; the switch is saved as the App windows setting.
+#[must_use]
+pub fn switched_mode(saved: AppWindowMode, always: bool) -> AppWindowMode {
+    match (always, saved) {
+        (true, _) => AppWindowMode::Always,
+        (false, AppWindowMode::Always) => AppWindowMode::Off,
+        (false, saved) => saved,
+    }
+}
+
 /// A rectangle in screen points, y up.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenRect {
@@ -587,6 +599,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn leaving_always_on_mac_saves_the_limen_window() {
+        use AppWindowMode::{Always, DragOut, Off};
+        assert_eq!(switched_mode(Always, false), Off);
+        assert_eq!(switched_mode(Off, true), Always);
+        assert_eq!(switched_mode(DragOut, true), Always);
+        // A session that entered from another mode returns to it.
+        assert_eq!(switched_mode(DragOut, false), DragOut);
+        assert_eq!(switched_mode(Off, false), Off);
+    }
+
+    #[test]
     fn a_guest_move_outliving_the_mac_button_is_ended() {
         let start = std::time::Instant::now();
         let at = |ms| start + std::time::Duration::from_millis(ms);
@@ -645,7 +668,10 @@ mod tests {
         assert_eq!(guest, ["/mnt/mac/Shared/Documents/notes/todo.txt"]);
         assert_eq!(
             missing,
-            ["/Users/limen/Desktop/x.txt", "/Users/limen/DocumentsOld/y.txt"]
+            [
+                "/Users/limen/Desktop/x.txt",
+                "/Users/limen/DocumentsOld/y.txt"
+            ]
         );
     }
 

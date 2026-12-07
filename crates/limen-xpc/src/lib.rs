@@ -1732,9 +1732,9 @@ impl PresentationClient {
 
     /// Poll Home's frame and cursor state in one broker round trip.
     ///
-    /// This is deliberately app-side only: the VMM uses the inherited relay,
-    /// while Home owns the direct XPC client and is the sole consumer of both
-    /// completed frame metadata and guest cursor state.
+    /// This is app-side only: the VMM uses the inherited relay, while Home owns
+    /// the direct XPC client and is the sole consumer of both completed frame
+    /// metadata and guest cursor state.
     ///
     /// # Errors
     /// Reports invalid broker data or a transport/session error.
@@ -1994,10 +1994,10 @@ impl PresentationClient {
         let status = unsafe {
             if matches!(kind, 2 | 4 | 8) {
                 // Pointer motion/wheel traffic is order-preserving on one XPC
-                // connection and is intentionally coalesced by the broker.
-                // Do not stall AppKit on a round trip for every mouse sample;
-                // the next synchronous key/button/focus message naturally
-                // fences all preceding one-way events on this connection.
+                // connection and is coalesced by the broker. Do not stall
+                // AppKit on a round trip for every mouse sample; the next
+                // synchronous key/button/focus message naturally fences all
+                // preceding one-way events on this connection.
                 limen_xpc_presentation_send_event_async(self.raw(), session.as_ptr(), kind, a, b, c)
             } else {
                 limen_xpc_presentation_send_event(self.raw(), session.as_ptr(), kind, a, b, c)

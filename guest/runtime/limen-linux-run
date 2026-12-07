@@ -33,8 +33,8 @@ else
     echo "LIMEN_LINUX_TITLE_COMPILATION:app_id=${id:-unknown}:source=none" >&2
 fi
 route_notice() { printf '%s\n' "$*" >&2; }
-# The optional Linux Games provider currently has x86 loaders. Do not feed an
-# ARM64 library to them; matching guest-ABI layers need separate qualification.
+# The optional Linux Games provider has x86 loaders. Do not feed an ARM64
+# library to them; they need layers built for their own ABI.
 case "$(uname -m 2>/dev/null)" in
     aarch64|arm64)
         if test -r /opt/limen/frame-limiter/frame-rate-env; then

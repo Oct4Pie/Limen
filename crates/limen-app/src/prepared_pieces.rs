@@ -4,6 +4,7 @@
 //! Updates append chunks and grow the recording by appending, so an update
 //! downloads the recording's new tail and the chunks this Mac lacks. The
 //! installed layout and the guest job are the same as for a whole package.
+use crate::prepared_device::DeviceSupport;
 use crate::prepared_shaders::{
     Builds, Codegen, RuntimeIdentity, State, air_root, application_name, cache, input, matches,
     state, state_path,
@@ -41,30 +42,43 @@ fn local_gpu_family() -> Option<&'static str> {
     gpu_family_for(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// One package per game: the player's GPU family first, then the most
-/// pipelines, then a stable tie-break.
+/// Candidates per game and route, best first: the player's GPU family, then
+/// the most pipelines, then a stable tie-break.
+pub(crate) fn ranked<'a>(
+    index: &'a PiecedIndex,
+    family: Option<&str>,
+    applicable: &dyn Fn(&PackageKey) -> bool,
+) -> BTreeMap<(u32, &'a str), Vec<&'a PiecedEntry>> {
+    let mut slots: BTreeMap<(u32, &str), Vec<&PiecedEntry>> = BTreeMap::new();
+    for entry in index.packages.iter().filter(|e| applicable(&e.key)) {
+        slots
+            .entry((entry.key.steam_app_id, entry.key.route.as_str()))
+            .or_default()
+            .push(entry);
+    }
+    for candidates in slots.values_mut() {
+        candidates.sort_by_key(|e| {
+            std::cmp::Reverse((
+                Some(e.gpu_family.as_str()) == family,
+                e.pipeline_count,
+                &e.manifest,
+            ))
+        });
+    }
+    slots
+}
+
+/// The best candidate per game and route, without a device check.
+#[cfg(test)]
 pub(crate) fn select<'a>(
     index: &'a PiecedIndex,
     family: Option<&str>,
     applicable: &dyn Fn(&PackageKey) -> bool,
-) -> BTreeMap<u32, &'a PiecedEntry> {
-    let rank = |e: &'a PiecedEntry| {
-        (
-            Some(e.gpu_family.as_str()) == family,
-            e.pipeline_count,
-            &e.manifest,
-        )
-    };
-    let mut selected: BTreeMap<u32, &PiecedEntry> = BTreeMap::new();
-    for entry in index.packages.iter().filter(|e| applicable(&e.key)) {
-        if selected
-            .get(&entry.key.steam_app_id)
-            .is_none_or(|old| rank(entry) > rank(old))
-        {
-            selected.insert(entry.key.steam_app_id, entry);
-        }
-    }
-    selected
+) -> BTreeMap<(u32, &'a str), &'a PiecedEntry> {
+    ranked(index, family, applicable)
+        .into_iter()
+        .map(|(slot, candidates)| (slot, candidates[0]))
+        .collect()
 }
 
 pub(crate) fn run(
@@ -77,11 +91,15 @@ pub(crate) fn run(
     allowed: &dyn Fn() -> bool,
 ) -> Result<()> {
     let family = local_gpu_family();
-    let selected = select(index, family, &|key| {
+    let support = DeviceSupport::current(root);
+    let slots = ranked(index, family, &|key| {
         matches(root, key, builds, runtime, identity)
     });
-    for entry in selected.values() {
-        if state(root, entry.key.steam_app_id)
+    for candidates in slots.values() {
+        let Some(entry) = choose(root, directory, candidates, support.as_ref(), allowed)? else {
+            continue;
+        };
+        if state(root, entry.key.steam_app_id, &entry.key.route)
             .is_some_and(|s| s.package == entry.manifest && s.ready)
         {
             continue;
@@ -99,6 +117,111 @@ pub(crate) fn run(
     Ok(())
 }
 
+/// The most complete candidate this Mac's guest device can replay. Only its
+/// signed manifest and captured device profile are fetched to decide; a
+/// refused package is remembered. Without a device report (no session yet)
+/// the best candidate is used, as before.
+fn choose<'a>(
+    root: &Path,
+    directory: &Path,
+    candidates: &[&'a PiecedEntry],
+    support: Option<&DeviceSupport>,
+    allowed: &dyn Fn() -> bool,
+) -> Result<Option<&'a PiecedEntry>> {
+    let Some(support) = support else {
+        return Ok(candidates.first().copied());
+    };
+    let refused_path = cache(root).join("unsupported-devices.json");
+    let mut refused: BTreeSet<String> = fs::read(&refused_path)
+        .ok()
+        .filter(|b| b.len() <= 1024 * 1024)
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    for entry in candidates {
+        if refused.contains(&entry.manifest) {
+            continue;
+        }
+        // An installed package was checked when it was chosen.
+        if state(root, entry.key.steam_app_id, &entry.key.route)
+            .is_some_and(|s| s.package == entry.manifest)
+        {
+            return Ok(Some(entry));
+        }
+        if support.supports(&fetch_profile(root, directory, entry, allowed)?) {
+            return Ok(Some(entry));
+        }
+        eprintln!(
+            "Prepared shaders: game {} {} package {} needs device features this Mac lacks",
+            entry.key.steam_app_id,
+            entry.key.route,
+            &entry.manifest[..12]
+        );
+        let _ = fs::remove_dir_all(input(root).join("packages").join(&entry.manifest));
+        if refused.len() < 4096 {
+            refused.insert(entry.manifest.clone());
+            crate::telemetry_store::atomic_json(&refused_path, &refused)?;
+        }
+    }
+    Ok(None)
+}
+
+/// The package's captured device profile, verified against its signed
+/// manifest and placed where `install` finds it.
+fn fetch_profile(
+    root: &Path,
+    directory: &Path,
+    entry: &PiecedEntry,
+    allowed: &dyn Fn() -> bool,
+) -> Result<Vec<u8>> {
+    let signed = crate::service_download::fetch(
+        directory,
+        &object(&entry.manifest),
+        (shader_package::MAX_MANIFEST * 2) as u64,
+        allowed,
+    )?;
+    let bytes = fs::read(signed.path())?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&bytes)) == entry.manifest,
+        "shader manifest hash mismatch"
+    );
+    let manifest =
+        shader_package::verify_pieced_manifest(&bytes, &entry.key, shader_package::PUBLIC_KEY)?;
+    let name = format!(
+        "recordings/{}/profile.json",
+        entry.key.device_profile_sha256
+    );
+    let file = manifest
+        .recording
+        .iter()
+        .find(|f| f.path == name && f.size <= 1024 * 1024)
+        .context("missing device profile")?;
+    let target = input(root)
+        .join("packages")
+        .join(&entry.manifest)
+        .join(&file.path);
+    if !(target.is_file() && sha256_file(&target)? == file.sha256) {
+        let piece =
+            crate::service_download::fetch(directory, &object(&file.sha256), file.size, allowed)?;
+        let parent = target
+            .parent()
+            .context("invalid shader piece")?
+            .to_path_buf();
+        place(
+            &parent,
+            &target,
+            &mut piece.reopen()?,
+            file.size,
+            &file.sha256,
+        )?;
+    }
+    let profile = fs::read(&target)?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&profile)) == entry.key.device_profile_sha256,
+        "device profile mismatch"
+    );
+    Ok(profile)
+}
+
 /// Chunks already installed for one key, so an update skips them.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,8 +229,8 @@ struct Installed {
     key: Option<PackageKey>,
     chunks: BTreeSet<String>,
 }
-fn installed_path(root: &Path, game: u32) -> PathBuf {
-    cache(root).join(format!("{game}.chunks.json"))
+fn installed_path(root: &Path, game: u32, route: &str) -> PathBuf {
+    cache(root).join(format!("{game}-{route}.chunks.json"))
 }
 fn object(sha: &str) -> String {
     format!("/v1/shaders/objects/{sha}")
@@ -149,7 +272,8 @@ pub(crate) fn install(
     allowed: &dyn Fn() -> bool,
 ) -> Result<()> {
     let game = entry.key.steam_app_id;
-    let previous = state(root, game);
+    let route = entry.key.route.as_str();
+    let previous = state(root, game, route);
     let id = &entry.manifest;
     let mut progress = State {
         package: id.clone(),
@@ -157,7 +281,7 @@ pub(crate) fn install(
         progress: 0,
         ready: false,
     };
-    crate::telemetry_store::atomic_json(&state_path(root, game), &progress)?;
+    crate::telemetry_store::atomic_json(&state_path(root, game, route), &progress)?;
     let signed = crate::service_download::fetch(
         directory,
         &object(id),
@@ -246,8 +370,11 @@ pub(crate) fn install(
     }
     let profile = fs::read(package.join(&manifest.recording[0].path))?;
     let air = air_root(root, &application_name(&profile)?)?;
-    let record = installed_path(root, game);
+    let record = installed_path(root, game, route);
+    // Older apps kept one record per game; the key filter keeps
+    // it only for this route's package.
     let mut installed: Installed = fs::read(&record)
+        .or_else(|_| fs::read(cache(root).join(format!("{game}.chunks.json"))))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .filter(|i: &Installed| i.key.as_ref() == Some(&entry.key))
@@ -289,7 +416,7 @@ pub(crate) fn install(
         installed.chunks.insert(chunk.sha256.clone());
         crate::telemetry_store::atomic_json(&record, &installed)?;
         progress.progress = u8::try_from(10 + 80 * (done + 1) / total).unwrap_or(90);
-        crate::telemetry_store::atomic_json(&state_path(root, game), &progress)?;
+        crate::telemetry_store::atomic_json(&state_path(root, game, route), &progress)?;
     }
     // Same guest job as a whole package; recordings stay in this private queue.
     crate::telemetry_store::atomic_json(
@@ -306,7 +433,7 @@ pub(crate) fn install(
     }
     progress.progress = 90;
     progress.ready = true;
-    crate::telemetry_store::atomic_json(&state_path(root, game), &progress)
+    crate::telemetry_store::atomic_json(&state_path(root, game, route), &progress)
 }
 
 #[cfg(test)]
@@ -358,14 +485,78 @@ mod tests {
         };
         let all = |_: &PackageKey| true;
         let m2 = select(&index, Some("apple8"), &all);
-        assert_eq!(m2[&570].gpu_family, "apple8");
+        let dxvk = "dxvk-kosmickrisp";
+        assert_eq!(m2[&(570, dxvk)].gpu_family, "apple8");
         // No package for this family: the most complete one is still used.
-        assert_eq!(m2[&440].gpu_family, "apple10");
+        assert_eq!(m2[&(440, dxvk)].gpu_family, "apple10");
         let unknown = select(&index, None, &all);
-        assert_eq!(unknown[&570].pipeline_count, 900);
+        assert_eq!(unknown[&(570, dxvk)].pipeline_count, 900);
         let only_installed = select(&index, Some("apple10"), &|k: &PackageKey| {
             k.steam_app_id == 730
         });
         assert_eq!(only_installed.len(), 1);
+    }
+
+    #[test]
+    fn each_route_of_a_game_gets_its_package() {
+        let mut dx12 = entry(230_410, "apple10", 2400, '5');
+        dx12.key.route = "vkd3d-proton-kosmickrisp".into();
+        let index = PiecedIndex {
+            schema_version: 1,
+            document_type: "shader-index-v2".into(),
+            packages: vec![entry(230_410, "apple10", 200, '6'), dx12],
+        };
+        let chosen = select(&index, Some("apple10"), &|_: &PackageKey| true);
+        assert_eq!(chosen.len(), 2);
+        assert_eq!(chosen[&(230_410, "dxvk-kosmickrisp")].pipeline_count, 200);
+        assert_eq!(
+            chosen[&(230_410, "vkd3d-proton-kosmickrisp")].pipeline_count,
+            2400
+        );
+    }
+
+    #[test]
+    fn route_state_reads_the_older_per_game_record() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(cache(root.path())).unwrap();
+        let old = entry(230_410, "apple10", 1, '7');
+        let record = State {
+            package: "p".into(),
+            key: old.key.clone(),
+            progress: 90,
+            ready: true,
+        };
+        fs::write(
+            cache(root.path()).join("230410.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        assert!(state(root.path(), 230_410, "dxvk-kosmickrisp").is_some());
+        assert!(state(root.path(), 230_410, "vkd3d-proton-kosmickrisp").is_none());
+        crate::telemetry_store::atomic_json(
+            &state_path(root.path(), 230_410, "vkd3d-proton-kosmickrisp"),
+            &State {
+                package: "q".into(),
+                key: PackageKey {
+                    route: "vkd3d-proton-kosmickrisp".into(),
+                    ..old.key
+                },
+                progress: 10,
+                ready: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            state(root.path(), 230_410, "vkd3d-proton-kosmickrisp")
+                .unwrap()
+                .package,
+            "q"
+        );
+        assert_eq!(
+            state(root.path(), 230_410, "dxvk-kosmickrisp")
+                .unwrap()
+                .package,
+            "p"
+        );
     }
 }

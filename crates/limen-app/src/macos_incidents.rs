@@ -165,7 +165,7 @@ mod tests {
             (IncidentClass::AppCrash, IncidentDetail::Helper, false),
             (IncidentClass::AppCrash, IncidentDetail::LimenPanic, true),
         ] {
-            let found = notice("Warframe", &event(class, detail, Some(230_410)));
+            let found = notice("Skyhaven", &event(class, detail, Some(230_410)));
             assert_eq!(found.is_some(), shown, "{class:?}");
             if let Some((title, body)) = found {
                 assert!(title.len() < 60 && body.len() < 160);

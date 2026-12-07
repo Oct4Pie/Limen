@@ -760,9 +760,9 @@ mod tests {
             }
         }
 
-        // Linux 6.18.52 HTTPS SYN captured on the clone, including TCP
-        // options. An independent pseudo-header sum and native libslirp replay
-        // validate the completed 0x8493 checksum.
+        // A captured Linux 6.18.52 HTTPS SYN, including TCP options. An
+        // independent pseudo-header sum and native libslirp replay validate
+        // the completed 0x8493 checksum.
         let partial = [
             0x52, 0x55, 0x0a, 0x00, 0x02, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x08, 0x00,
             0x45, 0x00, 0x00, 0x3c, 0x2b, 0x55, 0x40, 0x00, 0x40, 0x06, 0x41, 0xb2, 0x0a, 0x00,

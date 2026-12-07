@@ -92,7 +92,7 @@ fn crash_dir(disk: &Path) -> Option<OwnedFd> {
 
 /// Keep headroom for a new 64 MiB dump. Only copied diagnostic directories
 /// are candidates; prefix originals, settings and launch records live elsewhere.
-/// Failure is logged and deliberately has no effect on launching a game.
+/// Failure is logged and has no effect on launching a game.
 pub fn prune_diagnostics(root: &Path) {
     if let Err(error) = prune(root, 160 * 1024 * 1024) {
         eprintln!("LIMEN_DIAGNOSTICS_PRUNE_SKIPPED:{error}");

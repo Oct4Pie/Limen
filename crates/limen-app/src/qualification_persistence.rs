@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 /// Thin native-app adapter around the shared qualification store.
 ///
-/// The caller supplies the already-validated `Application Support/Limen`
-/// root; this module deliberately does not discover HOME, parse command-line
-/// overrides, or invent another path policy.
+/// The caller supplies the already-validated `Application Support/Limen` root;
+/// this module does not discover HOME, parse command-line overrides, or invent
+/// another path policy.
 #[derive(Debug, Clone)]
 pub struct QualificationPersistence {
     store: QualificationStore,

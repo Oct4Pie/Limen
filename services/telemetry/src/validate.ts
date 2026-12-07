@@ -104,6 +104,35 @@ const compilerPolicy = z.strictObject({
   cold_draws: z.optional(coldDraws),
 });
 
+// What actually ran (guest-mapped modules, renderer worker driver) and load.
+export const APIS = ["d3d8", "d3d9", "d3d10", "d3d11", "d3d12", "opengl", "vulkan"] as const;
+export const HOST_DRIVERS = ["kosmickrisp", "moltenvk", "other"] as const;
+const cpu = z.nullable(range(0, 100_000));
+const mib = z.nullable(range(0, 16 * 1024 * 1024));
+const busy = z.nullable(range(0, 100));
+const power = z.nullable(range(0, 10_000_000));
+const load = z.strictObject({
+  sampled_seconds: range(0, 31 * 24 * 3600),
+  home_cpu_percent: cpu,
+  vmm_cpu_percent: cpu,
+  renderer_cpu_percent: cpu,
+  game_renderer_cpu_percent: cpu,
+  limen_power_mw: power,
+  game_renderer_power_mw: power,
+  home_memory_mb: mib,
+  vmm_memory_mb: mib,
+  renderer_memory_mb: mib,
+  mac_gpu_busy_percent: busy,
+  mac_gpu_busy_max_percent: busy,
+  game_cpu_percent: cpu,
+  guest_cpu_percent: busy,
+  guest_cpus: z.nullable(range(0, 1024)),
+  game_memory_mb: mib,
+  guest_memory_mb: mib,
+  guest_memory_total_mb: mib,
+});
+export type Load = z.output<typeof load>;
+
 const maybeTiming = z.nullable(timing);
 const maybeCount = z.nullable(count);
 export const CHIPS = ["M1","M1 Pro","M1 Max","M1 Ultra","M2","M2 Pro","M2 Max","M2 Ultra","M3","M3 Pro","M3 Max","M3 Ultra","M4","M4 Pro","M4 Max","M4 Ultra","M5","M5 Pro","M5 Max","M5 Ultra","other"] as const;
@@ -153,6 +182,9 @@ export const uploadEvent = z.strictObject({
   conditions:z.nullish(conditions),
   route_mismatch:z.nullish(z.boolean()),
   setting_changes:z.nullish(z.strictObject({graphics:count,compilation:count,display:count})),
+  actual_api: z.nullish(z.enum(APIS)),
+  host_driver: z.nullish(z.enum(HOST_DRIVERS)),
+  load: z.nullish(load),
 }).check(z.refine((e) => e.outcomes[0] === e.outcome, "invalid outcome"));
 export type UploadEvent = z.input<typeof uploadEvent>;
 
@@ -186,6 +218,11 @@ export interface Session {
   frame_source: string | null;
   frame_p50_us: number | null;
   first_frame_ms: number | null;
+  frames_presented?: number | null;
+  frames_shown?: number | null;
+  actual_api?: (typeof APIS)[number] | null;
+  host_driver?: (typeof HOST_DRIVERS)[number] | null;
+  load?: Load | null;
   mac_class?: z.output<typeof macClass> | null;
   health?: z.output<typeof health> | null;
   conditions?: z.output<typeof conditions> | null;
@@ -221,6 +258,11 @@ function session(e: z.output<typeof uploadEvent>): Session {
     frame_source: e.performance.frame_time_source,
     frame_p50_us: frames && frames.samples > 0 && frames.p50_us > 0 ? frames.p50_us : null,
     first_frame_ms: e.performance.time_to_first_frame_ms,
+    frames_presented: e.performance.frames_presented,
+    frames_shown: e.performance.frames_shown,
+    actual_api: e.actual_api ?? null,
+    host_driver: e.host_driver ?? null,
+    load: e.load ?? null,
     mac_class:e.mac_class ?? null,health:e.health ?? null,conditions:e.conditions ?? null,route_mismatch:e.route_mismatch ?? null,setting_changes:e.setting_changes ?? null,
     converted:e.compiler?.msc ?? 0,fallback:e.compiler?.msl ?? 0,
     fallback_reasons:e.compiler?.fallback_reasons,

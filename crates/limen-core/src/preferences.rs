@@ -101,8 +101,8 @@ impl AppPreferences {
     }
 }
 
-/// VM defaults. Disk mutation is intentionally not a preference: the VM
-/// service owns active-disk safety and exposes clone/resize actions separately.
+/// VM defaults. Disk mutation is not a preference: the VM service owns
+/// active-disk safety and exposes clone/resize actions separately.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)] // Independent boot-time device and developer switches.
@@ -605,8 +605,8 @@ impl DisplayPreferences {
 
 /// Initial native-window geometry derived from a guest display preference.
 ///
-/// This is deliberately point-based: `DisplayPreferences` retains the guest
-/// pixel dimensions that belong in configuration identity.
+/// This is point-based: `DisplayPreferences` retains the guest pixel dimensions
+/// that belong in configuration identity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DisplayPointSize {
     pub width: f64,
@@ -777,7 +777,7 @@ pub struct TitleGraphicsOverrides {
     pub background_shaders: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_shader_mode: Option<BackgroundShaderMode>,
-    /// Private compute-at-load candidate. None preserves DXVK's Auto behavior.
+    /// Developer compute-at-load switch. None keeps DXVK's Auto behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_at_load: Option<bool>,
     #[serde(default)]

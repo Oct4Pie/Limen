@@ -294,7 +294,7 @@ pub(crate) struct PresentationReceipt {
 }
 
 /// Completion of the GPU read from guest-owned scanout backing. This is
-/// deliberately independent of renderer fences and drawable presentation.
+/// independent of renderer fences and drawable presentation.
 #[derive(Clone)]
 pub(crate) struct SourceReadCompletion {
     state: Arc<AtomicU8>,
@@ -1319,7 +1319,7 @@ impl GpuDevice {
         }
         // The coordinator calls this after every vCPU event. Probing costs one
         // poll(2) per live context, so with a Chromium launcher's dozens of
-        // contexts it saturated the coordinator and stalled every vCPU. A
+        // contexts it saturates the coordinator and stalls every vCPU. A
         // worker loss only has to be noticed before its context's fences time
         // out, so probe at most every RENDERER_PROBE_INTERVAL.
         #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -1395,8 +1395,8 @@ impl GpuDevice {
     }
 
     /// Returns elapsed host time since a frame reached the presentation sink.
-    /// `None` deliberately means that this VM has not presented yet, so a
-    /// stall watchdog cannot mistake a long first load for a frozen scene.
+    /// `None` means that this VM has not presented yet, so a stall watchdog
+    /// cannot mistake a long first load for a frozen scene.
     pub(crate) fn presentation_idle_for(&self, now: Instant) -> Option<Duration> {
         self.last_presentation_at
             .map(|last| now.saturating_duration_since(last))
@@ -4582,8 +4582,8 @@ impl GpuDevice {
     /// `SUBMIT_3D` only makes vrend *issue* the guest's GL calls; they sit in
     /// the renderer's command buffer until something submits them. Sampling
     /// the scanout texture before then reads a half-drawn frame, which shows
-    /// up as flat regions with tile-aligned edges — worst under pointer
-    /// motion, when Xorg floods small damage flushes. The fence is polled by
+    /// up as flat regions with tile-aligned edges, worst under pointer motion
+    /// when Xorg floods small damage flushes. The fence is polled by
     /// the coordinator; this function never waits for GPU completion itself.
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn begin_classic_rendering_retirement(&mut self) -> Result<Option<FenceRetirement>> {

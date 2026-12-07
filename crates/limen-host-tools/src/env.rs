@@ -39,13 +39,13 @@ pub const INHERITED: &[&str] = &[
 
 /// Diagnostic switches the VMM (and the renderer worker it starts, which
 /// inherits its environment) reads from a developer or harness launch of the
-/// app, for example `tools/check_prerelease.py`. Each only enables logging or
+/// app. Each only enables logging or
 /// an offscreen window; none names a path, library, dump directory or a
 /// behavior change that would invalidate a comparison. Those
 /// (`LIMEN_VIRGL_LIB_DIR`, `LIMEN_KK_MSC_DUMP_DIR`, `DYLD_LIBRARY_PATH`,
 /// `VK_DRIVER_FILES`, `LIMEN_PRESENTATION_DIAGNOSTIC_UNSYNC`, ...) reach the
 /// VMM only through its explicit launch plan. `DYLD_PRINT_LIBRARIES` prints
-/// the loaded libraries and loads nothing; `AGENTS.md` asks for that trace.
+/// the loaded libraries and loads nothing.
 pub const VMM_DIAGNOSTICS: &[&str] = &[
     "DYLD_PRINT_LIBRARIES",
     "RUST_BACKTRACE",
@@ -146,7 +146,7 @@ mod tests {
     }
 
     const HOSTILE: &[(&str, &str)] = &[
-        ("HOME", concat!("/Us", "ers/tester")),
+        ("HOME", "/Users/limen"),
         ("TMPDIR", "/var/folders/xy/T/"),
         ("PATH", "/opt/homebrew/bin:/usr/bin"),
         ("DYLD_INSERT_LIBRARIES", "/tmp/inject.dylib"),
@@ -173,7 +173,7 @@ mod tests {
             .into_iter()
             .collect();
         let expected: BTreeMap<OsString, OsString> = pairs(&[
-            ("HOME", concat!("/Us", "ers/tester")),
+            ("HOME", "/Users/limen"),
             ("TMPDIR", "/var/folders/xy/T/"),
             ("PATH", SYSTEM_PATH),
         ])

@@ -1335,8 +1335,8 @@ impl VirglRenderer {
                 // render server may still merge timeline fences internally,
                 // so register every fence before submission and retire
                 // callbacks by creation order. Requesting mergeability here
-                // changes proxy scheduling and previously stalled DXVK device
-                // creation before the first frame.
+                // changes proxy scheduling and can stall DXVK device creation
+                // before the first frame.
                 // SAFETY: The context is validated by the virtio-gpu device,
                 // the ring is normalized below, and callbacks report
                 // completion through our live cookie.
@@ -1713,7 +1713,7 @@ pub(super) fn host_smoke() -> Result<()> {
     }
     // Inspecting the Venus capset does not necessarily start a Vulkan worker.
     // Create a real Venus context so a host-lane smoke proves that the selected
-    // loader/ICD can initialize, rather than merely showing renderer startup.
+    // loader/ICD can initialize, rather than just showing renderer startup.
     renderer.create_context(1, CAPSET_VENUS, b"limen-venus-host-smoke")?;
     renderer.destroy_context(1);
     println!("Venus render worker context lifecycle passed");

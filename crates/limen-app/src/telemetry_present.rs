@@ -97,6 +97,31 @@ impl PresentStreams {
             .any(|stream| matches(&stream.snapshot.app_name))
     }
 
+    /// Names of the processes that have presented, for renderer attribution.
+    pub fn app_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .streams
+            .values()
+            .filter(|s| s.snapshot.present_calls > 0 && !s.snapshot.app_name.is_empty())
+            .map(|s| s.snapshot.app_name.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// The selected (game) stream's process name.
+    pub fn selected_app(&self) -> Option<&str> {
+        Some(
+            self.streams
+                .get(self.selected.as_ref()?)?
+                .snapshot
+                .app_name
+                .as_str(),
+        )
+        .filter(|name| !name.is_empty())
+    }
+
     pub fn matches_app(&self, name: &str) -> bool {
         self.streams
             .values()
@@ -334,9 +359,9 @@ impl PresentStreams {
         performance.present_calls = Some(snapshot.present_calls);
         performance.present_successes = Some(snapshot.present_successes);
         performance.present_errors = Some(snapshot.present_errors);
-        // A call may contain multiple swapchains. Calls/successes are not image
-        // counts, and none of these counters establish a displayed frame.
-        performance.frames_presented = None;
+        // Successful present calls; a call can carry more than one swapchain
+        // (rare in games). Displayed Mac frames are counted separately.
+        performance.frames_presented = Some(snapshot.present_successes);
         // Host presentation separately records whether this launch reached
         // a displayed drawable. Present-call snapshots cannot overwrite it.
         unavailable.retain(|v| v != "game-present producer" && v != "ambiguous present streams");
@@ -390,7 +415,7 @@ mod tests {
             "schema_version":1, "producer":"venus-queue-present-call",
             "session_id":id, "pid":pid, "device":0, "sequence":sequence,
             "sample_monotonic_ns":(sequence + 1) * 2_000_000_000_u64,
-            "completed":false,"app_name":"Warframe.exe","present_calls":calls,
+            "completed":false,"app_name":"Skyhaven.exe","present_calls":calls,
             "present_successes":calls,"present_errors":0,
             "first_present_ns":1,"last_present_ns":calls * 10_000_000,
             "intervals":{"bins":bins,"total_us":calls.saturating_sub(1)*10_000,"maximum_us":10_000},
@@ -422,7 +447,7 @@ mod tests {
                 &mut unavailable,
                 &mut watchdog,
                 Duration::from_secs(second),
-                Some("Warframe.exe"),
+                Some("Skyhaven.exe"),
             );
         }
         assert_eq!(performance.present_calls, Some(100));
@@ -431,15 +456,16 @@ mod tests {
             performance.frame_time_source,
             Some(FrameTimeSource::VenusQueuePresentCall)
         );
+        // Present successes; the Mac side counts what it showed.
         assert_eq!(performance.frames_shown, None);
-        assert_eq!(performance.frames_presented, None);
+        assert_eq!(performance.frames_presented, Some(100));
         assert!(watchdog.poll(Duration::from_secs(12)));
         streams.apply(
             &mut performance,
             &mut unavailable,
             &mut watchdog,
             Duration::from_secs(20),
-            Some("Warframe.exe"),
+            Some("Skyhaven.exe"),
         );
         assert!(!watchdog.poll(Duration::from_secs(20)));
         assert!(unavailable.contains(&"displayed-frame producer".into()));
@@ -451,7 +477,8 @@ mod tests {
     }
     #[test]
     fn proton_window_class_is_the_games_foreground_identity() {
-        // labwc reports Proton windows as steam_app_<id>.
+        // labwc reports Proton windows as steam_app_<id>; without this no
+        // hang is detected for a Steam game.
         let id = "0123456789abcdef0123456789abcdef";
         let name = format!("{id}.42.0.present.json");
         for (steam_app, foreground, hang) in [
@@ -505,7 +532,7 @@ mod tests {
                 &mut unavailable,
                 &mut watchdog,
                 Duration::from_secs(second),
-                Some("Warframe.exe"),
+                Some("Skyhaven.exe"),
             );
         }
         assert_eq!(
@@ -514,7 +541,7 @@ mod tests {
         );
         assert_eq!(performance.present_calls, Some(100));
         assert_eq!(performance.game_frame_times.as_ref().unwrap().samples, 99);
-        assert!(performance.frames_shown.is_none() && performance.frames_presented.is_none());
+        assert!(performance.frames_shown.is_none() && performance.frames_presented == Some(100));
         assert!(
             performance.present_to_display.is_none() && performance.pipeline_creations.is_none()
         );
@@ -593,7 +620,7 @@ mod tests {
             &mut unavailable,
             &mut watchdog,
             Duration::ZERO,
-            Some("Warframe.exe"),
+            Some("Skyhaven.exe"),
         );
         assert_eq!(
             performance.frame_time_source,
@@ -624,7 +651,7 @@ mod tests {
             &mut unavailable,
             &mut watchdog,
             Duration::ZERO,
-            Some("Warframe.exe"),
+            Some("Skyhaven.exe"),
         );
         assert_eq!(performance.present_calls, Some(100));
         // The game exits; its overlay keeps presenting and takes focus.
@@ -681,7 +708,7 @@ mod tests {
             &mut unavailable,
             &mut watchdog,
             Duration::ZERO,
-            Some("warframe.exe"),
+            Some("skyhaven.exe"),
         );
         assert_eq!(performance.present_calls, Some(100));
         let mut invalid = snapshot(id, 42, 100, 2);

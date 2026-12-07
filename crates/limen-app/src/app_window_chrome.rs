@@ -147,7 +147,10 @@ pub(super) fn chrome_window(
         window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
     }
     window.setOpaque(false);
-    window.setBackgroundColor(Some(&NSColor::clearColor()));
+    // Nearly clear, not clear: the window server sends presses on fully
+    // transparent pixels to the window behind, so the rounded corners
+    // would lose their resize zones.
+    window.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(0.0, 0.01)));
     window.setHasShadow(true);
 
     let content = NSView::initWithFrame(NSView::alloc(mtm), frame);

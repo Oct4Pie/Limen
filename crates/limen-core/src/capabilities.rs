@@ -144,9 +144,9 @@ pub struct VulkanCapabilities {
     /// Numeric device limits reported by the guest's Vulkan implementation.
     ///
     /// The keys use the Vulkan Profiles spelling (for example,
-    /// `maxPerStageDescriptorSamplers`).  We deliberately retain only numeric
-    /// limits here: profile requirements compare lower bounds, while boolean,
-    /// bitmask, and array properties remain feature or workload checks.
+    /// `maxPerStageDescriptorSamplers`). We retain only numeric limits here:
+    /// profile requirements compare lower bounds, while boolean, bitmask, and
+    /// array properties remain feature or workload checks.
     #[serde(default)]
     pub limits: BTreeMap<String, u64>,
 }

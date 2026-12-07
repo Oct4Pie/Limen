@@ -3765,9 +3765,9 @@ struct ExternalMapping {
 #[cfg(feature = "venus")]
 /// Tracks mappings which are owned by a renderer rather than guest RAM.
 ///
-/// This deliberately records exact IPA ranges rather than rounded allocation
-/// tails. That makes teardown and a later remap unambiguous at the selected
-/// 4 KiB IPA granule.
+/// This records exact IPA ranges rather than rounded allocation tails. That
+/// makes teardown and a later remap unambiguous at the selected 4 KiB IPA
+/// granule.
 #[cfg(feature = "venus")]
 #[derive(Default)]
 struct ExternalMappings(BTreeMap<u64, ExternalMapping>, u64);

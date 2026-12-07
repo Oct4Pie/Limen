@@ -1,8 +1,8 @@
 //! Read-only locations inside a standard `Limen.app` bundle.
 //!
-//! Mutable files deliberately do not appear here. Linux runtime data is also
-//! intentionally absent: it is versioned and installed below Application
-//! Support by [`crate::runtime_store::RuntimeStore`].
+//! Mutable files do not appear here. Linux runtime data is also absent: it is
+//! versioned and installed below Application Support by
+//! [`crate::runtime_store::RuntimeStore`].
 
 use anyhow::{Context, Result, bail};
 use std::{
@@ -26,7 +26,7 @@ pub struct GraphicsLaunchArtifacts {
     /// driver for `MoltenVK`, and the pinned loader for `KosmicKrisp`.
     pub vulkan_driver: PathBuf,
     /// An explicit ICD manifest for loader-based lanes. A direct-driver lane
-    /// deliberately has no manifest, so it cannot inherit a global selection.
+    /// has no manifest, so it cannot inherit a global selection.
     pub vulkan_driver_files: Option<PathBuf>,
     pub virgl_render_server: PathBuf,
     pub dxmt_library: PathBuf,

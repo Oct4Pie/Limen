@@ -28,22 +28,26 @@
          view when it is focused, so the switcher is the restore path. -->
     <keybind key="W-h"><action name="Iconify" /></keybind>
   </keyboard>
-  <!-- See the guest-chrome report. Steam asks for no decorations, so without a rule
-       its only move handle is the A-Left drag below, which the player has to
-       discover. A server titlebar works but stacks a second minimise/maximise/close
-       row above Steam's own. Instead the client windows get a border for resizing,
-       and Limen's clientHeaderDrag rule (tools/labwc-client-header-drag.patch) turns
-       a drag on the top strip of Steam's own header into a move. Matching is on
-       WM_CLASS for XWayland and is deliberately exact: "steam_app_*" windows are
-       games, which must stay undecorated. Wine and Proton windows clear their
-       decorations on purpose and must keep the undecorated A-Left drag; forcing a
-       titlebar onto a game or a popup would be worse than no rule. The browser and
-       the file manager are Wayland clients and never reach these rules. One hazard
-       to keep in mind: labwc changed app_id from the WM_CLASS instance to the class
-       in commit d564394 (2026-06-10), after 0.9.8, so an identifier only keeps
-       matching when both WM_CLASS strings agree. Steam's do ("steam"/"steam_app_*"
-       are reported identically by 0.9.8 and by the opt-in 0.20.x capture
-       compositor). -->
+  <!-- The ARM64 Steam client's main window and Settings header send no
+       _NET_WM_MOVERESIZE request when dragged, so labwc/wlroots support for
+       that protocol alone does not make Steam movable. Steam asks for no
+       decorations, and a server titlebar would stack a second
+       minimise/maximise/close row above Steam's own. Instead the client
+       windows get a border for resizing, and Limen's clientHeaderDrag rule
+       (tools/labwc-client-header-drag.patch) turns a drag on the top strip
+       of Steam's header into a move. Matching is on WM_CLASS for XWayland
+       and is exact: "steam_app_*" windows are games and stay undecorated.
+
+       These two are the only rules. <core><decoration>server</decoration>
+       above already decorates any X11 window that does not opt out, and no
+       other X11 client Limen ships opts out: xterm (Limen Terminal) sets no
+       _MOTIF_WM_HINTS, uses the ICCCM passive input model and lists
+       WM_DELETE_WINDOW. Wine and Proton windows clear their decorations on
+       purpose and keep the undecorated A-Left drag. The browser and the file
+       manager are Wayland clients and never reach these rules. labwc changed
+       app_id from the WM_CLASS instance to the class in commit d564394,
+       after 0.9.8, so an identifier only keeps matching when both WM_CLASS
+       strings agree. Steam's do. -->
   <windowRules>
     <windowRule identifier="steam" clientHeaderDrag="yes">
       <action name="SetDecorations" decorations="border" forceSSD="yes" />

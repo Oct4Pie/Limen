@@ -469,10 +469,10 @@ def minimal_log_environment(env):
     PROTON_LOG=-fex (needed for the bounded crash sink) switches Proton into
     log mode, which defaults VKD3D_DEBUG=warn, VKD3D_SHADER_DEBUG=fixme and
     DXVK_NVAPI_LOG_LEVEL=info. vkd3d-proton then writes a warning from the
-    game's render threads for calls such as IASetPrimitiveTopology(UNDEFINED):
-    about 2,000 lines per second in Shadow of the Tomb Raider. Route setup has
-    already added +loaddll to WINEDEBUG, so a plain default of fixme-all never
-    applied either. Values the caller set stay.
+    game's render threads for calls such as IASetPrimitiveTopology(UNDEFINED),
+    thousands of lines per second in some games.
+    Route setup has already added +loaddll to WINEDEBUG, so a plain default
+    of fixme-all never applied either. Values the caller set stay.
     """
     env.setdefault('VKD3D_DEBUG', 'err')
     env.setdefault('VKD3D_SHADER_DEBUG', 'err')
@@ -760,6 +760,130 @@ def frame_timeline_paths(directory, session_id):
             if (path := directory / f'{session_id}.ft{slot}.bin').exists()]
 
 
+GRAPHICS_MODULES = {
+    'd3d8.dll': 'd3d8', 'd3d9.dll': 'd3d9', 'd3d10.dll': 'd3d10', 'd3d10_1.dll': 'd3d10',
+    'd3d10core.dll': 'd3d10', 'd3d11.dll': 'd3d11', 'd3d12.dll': 'd3d12', 'd3d12core.dll': 'd3d12',
+    'opengl32.dll': 'opengl', 'vulkan-1.dll': 'vulkan',
+}
+GRAPHICS_APIS = ('d3d12', 'd3d11', 'd3d10', 'd3d9', 'd3d8', 'opengl', 'vulkan')
+MAPS_BYTES = 4 * 1024 * 1024
+# A game can map several translators (Warframe's DX11 mode maps d3d12.dll
+# too). Their thread names show which one presents: swapchain threads first,
+# then device threads. Linux keeps 15 bytes of a name.
+PRESENTER_THREADS = (('vkd3d-swapchain', 'd3d12'), ('dxvk-frame', 'dxvk'))
+DEVICE_THREADS = (('vkd3d_queue', 'd3d12'), ('dxvk-submit', 'dxvk'), ('dxvk-cs', 'dxvk'))
+MODULE_BYTES = 64 * 1024 * 1024
+
+
+def module_family(path, cache):
+    """Which project built a mapped PE module, from its bytes. Prefix copies
+    of DXVK, vkd3d-proton and Neptune DLLs carry no family in their path."""
+    try:
+        meta = os.stat(path)
+    except OSError:
+        return None
+    key = (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns)
+    if key not in cache:
+        family = 'other'
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(descriptor, 'rb') as stream:
+                if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    data = stream.read(MODULE_BYTES)
+                    if b'Wine builtin DLL' in data[:1024]:
+                        family = 'wine'
+                    elif b'DXVK: ' in data or b'DxvkError' in data:
+                        family = 'dxvk'  # before vkd3d-proton: DXVK's d3d11 names it
+                    elif b'vkd3d-proton' in data:
+                        family = 'vkd3d-proton'
+                    elif b'neptune' in data or b'Neptune' in data:
+                        family = 'dxmt'
+        except OSError:
+            return None
+        if len(cache) >= 256:
+            cache.clear()
+        cache[key] = family
+    return cache[key]
+
+
+def thread_names(task, limit=4096):
+    """Names of a process's threads from /proc/<pid>/task."""
+    names = set()
+    try:
+        entries = os.scandir(task)
+    except OSError:
+        return names
+    with entries:
+        for count, entry in enumerate(entries):
+            if count >= limit:
+                break
+            try:
+                with open(os.path.join(entry.path, 'comm'), 'rb') as stream:
+                    names.add(stream.read(64).decode('utf-8', 'replace').strip())
+            except OSError:
+                pass
+    return names
+
+
+def loaded_graphics(maps, cache, threads=()):
+    """The graphics stack a process has mapped: API, translator and transport.
+    Loader decisions and settings aren't evidence; only mapped files and the
+    translator's own threads are."""
+    modules = {}
+    libraries = set()
+    for line in maps.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 6 or not parts[5].startswith('/'):
+            continue
+        path = parts[5].removesuffix(' (deleted)')
+        name = path.rsplit('/', 1)[-1].lower()
+        if name in GRAPHICS_MODULES or name == 'wined3d.dll':
+            modules.setdefault(name, path)
+        elif name.endswith('.so') or '.so.' in name:
+            libraries.add(name)
+    apis = sorted({GRAPHICS_MODULES[name] for name in modules if name in GRAPHICS_MODULES},
+                  key=GRAPHICS_APIS.index)
+    venus = 'libvulkan_virtio.so' in libraries
+    lavapipe = 'libvulkan_lvp.so' in libraries
+    neptune = 'nptunix.so' in libraries
+    gallium = any(name.startswith(('libgallium', 'zink_dri', 'virtio_gpu_dri')) for name in libraries)
+    if not apis:
+        return None
+    api = apis[0]
+    threads = set(threads)
+    active = next((kind for name, kind in PRESENTER_THREADS if name in threads), None) or \
+        next((kind for name, kind in DEVICE_THREADS if name in threads), None)
+    if active == 'd3d12' and 'd3d12' in apis:
+        api = 'd3d12'
+    elif active == 'dxvk':
+        api = next((a for a in apis if a in ('d3d11', 'd3d10', 'd3d9', 'd3d8')), api)
+    family = lambda name: module_family(modules[name], cache) if name in modules else None
+    if api == 'd3d12':
+        found = family('d3d12core.dll') or family('d3d12.dll')
+        translator = {'vkd3d-proton': 'vkd3d-proton', 'wine': 'wine-vkd3d'}.get(found, 'other')
+    elif api in ('d3d8', 'd3d9', 'd3d10', 'd3d11'):
+        # DXVK's d3d10core.dll only forwards to its d3d11.dll and has no marker.
+        older = ('d3d8', 'd3d9', 'd3d10', 'd3d11')
+        names = [name for name, value in GRAPHICS_MODULES.items() if value == api] + \
+            [name for name, value in GRAPHICS_MODULES.items() if value in older and value != api]
+        found = next(filter(lambda f: f not in (None, 'other'),
+                            (family(name) for name in names if name in modules)), None)
+        translator = {'dxvk': 'dxvk', 'dxmt': 'dxmt', 'wine': 'wined3d'}.get(found, 'other')
+        if active == 'dxvk' and translator == 'other':
+            translator = 'dxvk'
+    elif api == 'opengl':
+        translator = 'wined3d' if 'wined3d.dll' in modules else 'opengl'
+    else:
+        translator = 'none'
+    transport = ('neptune' if neptune and translator == 'dxmt' else 'venus' if venus
+                 else 'lavapipe' if lavapipe else 'virgl' if gallium else 'none')
+    if translator in ('wined3d', 'opengl'):
+        gl = 'zink' if venus and gallium else 'virgl' if gallium else None
+    else:
+        gl = None
+    return dict(api=api, apis=apis, translator=translator, transport=transport, gl=gl)
+
+
 class GameSessionRecord:
     """Launch-scoped lifecycle and child-process observations.
 
@@ -781,6 +905,11 @@ class GameSessionRecord:
         self.monitor_stop = threading.Event()
         self.monitor = None
         self.game_pids = {}
+        self.module_cache = {}
+        self.mapped = {}  # pid -> (sampled clock, program, loaded_graphics result)
+        self.cpu_ticks = {}  # game pid -> last utime+stime
+        self.guest_cpu_start = None
+        self.load_written = None
         self.game_gone_at = None
         self.observed_route_lines = set()
         self.launcher_lifecycle = None
@@ -1117,6 +1246,7 @@ class GameSessionRecord:
         self.record['process_routes'] = routes
         alive = set()
         unknown = False
+        presenting = {}
         for index, path in enumerate(self.path.parent.glob(self.path.stem + '.*.present.json')):
             if index >= 256:
                 break
@@ -1148,10 +1278,16 @@ class GameSessionRecord:
                     finally:
                         Path(temporary).unlink(missing_ok=True)
                 name = snapshot['app_name']
+                if snapshot['present_calls'] > 0 and running is not False:
+                    presenting[pid] = name
                 if snapshot['present_calls'] > 0 and self.game_image(name):
                     self.game_pids[pid] = snapshot['sample_monotonic_ns']
             except (OSError, ValueError, KeyError, TypeError):
                 continue
+        try:
+            changed |= self.observe_load(presenting, proc)
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+            print(f'LIMEN_SESSION_LOAD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
         # Missing/malformed handoffs are not proof of process death either.
         for pid, sampled_ns in self.game_pids.items():
             running = self.process_alive(pid, sampled_ns, proc)
@@ -1186,6 +1322,78 @@ class GameSessionRecord:
             self.game_gone_at = None
         if changed:
             self.write()
+
+    def observe_load(self, presenting, proc=Path('/proc')):
+        """Mapped graphics modules of presenting processes and the game's
+        CPU and memory, from /proc. Maps are read every 10 s per process.
+        Returns whether the record should be written now."""
+        now = time.monotonic()
+        for pid, name in presenting.items():
+            sampled = self.mapped.get(pid)
+            if sampled is not None and now - sampled[0] < 10:
+                continue
+            try:
+                descriptor = os.open(proc / str(pid) / 'maps', os.O_RDONLY | os.O_NONBLOCK)
+                with os.fdopen(descriptor, 'rb') as stream:
+                    maps = stream.read(MAPS_BYTES).decode('utf-8', 'replace')
+            except OSError:
+                continue
+            found = loaded_graphics(maps, self.module_cache, thread_names(proc / str(pid) / 'task'))
+            previous = sampled[2] if sampled else None
+            if found is None and previous is not None:
+                found = previous  # unmapped at exit; keep what it rendered with
+            self.mapped[pid] = (now, name, found)
+        if len(self.mapped) > 64:
+            for pid in sorted(self.mapped, key=lambda p: self.mapped[p][0])[:-64]:
+                del self.mapped[pid]
+        loaded = {}
+        for pid, (_, name, found) in sorted(self.mapped.items(), key=lambda item: item[1][0]):
+            if found is not None and re.fullmatch(r'[\w .()+-]{1,120}', name or ''):
+                loaded[name] = dict(program=name, **found)
+        loaded = list(loaded.values())[-16:]
+        changed = loaded != self.record.get('loaded_graphics', [])
+        self.record['loaded_graphics'] = loaded
+        ticks = os.sysconf('SC_CLK_TCK')
+        load = dict(self.record.get('guest_load') or {})
+        for pid in self.game_pids:
+            try:
+                fields = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+                self.cpu_ticks[pid] = max(self.cpu_ticks.get(pid, 0), int(fields[11]) + int(fields[12]))
+                for line in (proc / str(pid) / 'status').read_text().splitlines():
+                    if line.startswith('VmHWM:'):
+                        load['game_memory_peak_kb'] = max(load.get('game_memory_peak_kb', 0),
+                                                          int(line.split()[1]))
+            except (OSError, ValueError, IndexError):
+                continue
+        if self.cpu_ticks:
+            load['game_cpu_ms'] = sum(self.cpu_ticks.values()) * 1000 // ticks
+        meminfo = {}
+        try:
+            for line in (proc / 'meminfo').read_text().splitlines()[:64]:
+                key, _, value = line.partition(':')
+                if key in ('MemTotal', 'MemAvailable'):
+                    meminfo[key] = int(value.split()[0])
+            cpu = [int(v) for v in (proc / 'stat').read_text().split('\n', 1)[0].split()[1:9]]
+        except OSError:
+            cpu = []
+        if len(meminfo) == 2:
+            load['guest_memory_total_kb'] = meminfo['MemTotal']
+            load['guest_memory_peak_kb'] = max(load.get('guest_memory_peak_kb', 0),
+                                               meminfo['MemTotal'] - meminfo['MemAvailable'])
+        if len(cpu) == 8:
+            busy, total = sum(cpu) - cpu[3] - cpu[4], sum(cpu)
+            if self.guest_cpu_start is None:
+                self.guest_cpu_start = (busy, total)
+            load['guest_cpu_busy_ms'] = (busy - self.guest_cpu_start[0]) * 1000 // ticks
+            load['guest_cpu_total_ms'] = (total - self.guest_cpu_start[1]) * 1000 // ticks
+            load['guest_cpus'] = os.cpu_count() or 0
+        if load:
+            self.record['guest_load'] = load
+        # Counters change every second; the shared folder gets them every 10 s.
+        if self.load_written is None or now - self.load_written >= 10:
+            self.load_written = now
+            changed = True
+        return changed
 
     def process_routes(self, env):
         """Loader choices, not proof of mapped drivers or rendered APIs."""
@@ -1582,8 +1790,8 @@ def x87_precision(path):
 
     Proton runs FEX's x87 with 64-bit doubles. Their runtime's Move copies
     memory 8 bytes at a time with fild/fistp, which a double rounds: Inno
-    Setup installers (GOG's too) failed with corrupted paths. 64-bit
-    builds copy with SSE and are unaffected.
+    Setup installers (GOG's too) failed with corrupted paths (FEX #5827).
+    64-bit builds copy with SSE and are unaffected.
     """
     try:
         with open(path, 'rb') as stream:

@@ -232,7 +232,7 @@ impl LibraryLaunchIntent {
         }
         anyhow::ensure!(
             now.saturating_duration_since(*since) < std::time::Duration::from_secs(60),
-            "Steam didn’t confirm that the app started. Check Steam on the desktop before trying again — it may already be starting."
+            "Steam didn’t confirm that the app started. Check Steam on the desktop before trying again; it may already be starting."
         );
         Ok(LibraryLaunchStep::Wait)
     }

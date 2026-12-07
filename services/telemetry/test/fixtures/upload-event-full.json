@@ -7,7 +7,7 @@
   "outcomes": [
     "clean-exit"
   ],
-  "app_version": "0.9.0-rc87",
+  "app_version": "0.9.0-beta.1",
   "runtime_version": "5",
   "requested_route": "venus-kosmickrisp",
   "actual_route": "venus-kosmickrisp",
@@ -96,8 +96,8 @@
     "present_successes": 99001,
     "present_errors": 0,
     "present_to_display": null,
-    "frames_presented": null,
-    "frames_shown": null,
+    "frames_presented": 99001,
+    "frames_shown": 54000,
     "time_to_first_frame_ms": 8400,
     "pipeline_creations": 1251,
     "compile_conversion": null,
@@ -106,9 +106,54 @@
     "pipeline_cache_misses": 351,
     "msl_fallbacks": 2
   },
-  "mac_class": {"chip":"M5 Max","memory_gb":64,"macos_major":26},
-  "health": {"vm_start_ms":8400,"limen_failed":null,"vm_failed":false,"force_stopped":false,"memory_pressure_events":0,"out_of_memory_events":0,"shader_wait_us":1200000},
-  "conditions": {"resolution":"up-to1080p","refresh":"up-to60","window":"fullscreen","power":"plugged-in","low_power_mode":false,"thermal_pressure":false},
+  "mac_class": {
+    "chip": "M5 Max",
+    "memory_gb": 64,
+    "macos_major": 26
+  },
+  "health": {
+    "vm_start_ms": 8400,
+    "limen_failed": null,
+    "vm_failed": false,
+    "force_stopped": false,
+    "memory_pressure_events": 0,
+    "out_of_memory_events": 0,
+    "shader_wait_us": 1200000
+  },
+  "conditions": {
+    "resolution": "up-to1080p",
+    "refresh": "up-to60",
+    "window": "fullscreen",
+    "power": "plugged-in",
+    "low_power_mode": false,
+    "thermal_pressure": false
+  },
   "route_mismatch": false,
-  "setting_changes": {"graphics":1,"compilation":2,"display":0}
+  "setting_changes": {
+    "graphics": 1,
+    "compilation": 2,
+    "display": 0
+  },
+  "actual_api": "vulkan",
+  "host_driver": "kosmickrisp",
+  "load": {
+    "sampled_seconds": 1830,
+    "home_cpu_percent": 18,
+    "vmm_cpu_percent": 240,
+    "renderer_cpu_percent": 130,
+    "game_renderer_cpu_percent": 110,
+    "limen_power_mw": 21000,
+    "game_renderer_power_mw": 14000,
+    "home_memory_mb": 310,
+    "vmm_memory_mb": 9800,
+    "renderer_memory_mb": 2400,
+    "mac_gpu_busy_percent": 62,
+    "mac_gpu_busy_max_percent": 97,
+    "game_cpu_percent": 185,
+    "guest_cpu_percent": 48,
+    "guest_cpus": 4,
+    "game_memory_mb": 5200,
+    "guest_memory_mb": 11800,
+    "guest_memory_total_mb": 15900
+  }
 }

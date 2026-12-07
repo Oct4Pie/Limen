@@ -181,8 +181,8 @@ pub const RUNTIME_BUILD_KEY: &str = "runtime-build";
 ///
 /// Only the newest finished session on the route counts, and only when it ran
 /// on the runtime build of the newest recorded session: a later clean exit or
-/// a runtime update retires an old failure (a 24 Oct RE4 timeout kept asking
-/// on 7 Nov although later builds had changed the D3D12 path).
+/// a runtime update retires an old failure, since a later build may have
+/// changed the path that failed.
 #[must_use]
 pub fn failed_on_route(
     sessions: &[crate::telemetry::SessionRecord],
@@ -546,6 +546,7 @@ mod tests {
             windows_exception: None,
             performance: Performance::default(),
             wsi: None,
+            load: None,
             unavailable: Vec::new(),
         };
         assert!(!failed_on_route(
@@ -648,6 +649,7 @@ mod tests {
             windows_exception: None,
             performance: Performance::default(),
             wsi: None,
+            load: None,
             unavailable: Vec::new(),
         };
         let failed = |sessions: &[SessionRecord]| {
@@ -696,7 +698,7 @@ mod tests {
             "dxvk-kosmickrisp",
             "vkd3d-proton-kosmickrisp",
         ];
-        // RE4's D3D12 process also opens D3D11: no D3D11-only switch exists.
+        // A D3D12 process that also opens D3D11: no D3D11-only switch exists.
         let mixed = vec![vec!["d3d11".to_string(), "d3d12".to_string()]];
         assert_eq!(
             coherent_alternative(
@@ -772,7 +774,7 @@ mod tests {
             br#"{"title_id":"steam-480","requested":"dxmt","alternative":"dxvk-kosmickrisp"}"#,
         )
         .unwrap();
-        // Written later, so examined first: an invalid title used to fail
+        // Written later, so examined first: an invalid title must not fail
         // the whole poll.
         std::thread::sleep(Duration::from_millis(20));
         fs::write(

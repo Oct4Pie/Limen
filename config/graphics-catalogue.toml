@@ -16,7 +16,7 @@ repeated_targets_only = false
 skip_occlusion = false
 
 # Only APIs with a complete product launch contract get an implicit default.
-# D3D12 requires explicit qualified selection.
+# D3D12 needs an explicit selection.
 [default_api_stacks]
 d3d11 = "dxvk-moltenvk"
 open-gl = "wined3d-zink-kosmickrisp"
@@ -85,7 +85,7 @@ values = ["actual", "12_0", "12_1"]
 default = "actual"
 restart_required = false
 
-# Host Vulkan lane metadata is owned here rather than repeated in Python.
+# Host Vulkan driver settings live here, not in Python.
 # Exact revisions, patch hashes, toolchains, and artifact hashes remain build /
 # runtime-manifest provenance, not user-facing catalogue identity.
 
@@ -128,8 +128,8 @@ indirect_count_vertex_apps = {} # Exact Vulkan app name -> boolean; private per-
 draw_upload_reuse = true
 draw_upload_reuse_apps = {}
 unroll_vertex = true # In-pass index unroll for flat/fan/promoted direct draws (KK 0185).
-unroll_vertex_apps = {} # Exact Vulkan app name -> boolean; private per-game A/B, no UI.
-flexible_pipelines = false # Experimental shared colour-state bases; Part 6 qualification.
+unroll_vertex_apps = {} # Exact Vulkan app name -> boolean; per-game override, no UI.
+flexible_pipelines = false # Experimental shared colour-state bases.
 pipeline_futures = true
 pipeline_threads = 0 # Automatic CPU budget; 1..16 for diagnostics.
 pipeline_promote = true
@@ -158,10 +158,9 @@ identity_artifacts = [
 ]
 
 
-# Candidate-only capability contracts. These do not expose a stack or change
-# product defaults. The keys bind each requirement set to the source revision
-# audited by the qualification lane; artifact identity remains in build/runtime
-# manifests.
+# Capability contracts. These expose no stack and change no defaults. Each key
+# binds a requirement set to the source revision it was derived from; artifact
+# identity stays in the build and runtime manifests.
 [qualification_contracts."dxvk-3.1.1-b1a1c99a"]
 minimum_vulkan_api = "1.3.204"
 vulkan_features = [
@@ -354,8 +353,9 @@ maxPerStageDescriptorUpdateAfterBindSampledImages = 1000000
 maxPerStageDescriptorUpdateAfterBindStorageBuffers = 1000000
 maxPerStageDescriptorUpdateAfterBindStorageImages = 1000000
 maxPushDescriptors = 32
-# Upstream VKD3D-Proton 3.0.1 keeps the same FL11.0 device-creation floor as
-# Proton 11.0-2c's pinned 212991fc submodule.
+# Upstream VKD3D-Proton 3.0.1 keeps the same FL11.0 device-creation floor
+# as Proton 11.0-2c's pinned 212991fc submodule. It has its own key so a
+# different implementation never shares the bundled baseline's results.
 [qualification_contracts."vkd3d-proton-3.0.1-3b10bd7a"]
 minimum_vulkan_api = "1.3.204"
 vulkan_features = [
@@ -764,8 +764,8 @@ transport_label = "LLVMpipe CPU renderer"
 host_target = "cpu-diagnostic"
 host_driver = "2D presentation only"
 graphics_profile = "wined3d-llvmpipe"
-# The VMM still owns the normal macOS presentation process. This lane is not
-# used by guest LLVMpipe; it only prevents a second host process model.
+# The VMM still owns the normal macOS presentation process. Guest LLVMpipe
+# doesn't use this driver; it only avoids a second host process model.
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
 options = ["graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]

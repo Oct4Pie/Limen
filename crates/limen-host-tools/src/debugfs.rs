@@ -34,7 +34,7 @@ pub const MAX_NAME_BYTES: usize = 255;
 pub const MAX_PATH_BYTES: usize = 4095;
 /// Deepest guest path a walk descends to. Runtime-owned trees are far
 /// shallower; each level costs one debugfs round, so this also bounds a walk
-/// of a deliberately deep chain of directories.
+/// of a deep chain of directories.
 pub const MAX_DEPTH: usize = 128;
 /// Longest symlink target, as on Linux.
 pub const MAX_LINK_BYTES: u64 = 4095;
@@ -279,7 +279,7 @@ pub fn parse_extents(body: &str) -> Result<Vec<Extent>> {
 ///
 /// A target is only compared here; writing one back goes through [`quote`],
 /// which also refuses quotes and backslashes. Control characters are refused
-/// now, because a newline would end the `Fast link dest:` line early.
+/// here too, because a newline would end the `Fast link dest:` line early.
 ///
 /// # Errors
 /// Rejects empty, over-long or non-UTF-8 targets and control characters.

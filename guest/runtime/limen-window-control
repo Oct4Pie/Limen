@@ -409,7 +409,7 @@ def covers_screen(hints, motif, window_size, screen_size):
 # theme's 26 px titlebar (window.button.height) plus its 1 px border. labwc
 # always keeps the titlebar inside the work area, so a client taller than the
 # work area minus this is pushed below the desktop bar and loses its bottom
-# rows.
+# rows, as many games do at 1280x720.
 DECORATION_TOP = 27
 
 

@@ -1,6 +1,6 @@
 //! Stable data and policy for the Limen runtime.
 //!
-//! This crate intentionally has no VM, renderer, Steam, or macOS UI dependency.
+//! This crate has no VM, renderer, Steam, or macOS UI dependency.
 //! It is the contract between probes, per-game profiles, launchers, and reports.
 
 mod app_state;

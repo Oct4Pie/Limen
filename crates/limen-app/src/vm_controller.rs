@@ -1041,10 +1041,10 @@ impl VmController {
         let disk_session = match DiskSession::acquire(&disk_path, DiskAccess::Writable) {
             Ok(session) => session,
             Err(error) => {
-                // The read-only preflight and the actual lease acquisition are
-                // intentionally separate. Re-inspect on failure so a
-                // quarantine created in that race remains a typed recovery
-                // refusal rather than degrading into a generic string error.
+                // The read-only preflight and the lease acquisition are
+                // separate. Re-inspect on failure so a quarantine created in
+                // that race stays a typed recovery refusal, not a generic
+                // string error.
                 if let VmDiskState::Quarantined { path } = self.default_disk_state(disks) {
                     return Err(self.fail_recovery_required(path));
                 }
@@ -1512,7 +1512,7 @@ impl VmController {
 
     /// Record a guest readiness observation from the future control/log bridge.
     ///
-    /// This does not guess readiness merely because the VMM process exists.
+    /// This does not guess readiness just because the VMM process exists.
     ///
     /// # Errors
     ///
@@ -1677,8 +1677,8 @@ impl VmController {
             }
             VmLifecycleState::Failed { .. } => {
                 // Preserve Failed while a process remains live. Once it has
-                // actually been reaped, recovery can truthfully return to
-                // Stopped without inventing a second stop transition.
+                // actually been reaped, recovery can return to Stopped without
+                // inventing a second stop transition.
                 self.lifecycle.apply(VmLifecycleEvent::Recover)?;
             }
             VmLifecycleState::Stopped => {}
@@ -1734,6 +1734,7 @@ impl VmController {
 
     fn poll_session_telemetry(&mut self) {
         if let Some(telemetry) = &mut self.session_telemetry {
+            telemetry.set_vmm_pid(self.process.as_ref().map(VmmProcess::pid));
             telemetry
                 .observe_display_conditions(self.display_report.as_ref(), self.windows.as_ref());
             if let Err(error) = telemetry.poll() {
@@ -2284,7 +2285,7 @@ mod tests {
         );
         controller.windows.as_mut().unwrap().apps.as_mut().unwrap()[0].installation_state =
             AppInstallationState::Installed;
-        // The inventory passes; only the deliberately absent test transport refuses.
+        // The inventory passes; only the absent test transport refuses.
         assert!(
             controller
                 .request_app_launch(&id)
@@ -4093,6 +4094,8 @@ while True:
 
     #[test]
     fn a_vmm_that_fails_before_opening_its_disk_leaves_it_reusable() {
+        // For example dyld can't load the VMM: nothing touched the disk, so it
+        // must not be reported as needing repair.
         let directory = tempdir().unwrap();
         let disk = directory.path().join("runtime.ext4");
         let mut controller = booting_controller();

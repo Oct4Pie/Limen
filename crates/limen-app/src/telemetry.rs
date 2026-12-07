@@ -9,10 +9,11 @@ use std::{collections::BTreeMap, time::Duration};
 pub const SCHEMA_VERSION: u32 = 1;
 /// Version 2 adds public per-game totals and the 30-day limit. Version 3
 /// discloses the service's daily anonymous sender code
-/// (`services/telemetry/src/abuse.ts`). A new version asks everyone again.
-/// Version 8 adds problem notes sent when a problem happens.
-pub const PRIVACY_VERSION: u32 = 8;
-pub const PRIVACY_NOTICE: &str = "If you share, Limen sends a summary after each game: its Steam ID, how long it ran, whether it started, crashed or hung (with any Windows error code), its frame rate and shader preparation counts, the graphics settings used, the Limen and runtime versions, and a random ID so no summary is counted twice. It also includes your Mac chip family, memory class and macOS major version; VM startup time, app or VM failures, memory pressure and time waiting for shaders; coarse display size and refresh rate, full screen or window, battery or plugged in, Low Power Mode and thermal pressure; route mismatches and counts of settings changes. Unavailable measurements stay empty.\n\nWhen a game crashes, hangs or doesn't start, its graphics stop working or aren't supported, or Limen or its Linux system quits unexpectedly, Limen sends a short problem note right away: the kind of problem, the game's Steam ID and Windows error code if any, the graphics settings, the Limen and runtime versions, how long the game had been running and your Mac class, with a random ID so it's counted once.\n\nIf you rate a session, its rating is sent with that summary's random ID. Setup progress sends only the step reached, elapsed time and failure kind, with a separate random install ID that changes monthly. Summaries, problem notes, ratings and setup events never send account details, serial numbers, exact memory, logs, file names or screenshots. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game are public. Individual summaries and setup events are deleted after 30 days.\n\nLimen downloads recommended settings, compatibility results and a prepared-shader list for all games, even if you don't share summaries. Prepared shader downloads tell the service which package you request. These requests send no account details; the service sees your internet address but does not keep it.\n\nShare Shaders is on unless you turn it off in Limen Settings or for a game in the Library. It sends each game's shader recordings, including the game's program name and enabled graphics features, and game-build and graphics versions, checked for personal information, so the developers can prepare shaders for other players. Player uploads are never served directly and are deleted after 30 days.";
+/// (`services/telemetry/src/abuse.ts`). Version 8 adds problem notes sent
+/// when a problem happens. Version 9 adds the graphics that actually ran and
+/// CPU, GPU and memory use. A new version asks everyone again.
+pub const PRIVACY_VERSION: u32 = 9;
+pub const PRIVACY_NOTICE: &str = "If you share, Limen sends a summary after each game: its Steam ID, how long it ran, whether it started, crashed or hung (with any Windows error code), its frame rate and shader preparation counts, the graphics settings used and the graphics components that actually ran, CPU, GPU and memory use by Limen and the game, the Limen and runtime versions, and a random ID so no summary is counted twice. It also includes your Mac chip family, memory class and macOS major version; VM startup time, app or VM failures, memory pressure and time waiting for shaders; coarse display size and refresh rate, full screen or window, battery or plugged in, Low Power Mode and thermal pressure; route mismatches and counts of settings changes. Unavailable measurements stay empty.\n\nWhen a game crashes, hangs or doesn't start, its graphics stop working or aren't supported, or Limen or its Linux system quits unexpectedly, Limen sends a short problem note right away: the kind of problem, the game's Steam ID and Windows error code if any, the graphics settings, the Limen and runtime versions, how long the game had been running and your Mac class, with a random ID so it's counted once.\n\nIf you rate a session, its rating is sent with that summary's random ID. Setup progress sends only the step reached, elapsed time and failure kind, with a separate random install ID that changes monthly. Summaries, problem notes, ratings and setup events never send account details, serial numbers, exact memory, logs, file names or screenshots. To limit misuse, the service turns your internet address into an anonymous code that changes every day and does not keep the address. Totals for each game are public. Individual summaries and setup events are deleted after 30 days.\n\nLimen downloads recommended settings, compatibility results and a prepared-shader list for all games, even if you don't share summaries. Prepared shader downloads tell the service which package you request. These requests send no account details; the service sees your internet address but does not keep it.\n\nShare Shaders is on unless you turn it off in Limen Settings or for a game in the Library. It sends each game's shader recordings, including the game's program name and enabled graphics features, and game-build and graphics versions, checked for personal information, so the developers can prepare shaders for other players. Player uploads are never served directly and are deleted after 30 days.";
 
 /// Whether this build was given the service's address (`LIMEN_TELEMETRY_ENDPOINT`).
 /// Without it, sharing is recorded but nothing is ever sent.
@@ -316,6 +317,88 @@ pub struct RouteSummary {
     /// Requested KK configuration for the VM; path counts above are actual
     /// observations. Other lanes can run in the same VM.
     pub compiler_policy: Option<CompilerPolicy>,
+    /// What the game's presenting process had mapped (guest `/proc/<pid>/maps`)
+    /// and the driver its renderer worker loaded. Never from configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded: Option<LoadedRoute>,
+}
+
+/// The graphics stack that actually ran the game. `api`, `translator`,
+/// `transport` and `gl` are fixed tokens from the guest; `host_driver` comes
+/// from the renderer worker's `VkPhysicalDeviceDriverProperties`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadedRoute {
+    /// Local only: the presenting process's name.
+    pub program: String,
+    pub api: String,
+    pub translator: String,
+    pub transport: String,
+    #[serde(default)]
+    pub gl: Option<String>,
+    #[serde(default)]
+    pub host_driver_id: Option<u32>,
+    /// `kosmickrisp`, `moltenvk` or `other`.
+    #[serde(default)]
+    pub host_driver: Option<String>,
+    /// Local only: the driver's own version text.
+    #[serde(default)]
+    pub host_driver_info: Option<String>,
+}
+
+impl LoadedRoute {
+    /// The catalogue route this stack corresponds to, when it has one.
+    #[must_use]
+    pub fn route_id(&self) -> Option<String> {
+        let driver = self.host_driver.as_deref();
+        let device = || driver.filter(|d| matches!(*d, "kosmickrisp" | "moltenvk"));
+        let id = match (self.translator.as_str(), self.transport.as_str()) {
+            ("dxmt", "neptune") => "dxmt".to_owned(),
+            ("dxvk", "venus") => format!("dxvk-{}", device()?),
+            ("vkd3d-proton", "venus") => format!("vkd3d-proton-{}", device()?),
+            ("wine-vkd3d", "venus") => format!("wine-vkd3d-{}", device()?),
+            ("none", "venus") if self.api == "vulkan" => format!("venus-{}", device()?),
+            ("wined3d" | "opengl", "venus") if self.gl.as_deref() == Some("zink") => {
+                format!("wined3d-zink-{}", device()?)
+            }
+            ("wined3d" | "opengl", "virgl" | "none") => "wined3d-gl".to_owned(),
+            (_, "lavapipe") => "lavapipe".to_owned(),
+            _ => return None,
+        };
+        approved_route(Some(&id))
+    }
+}
+
+/// Session averages and peaks. CPU is percent of one core; power is the
+/// average of `ri_energy_nj` (CPU and GPU work each process caused); memory
+/// is the peak physical footprint (host) or resident set (guest) in MiB.
+/// `mac_gpu_*` is the whole Mac's GPU, not the game's share.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadSummary {
+    pub sampled_seconds: u32,
+    pub home_cpu_percent: Option<u32>,
+    pub vmm_cpu_percent: Option<u32>,
+    /// Every renderer process: the desktop's, Steam's and the game's.
+    pub renderer_cpu_percent: Option<u32>,
+    /// Renderer workers serving the game's presenting processes.
+    pub game_renderer_cpu_percent: Option<u32>,
+    /// Home, VMM and every renderer process.
+    pub limen_power_mw: Option<u32>,
+    pub game_renderer_power_mw: Option<u32>,
+    pub home_memory_mb: Option<u32>,
+    pub vmm_memory_mb: Option<u32>,
+    pub renderer_memory_mb: Option<u32>,
+    pub mac_gpu_busy_percent: Option<u32>,
+    pub mac_gpu_busy_max_percent: Option<u32>,
+    /// The game's Linux processes, percent of one guest CPU.
+    pub game_cpu_percent: Option<u32>,
+    /// All guest CPUs, percent of their capacity.
+    pub guest_cpu_percent: Option<u32>,
+    pub guest_cpus: Option<u32>,
+    pub game_memory_mb: Option<u32>,
+    pub guest_memory_mb: Option<u32>,
+    pub guest_memory_total_mb: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,7 +454,7 @@ pub struct PipelineFuturePolicy {
     pub guest_creation: Option<limen_core::PipelineGuestCreation>,
 }
 
-/// Local pacing diagnostics, deliberately absent from `UploadEvent`.
+/// Local pacing diagnostics, absent from `UploadEvent`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WsiObservations {
@@ -405,6 +488,9 @@ pub struct SessionRecord {
     pub performance: Performance,
     /// Selected stream's WSI diagnostics; raw per-stream files stay local too.
     pub wsi: Option<WsiObservations>,
+    /// Host and guest CPU, GPU and memory while the game ran.
+    #[serde(default)]
+    pub load: Option<LoadSummary>,
     /// Missing producers are explicit so dashboards cannot interpret null as zero.
     pub unavailable: Vec<String>,
 }
@@ -445,7 +531,25 @@ impl SessionRecord {
                 &self.route,
                 self.identity.executable_name.as_deref(),
             ),
-            actual_route: approved_route(self.route.actual.get("stack")),
+            actual_route: self
+                .route
+                .loaded
+                .as_ref()
+                .and_then(LoadedRoute::route_id)
+                .or_else(|| approved_route(self.route.actual.get("stack"))),
+            actual_api: self
+                .route
+                .loaded
+                .as_ref()
+                .map(|l| l.api.clone())
+                .filter(|api| API_TOKENS.contains(&api.as_str())),
+            host_driver: self
+                .route
+                .loaded
+                .as_ref()
+                .and_then(|l| l.host_driver.clone())
+                .filter(|d| matches!(d.as_str(), "kosmickrisp" | "moltenvk" | "other")),
+            load: self.load.clone(),
             lean: self.route.lean,
             graphics_pipeline_library: self.route.graphics_pipeline_library,
             compiler: self.route.compiler.clone(),
@@ -529,6 +633,17 @@ fn approved_version(value: Option<&String>) -> Option<String> {
         })
         .cloned()
 }
+/// Graphics APIs a loaded route can report.
+pub(crate) const API_TOKENS: &[&str] = &[
+    "d3d8", "d3d9", "d3d10", "d3d11", "d3d12", "opengl", "vulkan",
+];
+
+/// The launch's requested route for the API the game actually used.
+fn requested_for_loaded(route: &RouteSummary) -> Option<String> {
+    let api = &route.loaded.as_ref()?.api;
+    approved_route(route.requested.get(&format!("api-{api}")))
+}
+
 fn approved_route(value: Option<&String>) -> Option<String> {
     const ROUTES: &[&str] = &[
         "dxmt",
@@ -601,6 +716,14 @@ fn process_route(route: &RouteSummary, value: &str) -> Option<(&'static str, Str
 
 fn route_mismatch(route: &RouteSummary, main: Option<&str>) -> Option<bool> {
     let requested = approved_route(route.requested.get("stack"))?;
+    if let Some(actual) = route.loaded.as_ref().and_then(LoadedRoute::route_id) {
+        let wanted = if requested == "composed" {
+            requested_for_loaded(route)?
+        } else {
+            requested
+        };
+        return Some(actual != wanted);
+    }
     if requested != "composed" {
         return approved_route(route.actual.get("stack"))
             .filter(|a| a != "composed")
@@ -632,6 +755,9 @@ fn recommendation_route(route: &RouteSummary, main_program: Option<&str>) -> Opt
     let original = approved_route(route.requested.get("stack"));
     if original.as_deref() != Some("composed") {
         return original;
+    }
+    if let Some(requested) = requested_for_loaded(route) {
+        return Some(requested);
     }
     let mut selected = None;
     let mut selected_api = None;
@@ -693,6 +819,12 @@ pub struct UploadEvent {
     pub route_mismatch: Option<bool>,
     #[serde(default)]
     pub setting_changes: Option<crate::community_insights::SettingChanges>,
+    #[serde(default)]
+    pub actual_api: Option<String>,
+    #[serde(default)]
+    pub host_driver: Option<String>,
+    #[serde(default)]
+    pub load: Option<LoadSummary>,
 }
 
 /// A watchdog needs fresh affirmative foreground AND process-alive evidence.
@@ -830,6 +962,9 @@ mod tests {
         ("conditions", "coarse display size"),
         ("route_mismatch", "route mismatches"),
         ("setting_changes", "counts of settings changes"),
+        ("actual_api", "graphics components that actually ran"),
+        ("host_driver", "graphics components that actually ran"),
+        ("load", "CPU, GPU and memory use"),
     ];
     #[test]
     fn privacy_notice_names_every_uploaded_field() {

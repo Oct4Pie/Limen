@@ -101,10 +101,9 @@ impl GraphicsSessionFailure {
 
 /// the player-visible lifecycle of the one Limen machine owned by the app.
 ///
-/// This deliberately contains no process handles, disk paths, or renderer
-/// objects. The macOS controller owns those resources; the state machine keeps
-/// its views from conflating a process launch, usable desktop, game, and
-/// recoverable failure.
+/// This contains no process handles, disk paths, or renderer objects. The macOS
+/// controller owns those resources; the state machine keeps its views from
+/// conflating a process launch, usable desktop, game, and recoverable failure.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum VmLifecycleState {

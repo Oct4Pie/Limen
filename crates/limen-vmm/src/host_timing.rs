@@ -1,9 +1,12 @@
 //! Timer precision of VMM threads on the Mac.
 //!
-//! A halted vCPU waits for its next guest timer inside Hypervisor.framework
-//! on its own thread, so the guest sees the same lateness on every timer
-//! that wakes an idle CPU. Only realtime threads are exempt, and a vCPU
-//! cannot be one.
+//! macOS delivers a thread's timed waits late by a share of the interval that
+//! depends on the thread's latency tier: a 1 ms wait can overshoot by 250 to
+//! 500 µs and a 16 ms wait by 3 to 6 ms at the default tier, and by about half
+//! that at tier 0. A halted vCPU waits for its next guest timer inside
+//! Hypervisor.framework on its own thread, so the guest sees the same lateness
+//! on every timer that wakes an idle CPU. Only realtime threads are exempt, and
+//! a vCPU cannot be one.
 
 use std::time::{Duration, Instant};
 

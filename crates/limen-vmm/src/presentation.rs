@@ -72,12 +72,12 @@ fn validate_diagnostic_delay_budget(release: Duration, gpu_read: Duration) -> Re
 // Relative-pointer capture. While the pointer is captured, macOS stops moving
 // the on-screen cursor but keeps delivering motion deltas, so guest pointer
 // motion is unbounded instead of stopping at the window edge. Capture never
-// warps the macOS cursor: a VM must not reposition the player's pointer merely
+// warps the macOS cursor: a VM must not reposition the player's pointer just
 // because its window gained or lost focus.
 //
 // `CGAssociateMouseAndMouseCursorPosition` is process-wide state, so every exit
-// from capture — the hotkey, losing key-window status, and teardown — has to
-// restore it.
+// from capture (the hotkey, losing key-window status, teardown) has to restore
+// it.
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;

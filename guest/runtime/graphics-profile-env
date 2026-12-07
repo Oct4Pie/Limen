@@ -587,8 +587,8 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     vkd3d-moltenvk-candidate|vkd3d-kosmickrisp-candidate)
-        # Developer-only D3D12 qualification path. The runtime installs the
-        # separately pinned candidate DLLs after Proton prepares the prefix.
+        # Developer-only D3D12 path. The runtime installs the separately
+        # pinned vkd3d DLLs after Proton prepares the prefix.
         # runinprefix does not add Proton's DXVK overrides, so explicitly keep
         # its native DXGI; Wine's builtin DXGI uses private Wine-vkd3d APIs.
         candidate_lane=${LIMEN_GRAPHICS_PROFILE#vkd3d-}

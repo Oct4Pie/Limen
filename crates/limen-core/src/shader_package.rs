@@ -1,6 +1,6 @@
 //! Signed, uncompressed shader bundles. No archive extractor or host replay.
 //! The only installable paths are recordings and content-addressed AIR cache
-//! entries. Metal archives are deliberately omitted from portable packages.
+//! entries. Metal archives are omitted from portable packages.
 use crate::{RuntimeManifestSignature, decode_manifest_public_key};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};

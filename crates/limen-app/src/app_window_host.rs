@@ -16,7 +16,7 @@ use std::{
 
 use limen_app::app_window_handoff::{
     DragOut, DragStep, Placement, PopWindow, ScreenRect, WindowFocus, WindowHandoff, dock_point,
-    focused_pop_out, mapped_top_left, pop_windows, show_desktop,
+    focused_pop_out, mapped_top_left, pop_windows, show_desktop, switched_mode,
 };
 use limen_app::window_ipc::{DISPLAY_SURFACES, ToHelper, WindowKind, surface_port};
 #[path = "app_window_helpers.rs"]
@@ -391,6 +391,8 @@ pub(super) struct AppWindowHost {
     scale: Cell<f64>,
     /// The session's App windows setting; the View menu can override it.
     base_mode: Cell<AppWindowMode>,
+    /// A View menu or app menu switch to save as the App windows setting.
+    switched: Cell<Option<AppWindowMode>>,
     session_active: Cell<bool>,
     drag: RefCell<DragOut>,
     /// A fullscreen guest window owns the display.
@@ -497,21 +499,32 @@ impl AppWindowHost {
                 .is_some_and(|controls| controls.policy_supported)
     }
 
-    /// View → Enter/Exit Always on Mac. Leaving closes every Mac window at
-    /// once and shows the Limen window; the guest takes them back at the
-    /// next sync.
-    pub(super) fn set_always(&self, always: bool, home: Option<&NSWindow>) -> bool {
+    /// View → Enter/Exit Always on Mac (⌃⌘C) and an app's Exit Always on
+    /// Mac: switch, and save the result as the App windows setting.
+    pub(super) fn switch_always(&self, always: bool, home: Option<&NSWindow>) -> bool {
+        if !self.set_always(always, home) {
+            return false;
+        }
+        // The session's setting follows, so Settings and the next start agree.
+        let mode = switched_mode(self.base_mode.get(), always);
+        self.base_mode.set(mode);
+        self.switched.set(Some(mode));
+        true
+    }
+
+    /// The App windows setting a menu switch changed, once.
+    pub(super) fn take_switched_mode(&self) -> Option<AppWindowMode> {
+        self.switched.take()
+    }
+
+    /// Leaving closes every Mac window at once and shows the Limen window;
+    /// the guest takes them back at the next sync.
+    fn set_always(&self, always: bool, home: Option<&NSWindow>) -> bool {
         if !self.can_switch() {
             return false;
         }
         // Leaving goes back to the session's own setting.
-        let mode = if always {
-            AppWindowMode::Always
-        } else if self.base_mode.get() == AppWindowMode::Always {
-            AppWindowMode::Off
-        } else {
-            self.base_mode.get()
-        };
+        let mode = switched_mode(self.base_mode.get(), always);
         if self.mode.get() == mode {
             return true;
         }
@@ -860,8 +873,8 @@ impl AppWindowHost {
                         title: title.to_owned(),
                     });
                 }
-                // A menu follows the guest; a dialog stays where the
-                // player put it on the Mac.
+                // A menu follows the guest; a dialog stays where it was
+                // put on the Mac.
                 if let Some(parent) = parent
                     && (window.parent.is_none() || (stream.popup && moved))
                 {
@@ -982,7 +995,7 @@ impl AppWindowHost {
                     self.activate_home.set(true);
                 }
                 WindowEvent::ExitAlways => {
-                    if self.set_always(false, home) {
+                    if self.switch_always(false, home) {
                         self.activate_home.set(true);
                     }
                 }

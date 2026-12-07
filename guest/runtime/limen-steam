@@ -288,8 +288,8 @@ rm -f "$steam_root/.limen-quit-request"
 restart_count=0
 # CEF's accelerated ANGLE/OpenGL view currently fails DMA-BUF export on
 # Zink/Venus/KK and presents a black login window. Keep Steam's UI usable
-# without changing persistent Steam preferences or game rendering. Explicit
-# GPU opt-in is for diagnosis until the external-image path is qualified.
+# without changing persistent Steam preferences or game rendering. The GPU
+# opt-in is for diagnosing the external-image path.
 case "${LIMEN_STEAM_CEF_GPU:-0}" in
     0) set -- "$@" -cef-disable-gpu -cef-disable-gpu-compositing
        echo 'LIMEN_STEAM_CEF_MODE:software' >&2 ;;

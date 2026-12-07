@@ -792,13 +792,13 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        // The production Debian guest deliberately has no init supervisor or
-        // `/sbin/poweroff`; its runtime entrypoint already uses BusyBox for
-        // the final, guest-local PSCI poweroff. The bootstrap Alpine image
-        // carries the same BusyBox applet, so this is the one portable guest
-        // shutdown contract rather than a distro-specific fallback. Remount
-        // root read-only before PSCI poweroff: a successful process exit is
-        // not enough if it leaves the player's Steam disk needing recovery.
+        // The production Debian guest has no init supervisor or
+        // `/sbin/poweroff`; its runtime entrypoint already uses BusyBox for the
+        // final, guest-local PSCI poweroff. The bootstrap Alpine image carries
+        // the same BusyBox applet, so this is the one portable guest shutdown
+        // contract rather than a distro-specific fallback. Remount root
+        // read-only before PSCI poweroff: a successful process exit is not
+        // enough if it leaves the player's Steam disk needing recovery.
         let sync_status = Command::new("/bin/busybox")
             .arg("sync")
             .status()
@@ -1053,7 +1053,7 @@ mod tests {
         write_manifest(
             &second_library.join("steamapps/appmanifest_570.acf"),
             "570",
-            "Dota 2",
+            "Rivergate",
             "200",
         );
         let mut source = FilesystemSteamLibrarySource {
@@ -1078,7 +1078,7 @@ mod tests {
                     },
                     SteamInstalledTitle {
                         title_id: "steam-570".to_owned(),
-                        display_name: "Dota 2".to_owned(),
+                        display_name: "Rivergate".to_owned(),
                         installed_bytes: 200,
                         installation_state: limen_core::AppInstallationState::Installed,
                     },
@@ -1369,7 +1369,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("display.json");
         let pacing = temporary.path().join("pacing");
-        let sample = r#"{"compositor_pid":40,"sample_ms":500,"width":1280,"height":720,"refresh_millihz":120000,"focus_generation":1,"app_name":"GTA IV","buffer_commits":7}"#;
+        let sample = r#"{"compositor_pid":40,"sample_ms":500,"width":1280,"height":720,"refresh_millihz":120000,"focus_generation":1,"app_name":"Skyhaven","buffer_commits":7}"#;
         std::fs::write(&path, sample).unwrap();
         assert!(
             !super::read_display_report(&path, &pacing)

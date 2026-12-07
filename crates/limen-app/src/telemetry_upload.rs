@@ -15,7 +15,10 @@ use std::{
 /// (`LIMEN_TELEMETRY_ENDPOINT`, checked by `scripts/build-macos-app`). Without
 /// it nothing uploads. The guest can't set it; see [`summary_endpoint`].
 pub(crate) const APPROVED_SUMMARY_ENDPOINT: Option<&str> = option_env!("LIMEN_TELEMETRY_ENDPOINT");
-/// Developer switch for tests against a local service (`wrangler dev`).
+/// Developer switch for tests against a local service (`wrangler dev`). Only
+/// an `http` URL to `127.0.0.1`, `[::1]` or `localhost` with an explicit port
+/// and the `/v1/events` path is accepted; any other value disables the
+/// service instead of falling back to the built-in address.
 pub(crate) const DEVELOPER_ENDPOINT_ENV: &str = "LIMEN_DEVELOPER_SERVICE_ENDPOINT";
 
 /// The service's `/v1/events` URL for this process: the developer loopback
@@ -305,7 +308,7 @@ mod tests {
         let event = serde_json::json!({
             "schema_version":1, "session_id":ID, "started_unix_seconds":100,
             "started_monotonic_ns":1000, "duration_ms":120_000, "steam_app_id":230_410,
-            "executable_name":"Warframe.exe", "process_role":"game",
+            "executable_name":"Skyhaven.exe", "process_role":"game",
             "requested_route":"dxvk-kosmickrisp", "lean":true,
             "graphics_pipeline_library":false, "status":0, "windows_exception":null
         });
@@ -352,19 +355,21 @@ mod tests {
     fn developer_endpoint_is_loopback_only_and_never_falls_back() {
         const LIVE: Option<&str> = Some("https://service.example/v1/events");
         assert_eq!(resolve_endpoint(None, LIVE).as_deref(), LIVE);
+        let local = |rest: &str| format!("http://{}{rest}", std::net::Ipv4Addr::LOCALHOST);
+        let good = local(":8787/v1/events");
         assert_eq!(
-            resolve_endpoint(Some(concat!("http://", "127.0.0.1:8787/v1/events")), LIVE).as_deref(),
-            Some(concat!("http://", "127.0.0.1:8787/v1/events"))
+            resolve_endpoint(Some(&good), LIVE).as_deref(),
+            Some(good.as_str())
         );
         for bad in [
-            "https://other.example/v1/events",
-            concat!("http://", "192.168.1.2:8787/v1/events"),
-            concat!("http://", "127.0.0.1/v1/events"),
-            concat!("http://", "127.0.0.1:8787@evil.example/v1/events"),
-            concat!("http://", "127.0.0.1:8787/v1/reports"),
-            "",
+            "https://other.example/v1/events".to_owned(),
+            "http://203.0.113.2:8787/v1/events".to_owned(),
+            local("/v1/events"),
+            local(":8787@evil.example/v1/events"),
+            local(":8787/v1/reports"),
+            String::new(),
         ] {
-            assert_eq!(resolve_endpoint(Some(bad), LIVE), None, "{bad}");
+            assert_eq!(resolve_endpoint(Some(&bad), LIVE), None, "{bad}");
         }
         assert_eq!(
             curl_protocol("http://[::1]:9000/v1/shaders/index2"),
@@ -415,7 +420,7 @@ mod tests {
         assert_eq!(fake.calls.load(Ordering::Acquire), 1);
         let body = fake.bodies.lock().unwrap();
         assert_eq!(body[0]["events"][0]["steam_app_id"], 230_410);
-        assert!(!body[0].to_string().contains("Warframe.exe"));
+        assert!(!body[0].to_string().contains("Skyhaven.exe"));
         drop(body);
         assert!(store.sessions().unwrap()[0].finalized);
         stop(worker);

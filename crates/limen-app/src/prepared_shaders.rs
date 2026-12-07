@@ -141,21 +141,28 @@ pub(crate) struct State {
     pub(crate) progress: u8,
     pub(crate) ready: bool,
 }
-pub(crate) fn state_path(root: &Path, game: u32) -> PathBuf {
-    cache(root).join(format!("{game}.json"))
+/// One package per game and route: a game may run on two routes (DX11 and
+/// DX12), and each needs its own package.
+pub(crate) fn state_path(root: &Path, game: u32, route: &str) -> PathBuf {
+    cache(root).join(format!("{game}-{route}.json"))
 }
-pub(crate) fn state(root: &Path, game: u32) -> Option<State> {
-    let bytes = fs::read(state_path(root, game)).ok()?;
-    if bytes.len() > 8192 {
-        return None;
-    }
-    serde_json::from_slice(&bytes).ok()
+pub(crate) fn state(root: &Path, game: u32, route: &str) -> Option<State> {
+    let read = |path: PathBuf| -> Option<State> {
+        let bytes = fs::read(path).ok().filter(|b| b.len() <= 8192)?;
+        serde_json::from_slice::<State>(&bytes)
+            .ok()
+            .filter(|s| s.key.route == route)
+    };
+    // Older apps kept one state per game.
+    read(state_path(root, game, route)).or_else(|| read(cache(root).join(format!("{game}.json"))))
 }
+/// Library status for a title: preparing while any route's package is,
+/// then partly ready if any replay failed.
 #[must_use]
 pub fn status(root: &Path, title: &str) -> Option<String> {
     let id = title.strip_prefix("steam-")?.parse::<u32>().ok()?;
-    let s = state(root, id)?;
-    if !preferences(root).ok()?.download {
+    let states: Vec<State> = ROUTES.iter().filter_map(|r| state(root, id, r)).collect();
+    if states.is_empty() || !preferences(root).ok()?.download {
         return None;
     }
     let identity = codegen()?;
@@ -164,38 +171,28 @@ pub fn status(root: &Path, title: &str) -> Option<String> {
         &read_handoff(&shared(root), Path::new("builds.json"), 256 * 1024).ok()?,
     )
     .ok()?;
-    if !matches(root, &s.key, &builds, &runtime, &identity) {
-        return None;
-    }
-    let result = shared(root)
-        .join("results")
-        .join(format!("{}.json", s.package));
-    let outcome = read_handoff(
-        &shared(root),
-        &PathBuf::from("results").join(result.file_name()?),
-        4096,
-    )
-    .ok()
-    .filter(|b| b.len() <= 4096)
-    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    if outcome
+    states
+        .iter()
+        .filter(|s| matches(root, &s.key, &builds, &runtime, &identity))
+        .map(|s| route_status(root, s))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, text)| text)
+}
+fn route_status(root: &Path, s: &State) -> (u8, String) {
+    let name = PathBuf::from("results").join(format!("{}.json", s.package));
+    let outcome = read_handoff(&shared(root), &name, 4096)
+        .ok()
+        .filter(|b| b.len() <= 4096)
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    match outcome
         .as_ref()
         .and_then(|v| v.get("status"))
         .and_then(serde_json::Value::as_str)
-        == Some("ready")
     {
-        Some("Shaders ready".into())
-    } else if outcome
-        .as_ref()
-        .and_then(|v| v.get("status"))
-        .and_then(serde_json::Value::as_str)
-        == Some("failed")
-    {
-        Some("Shaders partly ready".into())
-    } else if s.ready {
-        Some("Preparing shaders… 90%".into())
-    } else {
-        Some(format!("Preparing shaders… {}%", s.progress))
+        Some("ready") => (2, "Shaders ready".into()),
+        Some("failed") => (1, "Shaders partly ready".into()),
+        _ if s.ready => (0, "Preparing shaders… 90%".into()),
+        _ => (0, format!("Preparing shaders… {}%", s.progress)),
     }
 }
 /// What a package's `runtime_sha256` may name. Older keys name the whole
@@ -520,22 +517,24 @@ fn cycle(
         );
     }
     let index = shader_package::verify_index(&fs::read(index_path)?, shader_package::PUBLIC_KEY)?;
-    // One best package per game/route. Do not alternate forever between two
-    // curator captures with distinct device profiles for the same title.
-    let mut selected: BTreeMap<u32, &IndexEntry> = BTreeMap::new();
+    // One best package per game and route. Do not alternate forever between
+    // two curator captures with distinct device profiles for the same title.
+    let mut selected: BTreeMap<(u32, &str), &IndexEntry> = BTreeMap::new();
     for entry in index
         .packages
         .iter()
         .filter(|e| matches(root, &e.key, &builds, runtime, identity))
     {
-        if selected.get(&entry.key.steam_app_id).is_none_or(|old| {
+        let slot = (entry.key.steam_app_id, entry.key.route.as_str());
+        if selected.get(&slot).is_none_or(|old| {
             (entry.pipeline_count, &entry.sha256) > (old.pipeline_count, &old.sha256)
         }) {
-            selected.insert(entry.key.steam_app_id, entry);
+            selected.insert(slot, entry);
         }
     }
     for entry in selected.values() {
-        if state(root, entry.key.steam_app_id).is_some_and(|s| s.package == entry.sha256 && s.ready)
+        if state(root, entry.key.steam_app_id, &entry.key.route)
+            .is_some_and(|s| s.package == entry.sha256 && s.ready)
         {
             continue;
         }
@@ -553,7 +552,10 @@ fn cycle(
             progress: 0,
             ready: false,
         };
-        crate::telemetry_store::atomic_json(&state_path(root, entry.key.steam_app_id), &state)?;
+        crate::telemetry_store::atomic_json(
+            &state_path(root, entry.key.steam_app_id, &entry.key.route),
+            &state,
+        )?;
         let file = crate::service_download::fetch(
             &directory,
             &format!("/v1/shaders/packages/{}", entry.sha256),
@@ -571,7 +573,10 @@ fn cycle(
             "shader package hash mismatch"
         );
         state.progress = 60;
-        crate::telemetry_store::atomic_json(&state_path(root, entry.key.steam_app_id), &state)?;
+        crate::telemetry_store::atomic_json(
+            &state_path(root, entry.key.steam_app_id, &entry.key.route),
+            &state,
+        )?;
         install(
             root,
             file.path(),
@@ -581,7 +586,10 @@ fn cycle(
         )?;
         state.progress = 90;
         state.ready = true;
-        crate::telemetry_store::atomic_json(&state_path(root, entry.key.steam_app_id), &state)?;
+        crate::telemetry_store::atomic_json(
+            &state_path(root, entry.key.steam_app_id, &entry.key.route),
+            &state,
+        )?;
     }
     Ok(())
 }
@@ -638,7 +646,7 @@ pub fn install_package(root: &Path, path: &Path, runtime: &RuntimeIdentity) -> R
     );
     install(root, path, &entry, shader_package::PUBLIC_KEY, &|| true)?;
     crate::telemetry_store::atomic_json(
-        &state_path(root, entry.key.steam_app_id),
+        &state_path(root, entry.key.steam_app_id, &entry.key.route),
         &State {
             package: entry.sha256,
             key: entry.key,

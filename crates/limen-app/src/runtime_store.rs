@@ -1411,8 +1411,8 @@ fn runtime_tree_known(root: &Path) -> Result<()> {
         KERNEL_PATH,
         INITRD_PATH,
         GUEST_SEED_PATH,
-        // Packages carry their notices since late October; without this every
-        // newer runtime looked unknown and none was ever retired.
+        // Packages carry their notices; without this every newer runtime
+        // looks unknown and none is ever retired.
         NOTICES_PATH,
     ];
     for entry in fs::read_dir(root)? {

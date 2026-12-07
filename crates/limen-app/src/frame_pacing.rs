@@ -5,7 +5,8 @@
 //! it made. The guest cadence, Home's poll timer and the Mac refresh share one
 //! clock, so their phase is fixed for a whole session. When commits land near
 //! a latch edge, small jitter alternates 1- and 3-refresh intervals at an
-//! unchanged mean rate.
+//! unchanged mean rate (9-19% of intervals for a 60 fps game on a 120 Hz
+//! display in about a third of boots).
 //!
 //! The pacer gives each frame a target vblank no earlier than the previous
 //! target plus the content cadence. A late frame moves the grid later; it
@@ -35,8 +36,8 @@ const LATCH_DECAY: f64 = 0.000_25;
 /// Margin added above a commit-to-vblank lead that missed its target.
 const LATCH_MARGIN: f64 = 0.000_5;
 /// `presentDrawable:atTime:` shows a drawable this many refreshes after the
-/// first vblank at or after the requested time. Learned from presented
-/// times.
+/// first vblank at or after the requested time (1 on macOS 27). Learned from
+/// presented times.
 const INITIAL_PRESENT_DELAY: i64 = 1;
 const DELAY_WINDOW: usize = 8;
 /// Paced frames per miss check. Only frames committed a refresh or more
@@ -385,7 +386,7 @@ mod tests {
     }
 
     /// `presentDrawable:atTime:` shows this many refreshes after the
-    /// requested vblank, as measured live.
+    /// requested vblank.
     const CA_DELAY: i64 = 1;
 
     impl Display {
@@ -486,6 +487,8 @@ mod tests {
 
     #[test]
     fn edge_phase_at_60_on_120_keeps_two_refresh_intervals() {
+        // Commits straddle the latch edge by +-0.4 ms; presenting as soon as
+        // possible gave 15% 1-refresh intervals here.
         let latch = 2.0 * P120 - 0.000_3;
         let commits = capped(3600, P60, 0.000_3, 0.000_4);
         let unpaced_short = {

@@ -67,7 +67,7 @@ pub struct GraphicsOptionSetting {
 }
 
 /// Controller-facing Settings data. It has no `AppKit`, VMM, or disk ownership.
-/// The window merely edits this state and saves it through `PreferencesStore`.
+/// The window only edits this state and saves it through `PreferencesStore`.
 pub struct SettingsModel {
     store: PreferencesStore,
     catalogue: GraphicsCatalogue,
@@ -126,11 +126,11 @@ impl SettingsModel {
         self.capabilities = capabilities.cloned();
     }
 
-    /// Fill missing API choices using the report's supported defaults.
-    /// A report can be incomplete or describe a different runtime. It must
-    /// never replace an explicit saved choice merely because that choice is
-    /// unavailable now. Launch and picker validation still report availability.
-    /// No report means no change, and a failed save restores all preferences.
+    /// Fill missing API choices using the report's supported defaults. A report
+    /// can be incomplete or describe a different runtime. It must never replace
+    /// an explicit saved choice just because that choice is unavailable now.
+    /// Launch and picker validation still report availability. No report means
+    /// no change, and a failed save restores all preferences.
     /// # Errors
     /// Returns preference-validation or persistence failures.
     pub fn repair_unsupported_api_choices(&mut self) -> Result<Option<String>> {
@@ -1294,7 +1294,7 @@ impl SettingsModel {
     }
 
     /// Current drawable-depth picker index, if the selected stack supports it.
-    /// The picker is intentionally absent for a stack without this typed option.
+    /// The picker is absent for a stack without this typed option.
     ///
     /// # Errors
     ///
@@ -1393,6 +1393,21 @@ impl SettingsModel {
             .get(index)
             .context("selected refresh target is no longer available")?;
         Ok(())
+    }
+
+    /// Save the App windows mode a View or app menu switch chose.
+    ///
+    /// # Errors
+    ///
+    /// Returns the save error; the model keeps the saved value then.
+    pub fn save_app_window_mode(&mut self, mode: AppWindowMode) -> Result<()> {
+        if self.preferences.display.app_windows == mode {
+            return Ok(());
+        }
+        self.change_and_save(|model| {
+            model.preferences.display.app_windows = mode;
+            Ok(())
+        })
     }
 
     /// Select the app window preference for the next session.
@@ -2065,9 +2080,9 @@ impl SettingsModel {
     }
 }
 
-/// The routes a fresh install starts with: every API on the `KosmicKrisp`
-/// host driver, with `MoltenVK` available as the native Vulkan fallback. The
-/// pre-release library was played on these; all remain experimental.
+/// The routes a fresh install starts with: every API on the `KosmicKrisp` host
+/// driver, with `MoltenVK` available as the native Vulkan fallback. All remain
+/// experimental.
 const FRESH_API_STACKS: [(limen_core::GraphicsApiFamily, &str); 7] = [
     (limen_core::GraphicsApiFamily::D3d8, "dxvk-kosmickrisp"),
     (limen_core::GraphicsApiFamily::D3d9, "dxvk-kosmickrisp"),
@@ -2462,6 +2477,20 @@ mod tests {
     }
 
     #[test]
+    fn exiting_always_on_mac_from_a_menu_saves_the_limen_window() {
+        let (mut model, root) = model();
+        model.save_app_window_mode(AppWindowMode::Always).unwrap();
+        let reopen = || SettingsModel::open(root.clone(), &default_catalogue_path().unwrap());
+        assert_eq!(reopen().unwrap().selected_app_window_index(), 1);
+        model.save_app_window_mode(AppWindowMode::Off).unwrap();
+        assert_eq!(model.selected_app_window_index(), 0);
+        assert_eq!(
+            reopen().unwrap().preferences().display.app_windows,
+            AppWindowMode::Off
+        );
+    }
+
+    #[test]
     fn update_choices_default_off_and_persist_without_changing_games() {
         let (mut model, root) = model();
         assert_eq!(model.update_channel_index(), 0);
@@ -2588,6 +2617,8 @@ mod tests {
     fn graphics_memory_is_automatic_by_default_and_never_overcommits_unified_memory() {
         let root = tempdir().unwrap();
         let mut model = resource_model(root.path());
+        // A 64 GB Mac with 16 GB of Linux memory: Automatic is what the
+        // macOS reserve leaves (64 - 16 - 16 = 32 GB) and isn't written.
         model
             .change_and_save(|model| {
                 model.preferences.vm.memory_mib = 16_384;
@@ -2809,6 +2840,7 @@ mod tests {
             model.preferences().vm.game_logs,
             limen_core::GameLogs::Minimal
         );
+        // The fixture Mac has 16 cores and a 1 TB drive.
         assert_eq!(model.preferences().vm.disk_gib, 128);
         assert_eq!(
             (
@@ -2872,7 +2904,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_api_changes_preserve_options_and_same_route_is_noop() {
+    fn api_changes_preserve_options_and_same_route_is_noop() {
         use limen_core::{GraphicsApiFamily, RuntimeCapabilities};
         let (mut model, root) = model();
         model
@@ -2942,7 +2974,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_desktop_change_keeps_other_apis_and_lists_only_adjusted_route() {
+    fn desktop_change_keeps_other_apis_and_lists_only_adjusted_route() {
         use limen_core::{DesktopProfile, GraphicsApiFamily};
         let (mut model, root) = model();
         model.preferences.graphics.desktop = DesktopProfile::VirglCgl;
@@ -2990,7 +3022,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_nonrepresentative_api_conflict_fails_save_and_start() {
+    fn nonrepresentative_api_conflict_fails_save_and_start() {
         use limen_core::{DesktopProfile, GraphicsApiFamily};
         let (mut model, root) = model();
         let saved = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
@@ -3093,7 +3125,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_custom_resolution_and_disk_choices_are_exact_and_persist() {
+    fn custom_resolution_and_disk_choices_are_exact_and_persist() {
         let (mut model, root) = model();
         model.preferences.display.width = 1600;
         model.preferences.display.height = 900;

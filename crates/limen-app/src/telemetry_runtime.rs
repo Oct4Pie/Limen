@@ -69,6 +69,10 @@ struct GuestSession {
     process_routes: Vec<ProcessRoute>,
     #[serde(default)]
     launcher_helpers_closed: Vec<ClosedLauncherHelper>,
+    #[serde(default)]
+    loaded_graphics: Vec<crate::telemetry_actual::GuestLoaded>,
+    #[serde(default)]
+    guest_load: Option<crate::telemetry_actual::GuestLoad>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -134,6 +138,13 @@ struct Active {
     last_checkpoint: Instant,
     /// Proton log size at the last incompatibility scan, and when.
     translator_scan: Option<(u64, Instant)>,
+    loaded_graphics: Vec<crate::telemetry_actual::GuestLoaded>,
+    guest_load: Option<crate::telemetry_actual::GuestLoad>,
+    host_load: crate::telemetry_load::LoadAccumulator,
+    /// Home drawables presented while this game was in front.
+    frames_shown: u64,
+    /// Since this app session started, when this session began.
+    opened_at: Duration,
 }
 
 #[derive(Debug)]
@@ -161,6 +172,11 @@ pub struct SessionTelemetry {
     vm_run: String,
     /// Incidents first recorded since the UI last asked, for player notices.
     new_incidents: Vec<crate::incidents::IncidentEvent>,
+    vmm_pid: Option<i32>,
+    /// Recent `LIMEN_RENDERER_SETTINGS` lines, one per renderer worker.
+    renderer_workers: VecDeque<crate::telemetry_actual::RendererWorker>,
+    /// Whether Home's displayed-drawable counter has reported.
+    displayed_observed: bool,
 }
 
 /// Save a newly detected problem, queue it with consent and wake the
@@ -391,6 +407,9 @@ impl SessionTelemetry {
             guest_oom_count: 0,
             vm_run: random_run_id(),
             new_incidents: Vec::new(),
+            vmm_pid: None,
+            renderer_workers: VecDeque::new(),
+            displayed_observed: false,
         };
         // Do not replay records belonging to previous guest boots. Existing
         // unfinished local summaries are separately closed as interrupted.
@@ -646,6 +665,7 @@ impl SessionTelemetry {
             .as_ref()
             .filter(|(_, at)| elapsed.saturating_sub(*at) <= Duration::from_secs(3))
             .map(|(name, _)| name.as_str());
+        let host = (!self.active.is_empty()).then(|| crate::telemetry_load::sample(self.vmm_pid));
         for active in self.active.values_mut() {
             active.present_streams.apply(
                 &mut active.record.performance,
@@ -654,6 +674,24 @@ impl SessionTelemetry {
                 elapsed,
                 foreground,
             );
+            if let Some(host) = &host {
+                let apps = active.present_streams.app_names();
+                let workers = crate::telemetry_actual::game_workers(
+                    &self.renderer_workers,
+                    &apps,
+                    active.opened_at,
+                );
+                active
+                    .host_load
+                    .observe(host, &crate::telemetry_actual::worker_pids(&workers));
+            }
+            if self.displayed_observed {
+                active.record.performance.frames_shown = Some(active.frames_shown);
+                active
+                    .record
+                    .unavailable
+                    .retain(|s| s != "displayed-frame producer");
+            }
             if !active.record.versions.contains_key("first-displayed-frame") {
                 active.record.performance.time_to_first_frame_ms = active
                     .present_streams
@@ -663,6 +701,7 @@ impl SessionTelemetry {
             let new_hang = active.watchdog.poll(elapsed);
             active.record.duration_ms =
                 u64::try_from(active.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            Self::apply_actual(active, &self.renderer_workers);
             if new_hang {
                 active.record.outcome(Outcome::Hang, active.record.duration_ms,
                     "foreground app matched; fresh Venus worker heartbeats; present-call counter unchanged for at least 10 seconds");
@@ -864,6 +903,7 @@ impl SessionTelemetry {
                     windows_exception: None,
                     performance: Performance::default(),
                     wsi: None,
+                    load: None,
                     unavailable: vec![
                         "game-present producer".into(),
                         "displayed-frame producer".into(),
@@ -882,6 +922,11 @@ impl SessionTelemetry {
                 guest_started_ns: event.started_monotonic_ns,
                 last_checkpoint: now,
                 translator_scan: None,
+                loaded_graphics: Vec::new(),
+                guest_load: None,
+                host_load: crate::telemetry_load::LoadAccumulator::default(),
+                frames_shown: 0,
+                opened_at: self.started.elapsed(),
             }
         });
         active.record.duration_ms = event.duration_ms;
@@ -893,6 +938,14 @@ impl SessionTelemetry {
             );
         }
         record_process_routes(&mut active.record, event.process_routes)?;
+        crate::telemetry_actual::validate(&event.loaded_graphics, event.guest_load.as_ref())?;
+        if !event.loaded_graphics.is_empty() {
+            active.loaded_graphics = event.loaded_graphics;
+        }
+        if event.guest_load.is_some() {
+            active.guest_load = event.guest_load;
+        }
+        Self::apply_actual(active, &self.renderer_workers);
         active.record.windows_exception = event
             .windows_exception
             .filter(|code| code.len() == 8 && code.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -1035,6 +1088,17 @@ impl SessionTelemetry {
         use crate::incidents::{IncidentClass, IncidentDetail, IncidentEvent};
         // A console colour reset left by earlier output can precede a marker.
         let line = line.trim_start_matches("\u{1b}[0m");
+        if line.contains("LIMEN_RENDERER_SETTINGS:") {
+            if let Some(worker) =
+                crate::telemetry_actual::renderer_worker(line, self.started.elapsed())
+            {
+                if self.renderer_workers.len() >= 256 {
+                    self.renderer_workers.pop_front();
+                }
+                self.renderer_workers.push_back(worker);
+            }
+            return;
+        }
         let Some((incident, detail)) = crate::incidents::classify_log(line) else {
             return;
         };
@@ -1062,7 +1126,7 @@ impl SessionTelemetry {
                             .map(str::to_owned)
                     });
                 // The guest names the process by its 15-byte comm
-                // (Warframe.x64.ex); the session knows the launcher's name,
+                // (Skyhaven.x64.ex); the session knows the launcher's name,
                 // and the presenting processes' names.
                 let same = |exe: &str, name: &str| {
                     exe.eq_ignore_ascii_case(name)
@@ -1333,6 +1397,36 @@ impl SessionTelemetry {
         );
     }
 
+    /// The VMM whose process tree is sampled for host load.
+    pub fn set_vmm_pid(&mut self, pid: Option<u32>) {
+        self.vmm_pid = pid.and_then(|p| i32::try_from(p).ok());
+    }
+
+    fn apply_actual(
+        active: &mut Active,
+        workers: &VecDeque<crate::telemetry_actual::RendererWorker>,
+    ) {
+        let mut programs = active.present_streams.app_names();
+        for loaded in &active.loaded_graphics {
+            let program = loaded.program();
+            if !programs.contains(&program) {
+                programs.push(program);
+            }
+        }
+        let game = crate::telemetry_actual::game_workers(workers, &programs, active.opened_at);
+        let host = active
+            .host_load
+            .summary(active.started.elapsed().as_secs(), !game.is_empty());
+        crate::telemetry_actual::apply(
+            &mut active.record,
+            active.present_streams.selected_app(),
+            &active.loaded_graphics,
+            &game,
+            host,
+            active.guest_load.as_ref(),
+        );
+    }
+
     pub fn mark_host_stopping(&mut self) {
         self.host_stopping = true;
     }
@@ -1372,9 +1466,39 @@ impl SessionTelemetry {
         windows: Option<&limen_protocol::WindowReport>,
     ) {
         let changed = count > self.displayed_count;
+        let shown = count.saturating_sub(self.displayed_count);
+        // The first report only sets the baseline.
+        let first = !self.displayed_observed;
+        self.displayed_observed = true;
         self.displayed_count = count;
         if !changed {
             return;
+        }
+        let foreground = self.foreground.as_ref().map(|(name, _)| name.as_str());
+        for active in self.active.values_mut() {
+            let in_front = active.record.identity.steam_app_id.is_some_and(|id| {
+                windows.is_some_and(|r| {
+                    r.windows
+                        .iter()
+                        .any(|w| w.active && w.app_id == format!("steam_app_{id}"))
+                })
+            }) || foreground.is_some_and(|app| {
+                active.present_streams.matches_app(app)
+                    || active
+                        .record
+                        .identity
+                        .executable_name
+                        .as_deref()
+                        .is_some_and(|exe| exe.eq_ignore_ascii_case(app))
+            });
+            if in_front && !first {
+                active.frames_shown = active.frames_shown.saturating_add(shown);
+            }
+            active.record.performance.frames_shown = Some(active.frames_shown);
+            active
+                .record
+                .unavailable
+                .retain(|s| s != "displayed-frame producer");
         }
         for active in self.active.values_mut() {
             if active.record.performance.time_to_first_frame_ms.is_none()
@@ -1747,7 +1871,7 @@ mod tests {
         let mut next = handoff.clone();
         next["session_id"] = tomb.clone().into();
         next["steam_app_id"] = 750_920.into();
-        next["executable_name"] = "SOTTR.exe".into();
+        next["executable_name"] = "Rivergate.exe".into();
         next["process_routes"] = serde_json::json!([]);
         write(&tomb, &next);
         runtime.last_poll = None;
@@ -1856,7 +1980,7 @@ mod tests {
             duration_ms: 120_000,
             steam_app_id: Some(230_410),
             title_id: Some("steam-230410".into()),
-            executable_name: "Warframe.exe".into(),
+            executable_name: "Skyhaven.exe".into(),
             process_role: "game".into(),
             requested_route: "dxvk-kosmickrisp".into(),
             lean: Some(true),
@@ -1872,6 +1996,8 @@ mod tests {
             launch_failure: false,
             process_routes: Vec::new(),
             launcher_helpers_closed: Vec::new(),
+            loaded_graphics: Vec::new(),
+            guest_load: None,
         }
     }
     #[test]
@@ -1965,7 +2091,7 @@ mod tests {
         start.background_shader_mode = Some(limen_core::BackgroundShaderMode::Auto);
         start.compute_at_load = Some(true);
         start.process_routes.push(ProcessRoute {
-            program: "Warframe.x64.exe".into(),
+            program: "Skyhaven.x64.exe".into(),
             family: "dxvk".into(),
             device: "kosmickrisp".into(),
             reason: "d3d12-dxgi-rule".into(),
@@ -1974,7 +2100,7 @@ mod tests {
             .observe_guest(&id, start.clone(), Instant::now())
             .unwrap();
         runtime.observe_compiles(&BTreeMap::from([(
-            (42, 21, "warframe.X64.exe".into()),
+            (42, 21, "skyhaven.X64.exe".into()),
             limen_core::CompileCounts {
                 msc: 7,
                 ..Default::default()
@@ -2031,7 +2157,7 @@ mod tests {
         .unwrap();
         let mut observations = BTreeMap::from([
             (
-                (42, 21, "Warframe.exe".into()),
+                (42, 21, "Skyhaven.exe".into()),
                 limen_core::CompileCounts {
                     msc: 4,
                     ..Default::default()
@@ -2062,7 +2188,7 @@ mod tests {
             4
         );
         observations
-            .get_mut(&(42, 21, "Warframe.exe".into()))
+            .get_mut(&(42, 21, "Skyhaven.exe".into()))
             .unwrap()
             .msc += 2;
         runtime.observe_compiles(&observations);
@@ -2097,7 +2223,7 @@ mod tests {
         let id = "a".repeat(32);
         let mut ended = event(&id, Some(0), None);
         ended.process_routes.push(ProcessRoute {
-            program: "Warframe.x64.exe".into(),
+            program: "Skyhaven.x64.exe".into(),
             family: "dxvk".into(),
             device: "kosmickrisp".into(),
             reason: "d3d12-dxgi-rule".into(),
@@ -2116,7 +2242,7 @@ mod tests {
             .find(|r| r.session_id == id)
             .unwrap();
         assert_eq!(
-            record.route.actual["process:Warframe.x64.exe"],
+            record.route.actual["process:Skyhaven.x64.exe"],
             "dxvk|kosmickrisp|d3d12-dxgi-rule"
         );
         assert!(!record.route.actual.contains_key("stack"));
@@ -2153,7 +2279,7 @@ mod tests {
         let present = serde_json::json!({
             "schema_version":1,"producer":"venus-queue-present-call","session_id":id,
             "pid":42,"device":0,"sequence":2,"sample_monotonic_ns":12_000_000_000_u64,
-            "completed":true,"app_name":"Warframe.x64.exe","present_calls":1000,
+            "completed":true,"app_name":"Skyhaven.x64.exe","present_calls":1000,
             "present_successes":1000,"present_errors":0,
             "first_present_ns":1_000_000_000,"last_present_ns":11_000_000_000_u64,
             "intervals":{"bins":bins,"total_us":9_990_000,"maximum_us":10_000},
@@ -2179,7 +2305,7 @@ mod tests {
         )
         .unwrap();
         runtime.observe_compiles(&BTreeMap::from([(
-            (42, 21, "Warframe.x64.exe".into()),
+            (42, 21, "Skyhaven.x64.exe".into()),
             limen_core::CompileCounts {
                 msc: 5,
                 ..Default::default()
@@ -2219,7 +2345,7 @@ mod tests {
         assert_eq!(wsi.dynamic_present_modes.get("mailbox"), Some(&1));
         let automatic = serde_json::to_string(&record.upload_event().unwrap()).unwrap();
         assert!(!automatic.contains("swapchain"));
-        assert!(!automatic.contains("Warframe.exe"));
+        assert!(!automatic.contains("Skyhaven.exe"));
     }
 
     #[test]
@@ -2420,7 +2546,7 @@ mod tests {
             .unwrap()
             .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
             .collect::<String>();
-        assert!(!text.contains("Warframe.exe") && !text.contains(dir.path().to_str().unwrap()));
+        assert!(!text.contains("Skyhaven.exe") && !text.contains(dir.path().to_str().unwrap()));
     }
     #[test]
     fn declined_consent_keeps_incidents_local_and_sends_nothing() {
@@ -2489,7 +2615,7 @@ mod tests {
             ),
             (
                 // As seen live: a console colour reset precedes the marker.
-                "\u{1b}[0mLIMEN_MEMORY_NOTICE:{\"program\":\"Warframe.exe\"}",
+                "\u{1b}[0mLIMEN_MEMORY_NOTICE:{\"program\":\"Skyhaven.exe\"}",
                 Outcome::OutOfMemory,
             ),
         ] {
@@ -2600,7 +2726,7 @@ mod tests {
         runtime.observe_displayed(10, Some(&windows));
         assert_eq!(runtime.active[id].record.performance.frames_shown, None);
         runtime.observe_displayed(11, None);
-        assert_eq!(runtime.active[id].record.performance.frames_shown, None);
+        assert_eq!(runtime.active[id].record.performance.frames_shown, Some(0));
         runtime.observe_displayed(12, Some(&windows));
         assert_eq!(
             runtime.active[id]
@@ -2610,7 +2736,10 @@ mod tests {
                 .map(String::as_str),
             Some("true")
         );
-        assert_eq!(runtime.active[id].record.performance.frames_shown, None); // No invented total frame count.
+        // Only drawables shown while the game was the active window count.
+        assert_eq!(runtime.active[id].record.performance.frames_shown, Some(1));
+        runtime.observe_displayed(20, Some(&windows));
+        assert_eq!(runtime.active[id].record.performance.frames_shown, Some(9));
         runtime
             .observe_guest(id, event(id, Some(0), None), Instant::now())
             .unwrap();
@@ -2618,6 +2747,91 @@ mod tests {
             store.sessions().unwrap()[0].primary_outcome(),
             Some(Outcome::CleanExit)
         );
+    }
+
+    #[test]
+    fn summary_names_the_loaded_route_renderer_driver_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let logs = dir.path().join("logs");
+        let mut runtime =
+            SessionTelemetry::new(store.clone(), &logs, "fixture", RouteSummary::default())
+                .unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut start = event(id, None, None);
+        start.requested_route = "composed".into();
+        runtime.observe_guest(id, start, Instant::now()).unwrap();
+        runtime.observe_log(r#"LIMEN_RENDERER_SETTINGS:{"pid":4242,"context":"limen-lane=kosmickrisp:Skyhaven.x64.exe","device":"Apple M4","driver_id":28,"driver_name":"KosmicKrisp","driver_info":"Mesa 26.3.0-devel","library":"/x","driver":"/x","outside":[],"env":{},"driver_sha256":"ab"}"#);
+        let source = logs.join("sessions");
+        fs::create_dir_all(&source).unwrap();
+        let mut update = event(id, None, None);
+        update.requested_route = "composed".into();
+        update.loaded_graphics = serde_json::from_value(serde_json::json!([
+            {"program":"Launcher.exe","api":"d3d11","apis":["d3d11"],"translator":"dxvk","transport":"venus","gl":null},
+            {"program":"Skyhaven.x64.exe","api":"d3d12","apis":["d3d12","d3d11"],"translator":"vkd3d-proton","transport":"venus","gl":null}
+        ])).unwrap();
+        update.guest_load = serde_json::from_value(serde_json::json!({
+            "game_cpu_ms":240_000,"game_memory_peak_kb":6_000_000,"guest_memory_total_kb":16_000_000,
+            "guest_memory_peak_kb":12_000_000,"guest_cpu_busy_ms":200_000,"guest_cpu_total_ms":480_000,"guest_cpus":4
+        })).unwrap();
+        runtime.observe_guest(id, update, Instant::now()).unwrap();
+        runtime.active.get_mut(id).unwrap().started = Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .unwrap();
+        for sequence in 1..=2_u64 {
+            runtime.last_poll = None;
+            let snapshot = serde_json::json!({
+                "schema_version":1,"producer":"venus-queue-present-call","session_id":id,
+                "pid":42,"device":0,"sequence":sequence,"sample_monotonic_ns":sequence*1_000_000_000,
+                "completed":false,"app_name":"Skyhaven.x64.exe","present_calls":10 * sequence,
+                "present_successes":10 * sequence,"present_errors":0,"first_present_ns":1,"last_present_ns":2,
+                "intervals":{"bins":vec![0;1024],"total_us":0,"maximum_us":0},
+                "durations":{"bins":vec![0;1024],"total_us":0,"maximum_us":0}
+            });
+            fs::write(
+                source.join(format!("{id}.42.0.present.json")),
+                serde_json::to_vec(&snapshot).unwrap(),
+            )
+            .unwrap();
+            runtime.poll().unwrap();
+        }
+        let record = &runtime.active_records()[0];
+        let loaded = record.route.loaded.as_ref().unwrap();
+        assert_eq!(
+            (
+                loaded.program.as_str(),
+                loaded.api.as_str(),
+                loaded.translator.as_str()
+            ),
+            ("Skyhaven.x64.exe", "d3d12", "vkd3d-proton")
+        );
+        assert_eq!(loaded.host_driver.as_deref(), Some("kosmickrisp"));
+        assert_eq!(
+            loaded.route_id().as_deref(),
+            Some("vkd3d-proton-kosmickrisp")
+        );
+        let load = record.load.as_ref().unwrap();
+        assert!(matches!(load.game_cpu_percent, Some(199 | 200)));
+        assert_eq!(load.guest_cpu_percent, Some(41));
+        assert!(load.home_cpu_percent.is_some() && load.home_memory_mb.is_some());
+        assert_eq!(load.vmm_cpu_percent, None); // no VMM in this test
+        assert_eq!(record.performance.frames_presented, Some(20));
+        assert!(
+            !record
+                .unavailable
+                .iter()
+                .any(|v| v == "actual loaded graphics route" || v == "CPU/GPU/memory counters"),
+            "{:?}",
+            record.unavailable
+        );
+        let mut ended = (*record).clone();
+        ended.outcome(Outcome::CleanExit, 1, "fixture");
+        let event = ended.upload_event().unwrap();
+        assert_eq!(
+            event.actual_route.as_deref(),
+            Some("vkd3d-proton-kosmickrisp")
+        );
+        assert_eq!(event.actual_api.as_deref(), Some("d3d12"));
     }
 
     #[test]
@@ -2642,12 +2856,12 @@ mod tests {
             runtime.observe_foreground(Some(if second < 12 {
                 "desktop"
             } else {
-                "Warframe.exe"
+                "Skyhaven.exe"
             }));
             let snapshot = serde_json::json!({
                 "schema_version":1,"producer":"venus-queue-present-call","session_id":id,
                 "pid":42,"device":0,"sequence":second + 1,"sample_monotonic_ns":(second + 1)*1_000_000_000,
-                "completed":false,"app_name":"Warframe.exe","present_calls":10,
+                "completed":false,"app_name":"Skyhaven.exe","present_calls":10,
                 "present_successes":10,"present_errors":0,"first_present_ns":1,"last_present_ns":2,
                 "intervals":{"bins":vec![0;1024],"total_us":0,"maximum_us":0},
                 "durations":{"bins":vec![0;1024],"total_us":0,"maximum_us":0}
@@ -2665,7 +2879,8 @@ mod tests {
         let record = store.sessions().unwrap().remove(0);
         assert_eq!(record.primary_outcome(), Some(Outcome::Hang));
         assert!(!record.finalized);
+        // No Home drawable counter in this test: nothing shown is claimed.
         assert_eq!(record.performance.frames_shown, None);
-        assert_eq!(record.performance.frames_presented, None);
+        assert_eq!(record.performance.frames_presented, Some(10));
     }
 }

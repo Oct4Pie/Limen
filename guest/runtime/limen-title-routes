@@ -215,8 +215,9 @@ def selection(path, app_id):
         if type(frame_limit) is not int or not 0 <= frame_limit <= 480:
             raise ValueError('invalid frame rate limit')
         exports['LIMEN_FRAME_RATE_LIMIT'] = str(frame_limit)
-    # Detroit overlaps native submissions to one VkQueue under Proton/FEX. Keep
-    # its scratch/sequence transaction together; don't affect other titles.
+    # Detroit overlaps native submissions to one VkQueue under Proton/FEX.
+    # Keep its scratch/sequence transaction together; don't affect other titles.
+    # Needs Venus local patch 0030.
     if app_id == '1224230':
         exports['VN_LIMEN_SERIALIZE_SUBMITS'] = '1'
     defaults = snapshot.get('compilation_defaults', {})
@@ -293,8 +294,8 @@ def selection(path, app_id):
             exports['VN_LIMEN_PIPELINE_CREATE'] = 'tracked'
             exports['VN_LIMEN_PIPELINE_STATUS'] = '1'
     if defaults or 'LIMEN_FASTER_SHADER_PREPARATION' in exports:
-        # Normal play keeps one warm title/lane cache. Only an explicit
-        # measurement harness gets independent, initially cold A/B arms.
+        # Normal play keeps one warm title/lane cache. An explicit comparison
+        # gets a separate, initially cold cache per setting combination.
         arm = 'fast-' + str(int(faster)) + '-draw-' + mode + '-gpl-' + background_mode
         # A replay is a child of the app launcher and inherits its selected
         # arm. Retain the original base so replay and game don't nest arms.

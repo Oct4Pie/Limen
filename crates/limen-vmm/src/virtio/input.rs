@@ -431,7 +431,7 @@ fn event_bitmap(kind: InputKind, event_type: u8, target: &mut [u8]) -> usize {
     if kind == InputKind::Keyboard && u16::from(event_type) == EV_KEY {
         // macOS key codes are translated to the standard Linux keyboard range
         // below. Advertising the whole conventional range keeps evdev/XKB from
-        // discarding a translated key simply because it was not used by the
+        // discarding a translated key because it was not used by the
         // deterministic input smoke.
         for code in 1_u16..=KEYBOARD_MAX_CODE {
             let byte = usize::from(code / 8);

@@ -1,6 +1,6 @@
-# Reviewed menu/normal-exit results on the native AArch64 Proton runtime.
-# These are startup recommendations, not sustained-gameplay qualification.
-# No FPS band until a comparable gameplay measurement is available.
+# Menu and normal-exit results on the native AArch64 Proton runtime.
+# Startup recommendations only; they say nothing about sustained gameplay,
+# so there is no FPS band.
 [[games]]
 title_id = "steam-380840" # Teeworlds, Windows
 result = "runs-with-issues"

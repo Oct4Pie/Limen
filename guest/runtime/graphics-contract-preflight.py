@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed unless a probed backend satisfies a candidate Vulkan contract."""
+"""Fail closed unless a probed backend satisfies the requested Vulkan contract."""
 
 from __future__ import annotations
 

@@ -104,7 +104,6 @@ struct Tested {
     result: TestedResult,
     band: Option<Band>,
     date: String,
-    evidence: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -122,18 +121,11 @@ pub struct Recommendation {
 }
 
 fn tested() -> Result<TestedList> {
-    let list: TestedList = toml::from_str(include_str!(concat!(
-        env!("OUT_DIR"),
-        "/title-recommendations.toml"
-    )))?;
+    let list: TestedList =
+        toml::from_str(include_str!("../../../config/title-recommendations.toml"))?;
     ensure!(
-        list.games.iter().all(|g| g.date.len() == 10
-            && Path::new(&g.evidence)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-            && !g.evidence.contains('/')
-            && !g.evidence.contains("..")),
-        "invalid tested-list review reference"
+        list.games.iter().all(|g| g.date.len() == 10),
+        "invalid tested-list date"
     );
     Ok(list)
 }
@@ -695,20 +687,11 @@ mod tests {
         }}]})).unwrap()).unwrap()
     }
     #[test]
-    fn tested_list_matches_the_product_catalogue_and_repository_evidence() {
+    fn tested_list_matches_the_product_catalogue() {
         let cat = catalogue();
         let app = app();
         let mut ids = BTreeSet::new();
-        let original: TestedList =
-            toml::from_str(include_str!("../../../config/title-recommendations.toml")).unwrap();
-        let compiled = tested().unwrap();
-        assert_eq!(compiled.games.len(), original.games.len());
-        for (game, built) in original.games.into_iter().zip(compiled.games) {
-            assert_eq!(game.settings, built.settings);
-            assert_eq!(
-                Path::new(&game.evidence).file_name().unwrap(),
-                built.evidence.as_str()
-            );
+        for game in tested().unwrap().games {
             assert!(ids.insert(game.title_id.clone()));
             assert!(crate::game_settings::valid_title(&game.title_id));
             assert!(
@@ -717,13 +700,6 @@ mod tests {
                 game.title_id
             );
             assert_eq!(game.date.len(), 10);
-            assert!(
-                !game.evidence.contains('/')
-                    || Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../..")
-                        .join(game.evidence)
-                        .is_file()
-            );
         }
     }
     #[test]
@@ -875,6 +851,7 @@ mod tests {
             windows_exception: None,
             performance: Performance::default(),
             wsi: None,
+            load: None,
             unavailable: vec![],
         }];
         assert!(

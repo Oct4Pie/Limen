@@ -116,11 +116,49 @@ pub fn graphics_choice(record: &SessionRecord) -> String {
             Some(format!("{name}: {family}{driver}.{reason}"))
         })
         .collect();
+    let mut rows = rows;
+    if let Some(ran) = loaded_route(record) {
+        rows.insert(0, ran);
+    }
     if rows.is_empty() {
         "The graphics used weren’t recorded.".into()
     } else {
         rows.join("\n")
     }
+}
+
+/// What the game's process actually loaded, e.g.
+/// "Ran Direct3D 12 with VKD3D-Proton on `KosmicKrisp`."
+fn loaded_route(record: &SessionRecord) -> Option<String> {
+    let loaded = record.route.loaded.as_ref()?;
+    let api = match loaded.api.as_str() {
+        "d3d8" => "Direct3D 8",
+        "d3d9" => "Direct3D 9",
+        "d3d10" => "Direct3D 10",
+        "d3d11" => "Direct3D 11",
+        "d3d12" => "Direct3D 12",
+        "opengl" => "OpenGL",
+        "vulkan" => "Vulkan",
+        _ => return None,
+    };
+    let translator = match (loaded.translator.as_str(), loaded.gl.as_deref()) {
+        ("dxvk", _) => Some("DXVK"),
+        ("vkd3d-proton", _) => Some("VKD3D-Proton"),
+        ("wine-vkd3d", _) => Some("Wine vkd3d"),
+        ("dxmt", _) => Some("DXMT"),
+        ("wined3d", Some("zink")) => Some("WineD3D and Zink"),
+        ("wined3d", _) => Some("WineD3D"),
+        ("opengl", Some("zink")) => Some("Zink"),
+        _ => None,
+    };
+    let driver = match loaded.host_driver.as_deref() {
+        Some("kosmickrisp") => Some("KosmicKrisp"),
+        Some("moltenvk") => Some("MoltenVK"),
+        _ => None,
+    };
+    let with = translator.map(|t| format!(" with {t}")).unwrap_or_default();
+    let on = driver.map(|d| format!(" on {d}")).unwrap_or_default();
+    Some(format!("Ran {api}{with}{on}."))
 }
 
 /// Shader preparation counts and first-use waits, for developers.
@@ -276,12 +314,24 @@ mod tests {
             "dxmt||d3d11-selection".into(),
         );
         record.route.actual.insert(
-            "process:Warframe.x64.exe".into(),
+            "process:Skyhaven.x64.exe".into(),
             "dxvk|kosmickrisp|d3d12-dxgi-rule".into(),
         );
         assert_eq!(
             graphics_choice(&record),
-            "Launcher.exe: DXMT.\nWarframe.x64.exe: DXVK · KosmicKrisp. It also requests Direct3D 12, which needs this graphics setting."
+            "Launcher.exe: DXMT.\nSkyhaven.x64.exe: DXVK · KosmicKrisp. It also requests Direct3D 12, which needs this graphics setting."
+        );
+        record.route.loaded = Some(crate::telemetry::LoadedRoute {
+            program: "Skyhaven.x64.exe".into(),
+            api: "d3d12".into(),
+            translator: "vkd3d-proton".into(),
+            transport: "venus".into(),
+            host_driver: Some("kosmickrisp".into()),
+            ..Default::default()
+        });
+        assert!(
+            graphics_choice(&record)
+                .starts_with("Ran Direct3D 12 with VKD3D-Proton on KosmicKrisp.\n")
         );
     }
 

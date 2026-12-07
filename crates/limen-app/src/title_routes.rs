@@ -137,8 +137,7 @@ fn load_title_preferences(
     Ok(Some(title))
 }
 
-/// Games that draw faster than the display only waste power and heat: a
-/// 60 Hz Air showed `TrackMania` at 100-150 fps.
+/// Games that draw faster than the display only waste power and heat.
 fn frame_rate_limit_hz(options: &BTreeMap<String, GraphicsOptionValue>, refresh_hz: u16) -> u16 {
     match options.get("frame-rate-limit") {
         Some(GraphicsOptionValue::Choice(choice)) if choice == "unlimited" => 0,
@@ -845,8 +844,8 @@ mod tests {
             snapshot["route_states"]["LIMEN_API_D3D11_PROFILE"]["state"],
             "selected"
         );
-        // Older preferences inherited D3D8–10 from D3D11. A catalogue blocker
-        // now travels as a denial and reason, not an empty value to default.
+        // Older preferences inherited D3D8-10 from D3D11. A catalogue blocker
+        // travels as a denial and reason, not an empty value to default.
         for api in ["D3D8", "D3D9", "D3D10"] {
             let key = format!("LIMEN_API_{api}_PROFILE");
             assert_eq!(snapshot["profiles"][&key], "");

@@ -46,8 +46,8 @@ pub(crate) struct BlockDevice {
     // Keep the descriptor and a snapshot of the payload. Never publish a used
     // entry or status byte until a storage-full operation has actually finished.
     pending: Option<PendingRequest>,
-    // A flush running on the worker. The queue waits for it, as it did when
-    // the flush ran inline; the other devices no longer do.
+    // A flush running on the worker. This queue waits for it; the other
+    // devices don't.
     flushing: Option<PendingRequest>,
     flush_worker: Option<FlushWorker>,
     queue_service_pending: bool,

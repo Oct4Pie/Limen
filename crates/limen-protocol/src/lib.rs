@@ -356,8 +356,8 @@ pub struct AppWindowState {
     /// Managed transient parent in the same window report, if one was published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
-    /// The player is dragging it on the guest desktop: where the
-    /// pointer took hold, from the capture origin in layout units.
+    /// Being dragged on the guest desktop: where the pointer
+    /// took hold, from the capture origin in layout units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<(i32, i32)>,
 }

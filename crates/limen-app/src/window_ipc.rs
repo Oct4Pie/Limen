@@ -53,8 +53,8 @@ pub enum ToHelper {
         id: u32,
         title: String,
     },
-    /// Resize the guest area, keeping the top edge (ignored while the
-    /// player drags a resize).
+    /// Resize the guest area, keeping the top edge (ignored during a
+    /// resize drag).
     Size {
         id: u32,
         width: f64,
@@ -146,8 +146,8 @@ pub enum ToHome {
     ShowDesktop,
     /// Window → Exit Always on Mac.
     ExitAlways,
-    /// The player let go of the window after dragging it. Pointer and
-    /// guest area top-left in screen points (y up).
+    /// The window was let go after a drag. Pointer and guest
+    /// area top-left in screen points (y up).
     Dropped {
         id: u32,
         pointer: (f64, f64),

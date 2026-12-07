@@ -1,8 +1,8 @@
 //! Detached signatures for exact runtime-manifest bytes.
 //!
-//! The signature is deliberately over the file's UTF-8 bytes, not a parsed and
-//! re-serialized TOML value. That gives the builder, offline verifier, and
-//! guest probe one unambiguous thing to authenticate.
+//! The signature is over the file's UTF-8 bytes, not a parsed and re-serialized
+//! TOML value. That gives the builder, offline verifier, and guest probe one
+//! unambiguous thing to authenticate.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};

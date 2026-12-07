@@ -1,7 +1,7 @@
 //! Translation from resolved app policy to the VMM's typed launch contract.
 //!
-//! This intentionally starts no process. The future controller owns disk
-//! locking, lifecycle transitions, and asynchronous process supervision.
+//! This starts no process; `vm_controller` owns disk locking, lifecycle
+//! transitions and process supervision.
 
 use crate::{
     bundle_resources::{BundleResources, GraphicsLaunchArtifacts},
@@ -80,9 +80,9 @@ pub fn prepare_default_direct_boot(
 }
 
 /// Prepare an app-owned session that opens the native Steam client after the
-/// unprivileged desktop is ready.  The caller has already resolved and checked
-/// the title's stack; this function deliberately accepts no raw title ID or
-/// Steam configuration path.
+/// unprivileged desktop is ready. The caller has already resolved and checked
+/// the title's stack; this function accepts no raw title ID or Steam
+/// configuration path.
 ///
 /// # Errors
 ///
@@ -406,7 +406,7 @@ pub fn build_bundle_launch_plan(
         artifacts.virgl_render_server.clone_from(server);
     }
     let mut environment = graphics_environment(&resolved.option_values, &artifacts);
-    // Compare the VirGL presentation experiment with the same binary,
+    // Developer switches for the VirGL presentation path, passed only
     // through an explicit developer launch plan.
     if std::env::var_os("LIMEN_VIRGL_ASYNC_PRESENT").is_some_and(|value| value == "1") {
         environment.insert("LIMEN_VIRGL_ASYNC_PRESENT".into(), "1".into());
@@ -414,7 +414,7 @@ pub fn build_bundle_launch_plan(
     if std::env::var_os("LIMEN_VIRTIO_EVENT_IDX").is_some_and(|value| value == "1") {
         environment.insert("LIMEN_VIRTIO_EVENT_IDX".into(), "1".into());
     }
-    // Hardware-TSO FEX A/B and the weak-ordering control. The VMM rejects
+    // Hardware-TSO FEX and its weak-ordering control. The VMM rejects
     // values other than 0 and 1, and the ABI without EnTSO.
     for key in ["LIMEN_EXPERIMENTAL_TSO_ABI", "LIMEN_DEBUG_DISABLE_TSO"] {
         if let Some(value) = std::env::var_os(key) {
@@ -761,6 +761,8 @@ fn desktop_context_names(request: &DirectBootRequest) -> &'static str {
 }
 
 // Strict non-resident reads unlock D3D12 FL 12_0 (tiled resources tier 2).
+// They are on by default although one sparse CTS case still fails on Apple
+// GPUs (KosmicKrisp 0069); the option turns them off per game.
 fn kosmickrisp_experimental(
     option_values: &std::collections::BTreeMap<String, GraphicsOptionValue>,
 ) -> &'static str {
@@ -1010,9 +1012,9 @@ pub fn build_direct_boot_request_with_steam(
         .checked_mul(1024 * 1024)
         .context("configured VM memory is too large")?;
     // `discard` hands blocks back to the Mac as Linux frees them; the disk
-    // device punches matching holes. Trimming only at boot left Steam's
-    // freed update and staging files (4.8 GiB) allocated on an 8 GB Air
-    // until Limen paused for space.
+    // device punches matching holes. Trimming only at boot would leave
+    // Steam's freed update and staging files (several GiB) allocated until
+    // Limen paused for space.
     let mut command_line = format!(
         "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rootflags=discard rw \
 init=/sbin/limen-runtime-init arm64.nosve arm64.nosme \
@@ -1239,6 +1241,8 @@ pub(crate) fn desktop_api_route_compatible(
 ) -> bool {
     player_api_route(stack, api)
         && desktop_route_compatible(desktop, stack)
+        // This ANGLE pairing hung with diagnostic loader tracing. Its normal
+        // control passes, but keep it out until the hang is explained.
         && !(desktop == limen_core::DesktopProfile::VirglAngle
             && api == limen_core::GraphicsApiFamily::D3d9
             && stack.id == "wined3d-llvmpipe")
@@ -1764,9 +1768,8 @@ fn boot_local_cache_key(preferences: &AppPreferences, stack: &GraphicsStack) -> 
 ///
 /// Home and the presentation worker carry this value with every ready frame so
 /// a late frame from an older VM/session can never be displayed as though it
-/// belonged to the current launch.  The value is intentionally non-secret and
-/// contains only a hash of the already saved preferences plus the selected
-/// catalogue stack.
+/// belonged to the current launch. The value is non-secret and contains only a
+/// hash of the already saved preferences plus the selected catalogue stack.
 ///
 /// # Errors
 /// Returns an error if the typed preferences cannot be serialized for hashing.
@@ -2187,9 +2190,9 @@ mod tests {
             initrd: directory.path().join("unused"),
             disk: directory.path().join("unused"),
         };
-        // the desktop stays on KosmicKrisp and the game's
-        // own process names MoltenVK, so the lanes no longer conflict. The
-        // fake artifacts fail later, at the kernel read.
+        // The desktop stays on KosmicKrisp and the game's own process names
+        // MoltenVK, so the lanes don't conflict. The fake artifacts fail
+        // later, at the kernel read.
         let error = build_direct_boot_request(&preferences, stack, artifacts).unwrap_err();
         assert!(
             !error.to_string().contains("choose one driver"),

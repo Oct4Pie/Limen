@@ -1,6 +1,6 @@
 /* Deliberately terminate (or suspend) a loader-lock owner. This is a shutdown-recovery
  * fixture, not a DXVK or GPU workload. Without the launch supervisor it
- * waits indefinitely, exactly like the observed Heaven close failure.
+ * waits indefinitely, as a game that hangs on close does.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

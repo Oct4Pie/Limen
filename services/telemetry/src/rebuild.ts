@@ -69,7 +69,7 @@ export async function rebuild(objects: string[]): Promise<Rebuilt> {
       if (raw.outcome.new_title_source) add(out.appSources, `${raw.day}|${s.app_id}`);
       if (raw.outcome.new_config_source) add(out.configSources, `${raw.day}|${s.app_id}|${id}`);
       for(const [kind,value] of sessionSlices(s)) {
-        // Before c23 no slice provenance existed. Do not guess sender counts.
+        // Older raw events have no slice provenance; don't guess sender counts.
         if(!raw.outcome.new_slice_sources)continue;
         const key=`${raw.day}|${s.app_id}|${kind}|${value}`;
         const row=out.slices.get(key)??Object.fromEntries(["sessions","sources","worked","interrupted","played_seconds","fps_unknown",...FPS_COLUMNS,"first_unknown","first_under_10","first_10_30","first_30_60","first_60_up","converted","fallback","shader_wait_us"].map((c)=>[c,0]));

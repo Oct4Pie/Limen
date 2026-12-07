@@ -64,9 +64,9 @@ pub enum DiskReuseState {
 
 /// Read-only snapshot of the ownership/quarantine state for one disk path.
 ///
-/// This deliberately does not create a lock file or change quarantine state.
-/// It exists so callers can present recovery/ownership state without parsing
-/// human-readable errors from [`DiskSession::acquire`].
+/// This does not create a lock file or change quarantine state. It exists so
+/// callers can present recovery/ownership state without parsing human-readable
+/// errors from [`DiskSession::acquire`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiskInspection {
     Available { reuse_state: DiskReuseState },
@@ -81,8 +81,8 @@ pub enum DiskInspection {
 /// serialize first creation and validation before it arms the unclean marker.
 /// Call [`Self::activate_mutable`] immediately before a writer can start.
 ///
-/// Dropping an active writable session is deliberately *not* clean completion:
-/// the marker remains so crashes and uncertain exits fail closed.
+/// Dropping an active writable session is *not* clean completion: the marker
+/// remains so crashes and uncertain exits fail closed.
 #[derive(Debug)]
 pub struct DiskSession {
     disk_path: PathBuf,
@@ -94,10 +94,10 @@ pub struct DiskSession {
 
 /// Exclusive ownership of an already-quarantined disk during explicit recovery.
 ///
-/// This is deliberately narrower than a normal writable [`DiskSession`]. It can
-/// only be acquired while the quarantine marker is present, keeps the same
-/// cross-process lease for the entire recovery attempt, and is the only Rust API
-/// that may clear an existing quarantine marker. The clear is coupled to a
+/// This is narrower than a normal writable [`DiskSession`]. It can only be
+/// acquired while the quarantine marker is present, keeps the same
+/// cross-process lease for the entire recovery attempt, and is the only Rust
+/// API that may clear an existing quarantine marker. The clear is coupled to a
 /// caller-supplied durable finalization step so a record-finalization failure
 /// restores quarantine before ownership is released.
 #[derive(Debug)]
@@ -510,8 +510,8 @@ pub fn disk_reuse_state(disk_path: &Path) -> Result<DiskReuseState> {
 
 /// Inspect ownership and quarantine without creating files or mutating state.
 ///
-/// The result is intentionally typed: ownership contention and unsafe disk
-/// identity are application states, not strings for callers to interpret.
+/// The result is typed: ownership contention and unsafe disk identity are
+/// application states, not strings for callers to interpret.
 #[must_use]
 pub fn inspect_disk(disk_path: &Path) -> DiskInspection {
     let identity = match inspect_disk_identity(disk_path) {
@@ -1150,9 +1150,9 @@ mod tests {
         assert!(status.success());
         drop(session);
 
-        // The helper intentionally leaves a one-second descendant alive. If
-        // fd 0 or the helper's owned duplicate leaked across that exec, this
-        // bounded reacquire would remain blocked until the descendant exited.
+        // The helper leaves a one-second descendant alive. If fd 0 or the
+        // helper's owned duplicate leaked across that exec, this bounded
+        // reacquire would remain blocked until the descendant exited.
         reacquire_after_concurrent_forks_quiesce(&disk);
     }
 

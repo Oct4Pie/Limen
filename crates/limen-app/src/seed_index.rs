@@ -1,11 +1,10 @@
 //! Where each runtime file's bytes sit inside a seed image.
 //!
-//! An in-place update used to unpack the whole seed (about 5 GB on the Mac)
-//! only to compare it with the installed runtime and copy out the few files
-//! that changed; an 8 GB Mac with 5.7 GB free could not take a 1 MB update.
-//! The index is made when the runtime is built and ships in the signed app
-//! bundle beside the runtime requirement it belongs to. With it an update
-//! knows the new runtime's files without the image, and copies only the
+//! Without it an in-place update would unpack the whole seed (about 5 GB) only
+//! to copy out the few files that changed. The index is made when the runtime
+//! is built and ships in the
+//! signed app bundle beside the runtime requirement it belongs to. With it an
+//! update knows the new runtime's files without the image, and copies only the
 //! changed ones straight out of the compressed seed in one pass.
 //!
 //! Nothing here is trusted for content: the index names the seed archive it

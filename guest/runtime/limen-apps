@@ -264,7 +264,7 @@ def activate_catalog(application: Gtk.Application) -> None:
         window = AppCatalog(application)
         window.show_all()
     # Gtk.Application forwards a second launch to this process, including when
-    # the catalogue was minimized. An old file lock only silently refused it.
+    # the catalogue is minimized.
     window.present()
 
 

@@ -39,7 +39,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Validate tag, public tree, sources and previous runtime
+      - name: Validate tag, checkout, sources and previous runtime
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}

@@ -60,11 +60,11 @@ rm -f "$shutdown_request" "$XDG_RUNTIME_DIR/limen-desktop.ready"
 
 LIMEN_DESKTOP_SCALE=1
 LIMEN_APP_WINDOWS=off
-# Keep fullscreen buffers on the compositor path while the X11 flip stall is
-# unresolved. The opt-in arm remains available for correctness A/B checks.
+# Keep fullscreen buffers on the compositor path: direct X11 flips can stall.
+# limen.labwc_direct_scanout=1 on the kernel command line turns them on.
 direct_scanout=0
 # wlroots debug output is written synchronously by the compositor thread and
-# reached 50 MB a session; errors are logged without it.
+# can reach tens of MB a session; errors are logged without it.
 labwc_debug=0
 test -z "${LIMEN_FRAME_TRACE:-}" || labwc_debug=1
 for argument in $(cat /proc/cmdline); do

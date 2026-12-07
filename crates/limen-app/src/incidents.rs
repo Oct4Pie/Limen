@@ -277,7 +277,7 @@ pub fn classify_translator_log(text: &str) -> Vec<IncidentDetail> {
         }
     };
     // Error level only: games probe feature levels and optional extensions,
-    // and translators log those refusals as warnings (Warframe asks for
+    // and translators log those refusals as warnings (a game may ask for
     // 12_2 and 12_1 before 12_0 on every start).
     for line in text
         .lines()
@@ -401,7 +401,7 @@ err:   D3D11InternalCreateDevice: Failed to create D3D11 device: DXVK: No adapte
                 IncidentDetail::FeatureLevel,
             ]
         );
-        // Warframe's normal start: probes logged as warnings.
+        // Skyhaven's normal start: probes logged as warnings.
         assert!(
             classify_translator_log(
                 "580.586:0454:0458:warn:vkd3d-proton:d3d12_device_create: Feature level 0xc200 is not supported.

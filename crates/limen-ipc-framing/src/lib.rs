@@ -1,8 +1,8 @@
 //! Small, versioned, bounded JSON framing for private Limen IPC channels.
 //!
-//! This crate deliberately transports only ordinary bytes. Mach capabilities,
-//! file descriptors, and other OS handles stay in the owning bridge rather
-//! than being smuggled through JSON.
+//! This crate transports only ordinary bytes. Mach capabilities, file
+//! descriptors, and other OS handles stay in the owning bridge rather than
+//! being smuggled through JSON.
 
 use std::io::{self, Read, Write};
 

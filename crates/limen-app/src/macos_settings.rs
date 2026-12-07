@@ -155,7 +155,7 @@ const NOTICE_BUTTON_WIDTH: f64 = 140.0;
 const NOTICE_BUTTON_HEIGHT: f64 = 32.0;
 const NOTICE_BUTTON_GAP: f64 = 12.0;
 
-/// The primary Limen window.  This is deliberately separate from Settings:
+/// The primary Limen window.  This is separate from Settings:
 /// lifecycle belongs in the app's Home, while settings only edit the next safe
 /// launch configuration.
 struct HomeViews {
@@ -1432,9 +1432,20 @@ define_class!(
 
         #[unsafe(method(restartAfterShutdown:))]
         fn restart_after_shutdown(&self, _sender: &AnyObject) {
-            match self.request_default_vm_start() {
-                Ok(message) => self.refresh(&message),
-                Err(error) => self.refresh(&self.vm_start_error_message(&error)),
+            let footer = match self.request_default_vm_start() {
+                Ok(message) => {
+                    self.refresh(&message);
+                    "Limen restarted.".to_owned()
+                }
+                Err(error) => {
+                    let message = self.vm_start_error_message(&error);
+                    self.refresh(&message);
+                    message
+                }
+            };
+            // Settings' footer still says "Restarting Limen…".
+            if let Some(views) = self.ivars().settings_views.get() {
+                views.message.setStringValue(&NSString::from_str(&footer));
             }
             self.sync_restart_button();
         }
@@ -1548,7 +1559,7 @@ define_class!(
             // Defer runtime download/install and first personal-disk creation
             // until AppKit has had a chance to present Home. If the player
             // already started a session (or recovery became active), this
-            // one-shot simply becomes a no-op.
+            // one-shot becomes a no-op.
             if self.should_auto_boot() {
                 match self.request_default_vm_start() {
                     Ok(message) => self.refresh(&message),
@@ -1598,6 +1609,9 @@ define_class!(
                         }
                     }
                     Err(error) => eprintln!("app windows: {error:#}"),
+                }
+                if let Some(mode) = home.presentation.take_switched_app_window_mode() {
+                    self.save_switched_app_window_mode(mode);
                 }
                 for folder in limen_app::mac_notifications::take_share_requests() {
                     self.share_dropped_folder(std::path::PathBuf::from(folder));
@@ -4284,6 +4298,26 @@ impl AppDelegate {
         }
     }
 
+    /// ⌃⌘C or an app's Exit Always on Mac changed the mode: save it as the
+    /// App windows setting, so Settings and the next start agree.
+    fn save_switched_app_window_mode(&self, mode: limen_core::AppWindowMode) {
+        let mut model = self.ivars().model.borrow_mut();
+        let Some(model) = model.as_mut() else {
+            return;
+        };
+        if let Err(error) = model.save_app_window_mode(mode) {
+            eprintln!("could not save App windows: {error:#}");
+            return;
+        }
+        eprintln!("LIMEN_APP_WINDOW_MODE_SAVED:{}", mode.guest_value());
+        if let Some(views) = self.ivars().settings_views.get() {
+            Self::select_picker(
+                &views.preferences.app_windows,
+                model.selected_app_window_index(),
+            );
+        }
+    }
+
     /// Limen's Dock menu: the installed apps, then the desktop and Library.
     fn dock_menu(&self) -> Retained<NSMenu> {
         const DOCK_APPS: usize = 24;
@@ -5950,7 +5984,7 @@ impl AppDelegate {
     /// A launch inside the guest waits for this answer, so show it where the
     /// player is looking: bring Limen forward and float the alert over every
     /// Space, including a full-screen game window. A question hidden behind
-    /// another app used to stop the launch after two minutes.
+    /// another app would stop the launch after two minutes.
     fn run_launch_question(&self, alert: &objc2_app_kit::NSAlert) -> isize {
         use objc2_app_kit::{NSFloatingWindowLevel, NSWindowCollectionBehavior};
         NSApplication::sharedApplication(self.mtm()).activate();
@@ -8438,10 +8472,10 @@ fn application_cache_root(application_support: &Path) -> Result<PathBuf> {
     Ok(Path::new(&home).join("Library/Caches/Limen"))
 }
 
-/// A signed, bundle-local automation root. The production Info.plist omits
-/// this key; `build-macos-app` adds it only to deliberately isolated test
-/// bundles. Unlike a process environment or argv, it remains available when
-/// `LaunchServices` starts the bundle on the app's behalf.
+/// A signed, bundle-local automation root. The production Info.plist omits this
+/// key; `build-macos-app` adds it only to isolated test bundles. Unlike a
+/// process environment or argv, it remains available when `LaunchServices`
+/// starts the bundle on the app's behalf.
 fn application_support_root_in_bundle() -> Result<Option<PathBuf>> {
     let key = NSString::from_str("LimenTestApplicationSupportRoot");
     let Some(value) = NSBundle::mainBundle().objectForInfoDictionaryKey(&key) else {
@@ -8456,7 +8490,7 @@ fn application_support_root_in_bundle() -> Result<Option<PathBuf>> {
     )?))
 }
 
-/// A deliberately explicit automation hook. macOS may sanitize the environment
+/// An explicit automation hook. macOS may sanitize the environment
 /// of an app-bundle launch, so tests must not rely on an environment override
 /// that silently falls back to a person's real Application Support directory.
 /// This is not a Preferences option and has no effect for normal Finder/Dock

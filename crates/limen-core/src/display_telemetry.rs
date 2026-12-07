@@ -1,5 +1,5 @@
 //! Guest-observed display mode and focused root-surface buffer submissions.
-//! Desktop repaints and app submissions deliberately have separate clocks.
+//! Desktop repaints and app submissions have separate clocks.
 
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -89,6 +89,20 @@ impl DisplayTelemetry {
         self.report.as_ref()
     }
 
+    /// The guest output's mode in pixels from a fresh sample.
+    #[must_use]
+    pub fn mode(&self, now: Instant) -> Option<(u32, u32)> {
+        self.fresh_report(now)
+            .map(|report| (report.width, report.height))
+    }
+
+    /// The guest compositor has reported since the session began, so it
+    /// is up and can answer a mode or rate request.
+    #[must_use]
+    pub fn has_reported(&self) -> bool {
+        self.report.is_some()
+    }
+
     #[must_use]
     pub fn rate_warning(&self, requested_hz: u16, now: Instant) -> Option<String> {
         let Some(report) = self.fresh_report(now) else {
@@ -140,6 +154,22 @@ impl DisplayTelemetry {
         None
     }
 
+    /// [`Self::rate_notice`] when it is a real failure the player should
+    /// see. Before the guest desktop has reported it can't answer, and
+    /// missing samples matter only after the player asked for a rate.
+    #[must_use]
+    pub fn player_rate_notice(
+        &self,
+        requested_hz: u16,
+        now: Instant,
+        asked: bool,
+    ) -> Option<String> {
+        if !self.has_reported() || (self.fresh_report(now).is_none() && !asked) {
+            return None;
+        }
+        self.rate_notice(requested_hz, now)
+    }
+
     #[must_use]
     pub fn overlay_text(&self, requested_hz: u16, now: Instant) -> String {
         let rate = self.rate_warning(requested_hz, now).unwrap_or_else(|| {
@@ -177,10 +207,52 @@ mod tests {
             refresh_millihz: 30_000,
             flip_pacing: true,
             focus_generation: 1,
-            app_name: "GTA IV".into(),
+            app_name: "Skyhaven".into(),
             buffer_commits: frames,
         }
     }
+
+    #[test]
+    fn the_guest_mode_comes_from_a_fresh_sample() {
+        let now = Instant::now();
+        let mut state = DisplayTelemetry::default();
+        assert!(!state.has_reported());
+        assert_eq!(state.mode(now), None);
+        state.update(report(1, 500), now);
+        assert!(state.has_reported());
+        assert_eq!(state.mode(now), Some((1280, 720)));
+        assert_eq!(state.mode(now + Duration::from_secs(3)), None);
+        state.invalidate();
+        assert!(state.has_reported());
+        assert_eq!(state.mode(now), None);
+    }
+
+    #[test]
+    fn a_booting_or_quiet_guest_is_not_a_rate_failure() {
+        let now = Instant::now();
+        let mut state = DisplayTelemetry::default();
+        // Nothing reported yet: the desktop is still starting.
+        assert!(state.rate_notice(30, now).is_some());
+        assert_eq!(state.player_rate_notice(30, now, true), None);
+        state.update(report(1, 500), now);
+        assert_eq!(state.player_rate_notice(30, now, false), None);
+        assert!(
+            state
+                .player_rate_notice(60, now, false)
+                .unwrap()
+                .contains("30 Hz instead of 60")
+        );
+        // Samples stop: a failure only for a rate the player asked for.
+        let later = now + Duration::from_secs(5);
+        assert_eq!(state.player_rate_notice(30, later, false), None);
+        assert!(
+            state
+                .player_rate_notice(30, later, true)
+                .unwrap()
+                .contains("couldn’t confirm")
+        );
+    }
+
     #[test]
     fn rate_change_needs_a_new_compositor_sample() {
         let now = Instant::now();
@@ -209,7 +281,7 @@ mod tests {
         assert!(
             state
                 .overlay_text(30, now)
-                .contains("GTA IV · 7.0 surface fps")
+                .contains("Skyhaven · 7.0 surface fps")
         );
         state.update(report(7, 2000), now);
         assert!(state.overlay_text(30, now).contains("0.0 surface fps"));

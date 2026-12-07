@@ -35,6 +35,8 @@ pub enum ProcessBitness {
 
 /// Highest validation milestone demonstrated by a specific configuration.
 ///
+/// This is separate from `GraphicsStackStatus`: experimental describes product
+/// exposure, while this describes observed test evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum QualificationLevel {
@@ -68,7 +70,8 @@ pub enum CompatibilityFacet {
     ShutdownRestart,
 }
 
-/// Overall result of one validation run.
+/// Overall result of one validation run. Failed evidence is durable so a later
+/// survivor cannot erase a failure for the same identity.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum QualificationOutcome {

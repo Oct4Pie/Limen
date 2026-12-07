@@ -1,8 +1,9 @@
 //! Bounded, guest-observed Steam library state for the native Home/Library UI.
 //!
-//! In particular, a recorded account is not treated as a live Steam sign-in
-//! and no Steam credentials, account IDs, install paths, or prefix locations
-//! cross the host/guest control boundary.
+//! These records describe filesystem evidence only. In particular, a recorded
+//! account is not treated as a live Steam sign-in and no Steam credentials,
+//! account IDs, install paths, or prefix locations cross the host/guest control
+//! boundary.
 
 use serde::{Deserialize, Serialize};
 
@@ -44,8 +45,8 @@ pub enum SteamClientEvidence {
     Staged,
     Installed {
         /// Number of account records in Steam's local configuration. This is
-        /// intentionally not a user identity and not a claim that the client
-        /// is currently authenticated.
+        /// not a user identity and not a claim that the client is currently
+        /// authenticated.
         recorded_account_count: u16,
     },
 }

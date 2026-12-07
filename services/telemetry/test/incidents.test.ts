@@ -42,7 +42,7 @@ it("rejects free text, mismatched details, exceptions outside crashes and unknow
   for (const bad of [
     { detail: "no-first-frame" },
     { windows_exception: "c0000005" },
-    { route: "/Users/limen" },
+    { route: "~/Games/someone" },
     { app_version: "0.1 beta" },
     { note: "it froze" },
     { steam_app_id: 480 },

@@ -1,12 +1,13 @@
 #!/usr/bin/python3
-"""Unqualified capture-lane overview. Never installed by the shipping builder.
+"""Window overview for the experimental capture compositor. The runtime
+image does not install it.
 
 Protocol wire layouts: wlr layer-shell/foreign-toplevel-management v1 and
 wayland-protocols 1.47 ext-foreign-toplevel-list, image-capture-source and
-image-copy-capture v1. The capture-lane identity protocol associates each
+image-copy-capture v1. The capture compositor's identity protocol associates each
 session/serial management ID with its exact ext identifier. Titles are labels,
 never capture keys. Missing identity shows a placeholder. No output screenshots
-are used; shipping compositor selection is unchanged.
+are used, and the default compositor is unaffected.
 """
 import array
 import ctypes as C

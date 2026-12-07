@@ -825,7 +825,7 @@ pub trait SummaryTransport {
     }
 }
 
-/// Marker a harness or agent puts in a disposable app-state root. Such a root
+/// Marker a test harness puts in a disposable app-state root. Such a root
 /// never sends summaries, community events or shared shaders, whatever its
 /// copied consent says. Downloads still work.
 pub const NO_UPLOADS_MARKER: &str = ".limen-no-uploads";
@@ -1097,7 +1097,7 @@ impl ReportPreview {
             .iter()
             .enumerate()
             .map(|(index, (_, text))| {
-                // File paths/names are deliberately not copied into the report.
+                // File paths/names are not copied into the report.
                 (
                     format!("log-{}", index + 1),
                     scrub_text(&tail(text, 64 * 1024), personal_values),
@@ -1439,14 +1439,14 @@ mod tests {
         .unwrap();
         assert!(
             !local.contains("alice")
-                && !local.contains("Warframe")
+                && !local.contains("Skyhaven")
                 && local.contains("\"no-frames\"")
         );
     }
     /// The real curl transport and payloads against a local service
     /// (`wrangler dev`), never the live one: only a loopback URL is accepted.
     #[test]
-    #[ignore = concat!("needs LIMEN_TEST_LOCAL_SERVICE=http://", "127.0.0.1:<port>/v1/events")]
+    #[ignore = "needs LIMEN_TEST_LOCAL_SERVICE, a loopback /v1/events URL"]
     fn local_service_accepts_summary_incident_and_rating() {
         use crate::incidents::{IncidentClass, IncidentDetail, IncidentEvent};
         let endpoint = std::env::var("LIMEN_TEST_LOCAL_SERVICE").unwrap();
@@ -1524,7 +1524,7 @@ mod tests {
             duration_ms: 9000,
             identity: SessionIdentity {
                 steam_app_id: Some(230_410),
-                executable_name: Some(concat!("/", "home/alice/Warframe.exe").into()),
+                executable_name: Some(concat!("/", "home/alice/Skyhaven.exe").into()),
                 executable_sha256: None,
                 process_role: "game".into(),
             },
@@ -1538,6 +1538,7 @@ mod tests {
             windows_exception: None,
             performance: Performance::default(),
             wsi: None,
+            load: None,
             unavailable: vec!["frame timestamps".into()],
         }
     }
@@ -1551,7 +1552,7 @@ mod tests {
             let text = String::from_utf8_lossy(body);
             assert!(
                 !text.contains("alice")
-                    && !text.contains("Warframe.exe")
+                    && !text.contains("Skyhaven.exe")
                     && !text.contains("started_unix")
             );
             if self.fail {

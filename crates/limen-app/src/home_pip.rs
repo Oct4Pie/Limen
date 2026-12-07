@@ -473,6 +473,10 @@ impl PictureInPicture {
         window.setFrame_display(saved.frame, true);
         // After the frame, so the guest never sees the small size.
         presentation.set_picture_in_picture(false);
+        // The style change drops key status; Limen stays the app in use.
+        NSApplication::sharedApplication(window.mtm()).activate();
+        window.makeKeyAndOrderFront(None);
+        let _ = window.makeFirstResponder(Some(presentation.view()));
         if saved.fullscreen || then_fullscreen {
             if let Err(error) = presentation.prepare_for_resize() {
                 eprintln!("could not keep Limen visible during resize: {error:#}");

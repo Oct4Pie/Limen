@@ -18,6 +18,7 @@ def basename(image):
 def publisher_helper(image):
     image = image.replace('\\', '/').lower()
     name = basename(image)
+    # Rockstar's launcher and Social Club's CrGpuMain owner are known by path.
     # Other publishers require the installation directory as well as the name;
     # a game's generic Launcher.exe must never be enough on its own.
     return (

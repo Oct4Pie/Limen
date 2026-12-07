@@ -51,8 +51,8 @@ pub enum PreparedDisk {
 
 /// Non-mutating state of the app-owned default disk file itself.
 ///
-/// Lease ownership and quarantine are intentionally not represented here;
-/// those belong to the shared disk-session contract.
+/// Lease ownership and quarantine are not represented here; those belong to the
+/// shared disk-session contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DefaultDiskFileState {
     Missing(PathBuf),
@@ -116,9 +116,9 @@ impl DiskStore {
 
     /// Return the runtime generation recorded for the default personal machine.
     ///
-    /// A disk without a record is deliberately an error rather than an
-    /// unreferenced machine: runtime retention must never delete the only
-    /// generation that might still be needed to inspect or migrate that disk.
+    /// A disk without a record is an error rather than an unreferenced machine:
+    /// runtime retention must never delete the only generation that might still
+    /// be needed to inspect or migrate that disk.
     ///
     /// # Errors
     /// Returns an error for malformed records or an existing disk with unknown

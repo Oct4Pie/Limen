@@ -69,8 +69,8 @@ pub(crate) fn darwin_user_cache() -> Option<PathBuf> {
 
 /// Replace this process with `server`, keeping the inherited descriptors,
 /// signal dispositions and mask exactly as libvirglrenderer left them.
-/// `std::process::Command` would reset SIGPIPE to its default, which the VMM
-/// child previously inherited as ignored.
+/// `std::process::Command` would reset SIGPIPE to its default; the server
+/// expects it ignored, as the VMM left it.
 pub(crate) fn exec(
     server: &std::path::Path,
     arguments: &[OsString],

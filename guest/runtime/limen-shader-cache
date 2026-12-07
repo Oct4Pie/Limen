@@ -764,7 +764,7 @@ def disable_steam_recorder(env):
 
     Without STEAM_FOSSILIZE_DUMP_PATH that implicit layer still records, to
     "fossilize.*" in the current directory: Proton's, the game's install
-    folder.
+    folder, including during pre-launch replays and probes.
     """
     env.pop('ENABLE_VK_LAYER_VALVE_steam_fossilize_1', None)
     env['DISABLE_VK_LAYER_VALVE_steam_fossilize_1'] = '1'
@@ -775,7 +775,7 @@ STRAY_BUCKET = re.compile(r'fossilize\.[0-9a-f]{16}')
 
 
 def remove_stray_steam_recordings(env):
-    """Delete recordings that layer left in the game folder before the fix.
+    """Delete recordings that layer left in the game folder.
 
     Only exact Fossilize names directly in this title's install folder, and
     bucket folders holding nothing but Fossilize's own files, are removed.
@@ -1758,8 +1758,9 @@ def replay(program, args):
               file=sys.stderr, flush=True)
     # Steam may queue several titles. Serialize replay jobs across processes;
     # each job then compiles on every guest CPU. The work is Metal compilation
-    # on the Mac, one pipeline per replay thread at a time, so two threads left
-    # the Mac's other cores idle. Keep the lock across exec.
+    # on the Mac, one pipeline per replay thread at a time, so two threads
+    # would leave the Mac's other cores idle.
+    # Keep the lock across exec.
     prepared_threads = os.environ.get('LIMEN_PREPARED_SHADER_THREADS')
     if prepared_threads is not None and prepared_threads not in ('1','2','3','4'):
         raise ValueError('prepared shader threads must be between 1 and 4')
@@ -1913,8 +1914,8 @@ def precompile_leased(appid, env):
     child_env.pop('LIMEN_FOSSILIZE_DEVICE_PROFILE', None)
     clear_device_capture(child_env)
     # A launch barrier, not a compile queue: replays of a played title should
-    # mostly hit the cache. If one keeps compiling, stop it at the budget and
-    # start the game; finished pipelines stay cached.
+    # mostly hit the cache. A large recording can keep compiling for minutes,
+    # so stop at the budget and start the game; finished pipelines stay cached.
     budget = replay_budget(env)
     deadline = time.monotonic() + budget
     for index, job in enumerate(jobs, 1):

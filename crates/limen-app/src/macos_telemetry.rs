@@ -773,6 +773,7 @@ impl AppDelegate {
                 windows_exception: None,
                 performance: Performance::default(),
                 wsi: None,
+                load: None,
                 unavailable: vec!["No session selected".into()],
             };
             return self.report_record(&record);

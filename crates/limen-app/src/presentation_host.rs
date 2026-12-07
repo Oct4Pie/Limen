@@ -433,8 +433,8 @@ impl PresentationView {
             |code| CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code),
         ) {
             // AppKit need not send keyDown for a system-owned Command chord.
-            // Use the same ordered cleanup as Control–Option, never merely
-            // change the capture flag and leave keys/buttons held in evdev.
+            // Use the same ordered cleanup as Control–Option, never just change
+            // the capture flag and leave keys/buttons held in evdev.
             trace_capture_release("command-escape-session-state");
             self.release_guest_focus();
         }
@@ -713,7 +713,8 @@ fn broker_hiccup(failing_since: &mut Option<std::time::Instant>, error: &str) ->
 /// A game's GPU timeout also fails other processes' in-flight Metal work,
 /// including this presentation copy, but the queue keeps working. Drop such
 /// frames; end the display only if presentation keeps failing (about half a
-/// second at 60 Hz).
+/// second at 60 Hz), for example after a game's
+/// `MTL_COMMAND_QUEUE_ERROR_TIMEOUT`.
 const MAX_CONSECUTIVE_FAILED_FRAMES: u64 = 30;
 
 struct DisplayEpoch {
@@ -797,6 +798,9 @@ pub(crate) struct HomePresentationHost {
     requested_refresh_hz: Cell<u16>,
     telemetry_started: Cell<Option<std::time::Instant>>,
     rate_warning: RefCell<Option<String>>,
+    /// The player asked for a rate or saw a rate notice; its outcome is
+    /// worth a notice too.
+    rate_notice_due: Cell<bool>,
     displayed: Arc<AtomicU64>,
     /// Guest frames committed to Home's layer, shown or not.
     submitted: Cell<u64>,
@@ -974,6 +978,7 @@ impl HomePresentationHost {
             requested_refresh_hz: Cell::new(display.refresh_hz),
             telemetry_started: Cell::new(None),
             rate_warning: RefCell::new(None),
+            rate_notice_due: Cell::new(false),
             displayed: Arc::default(),
             submitted: Cell::new(0),
             pacer: limen_app::frame_pacing::enabled(
@@ -1246,7 +1251,7 @@ impl HomePresentationHost {
         )
     }
 
-    // Infallible since broker hiccups retry; callers keep `?`.
+    // Infallible because broker hiccups retry; callers keep `?`.
     #[allow(clippy::unnecessary_wraps)]
     fn sync_guest_resize(&self) -> Result<()> {
         if self.picture_in_picture.get()
@@ -1450,7 +1455,7 @@ impl HomePresentationHost {
     }
 
     /// Publish only visibility transitions. The VMM skips presentation-only copies.
-    // Infallible since a failed send retries; callers keep `?`.
+    // Infallible because a failed send retries; callers keep `?`.
     #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn sync_host_visibility(&self) -> Result<bool> {
         let visible = self.window_visible();
@@ -1518,6 +1523,7 @@ impl HomePresentationHost {
         *self.guest_telemetry.borrow_mut() = limen_core::DisplayTelemetry::default();
         self.telemetry_started.set(Some(std::time::Instant::now()));
         self.rate_warning.borrow_mut().take();
+        self.rate_notice_due.set(false);
         let session_id = random_session_id()?;
         let client = PresentationClient::connect()
             .map_err(anyhow::Error::msg)
@@ -1659,7 +1665,12 @@ impl HomePresentationHost {
     /// switch.
     pub(crate) fn set_always_on_mac(&self, always: bool) -> bool {
         self.app_windows
-            .set_always(always, self.view.window().as_deref())
+            .switch_always(always, self.view.window().as_deref())
+    }
+
+    /// The App windows setting a menu switch changed, to save once.
+    pub(crate) fn take_switched_app_window_mode(&self) -> Option<limen_core::AppWindowMode> {
+        self.app_windows.take_switched_mode()
     }
 
     pub(crate) fn always_on_mac(&self) -> bool {
@@ -1733,6 +1744,7 @@ impl HomePresentationHost {
         self.guest_telemetry.borrow_mut().invalidate();
         self.telemetry_started.set(Some(std::time::Instant::now()));
         *self.rate_warning.borrow_mut() = Some(format!("Switching to {hz} Hz…"));
+        self.rate_notice_due.set(true);
         eprintln!("LIMEN_DISPLAY_RATE_PENDING:{hz} Hz");
         Ok(true)
     }
@@ -1744,6 +1756,7 @@ impl HomePresentationHost {
                 .borrow_mut()
                 .update(report.clone(), now);
         }
+        self.confirm_guest_mode(now);
         if self
             .telemetry_started
             .get()
@@ -1753,23 +1766,48 @@ impl HomePresentationHost {
         }
         let telemetry = self.guest_telemetry.borrow();
         let warning = telemetry.rate_warning(self.requested_refresh_hz.get(), now);
-        let notice = telemetry.rate_notice(self.requested_refresh_hz.get(), now);
+        let notice = telemetry.player_rate_notice(
+            self.requested_refresh_hz.get(),
+            now,
+            self.rate_notice_due.get(),
+        );
         drop(telemetry);
         if *self.rate_warning.borrow() != warning {
             if let Some(warning) = &warning {
                 eprintln!("LIMEN_DISPLAY_RATE_WARNING:{warning}");
-                *self.mode_warning.borrow_mut() = notice;
+                if notice.is_some() {
+                    self.rate_notice_due.set(true);
+                    *self.mode_warning.borrow_mut() = notice;
+                }
             } else {
                 eprintln!(
                     "LIMEN_DISPLAY_RATE_CONFIRMED:{} Hz guest and presenter target",
                     self.requested_refresh_hz.get()
                 );
-                *self.mode_warning.borrow_mut() = Some(format!(
-                    "Refresh rate set to {} Hz.",
-                    self.requested_refresh_hz.get()
-                ));
+                // Only an answer to a request or an earlier notice.
+                if self.rate_notice_due.replace(false) {
+                    *self.mode_warning.borrow_mut() = Some(format!(
+                        "Refresh rate set to {} Hz.",
+                        self.requested_refresh_hz.get()
+                    ));
+                }
             }
             *self.rate_warning.borrow_mut() = warning;
+        }
+    }
+
+    /// The guest compositor reports the requested mode: the request is done
+    /// even when no new frame follows (an idle desktop already at that size).
+    fn confirm_guest_mode(&self, now: std::time::Instant) {
+        let Some(mode) = self.guest_telemetry.borrow().mode(now) else {
+            return;
+        };
+        if let Some(session) = self.session.borrow_mut().as_mut()
+            && session.awaiting_mode_since.is_some()
+            && session.last_requested_size == mode
+        {
+            eprintln!("LIMEN_DISPLAY_MODE_CONFIRMED:{}x{}", mode.0, mode.1);
+            session.awaiting_mode_since = None;
         }
     }
 
@@ -2138,6 +2176,12 @@ impl HomePresentationHost {
     }
 
     fn report_resize_timeout(&self, session: &mut HomeSession) {
+        // A guest desktop that hasn't reported yet is still starting and
+        // takes the size when it is up; the wait starts then.
+        if session.awaiting_mode_since.is_some() && !self.guest_telemetry.borrow().has_reported() {
+            session.awaiting_mode_since = Some(std::time::Instant::now());
+            return;
+        }
         if session
             .awaiting_mode_since
             .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(5))
@@ -2626,9 +2670,9 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
         &display,
     )?;
     let launch = host.begin_session(&display, "background-refresh-check".into())?;
-    // Developer-tools probe: tools/check_guest_display.py hands this process
-    // the exact driver and library environment its disposable VMM needs, so
-    // the child inherits it on purpose. Product launches use VmLaunchPlan.
+    // Developer-tools probe: the caller hands this process the exact driver
+    // and library environment its disposable VMM needs, so the child inherits
+    // it on purpose. Product launches use VmLaunchPlan.
     let mut child_command = Command::new(&command[0]);
     child_command
         .args(&command[1..])

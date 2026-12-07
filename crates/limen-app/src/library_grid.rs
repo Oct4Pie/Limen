@@ -741,7 +741,7 @@ mod tests {
         ] {
             assert!(helper_program(name), "{name}");
         }
-        for name in ["Teeworlds", "Setup Wizard Simulator", "Redfall", "Warframe"] {
+        for name in ["Teeworlds", "Setup Wizard Simulator", "Redfall", "Skyhaven"] {
             assert!(!helper_program(name), "{name}");
         }
         let LibrarySnapshot::Reported(mut report) = snapshot() else {

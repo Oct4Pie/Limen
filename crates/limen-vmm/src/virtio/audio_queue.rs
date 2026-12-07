@@ -80,8 +80,8 @@ impl AudioSink for CoreAudioSink {
         if self.degraded.is_none()
             && let Err(error) = self.write_native(format, pcm)
         {
-            // An audio problem must never end the session. Continue silently
-            // until Limen restarts.
+            // An audio problem, such as a rejected AudioQueue buffer, must
+            // never end the session. Continue silently until Limen restarts.
             eprintln!("LIMEN_AUDIO_OUTPUT_FAILED:{error:#}; continuing without sound");
             let base = self.deadline.completed(self.native_completed_bytes());
             let bytes_per_second = u64::from(format.sample_rate)

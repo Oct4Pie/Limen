@@ -249,6 +249,8 @@ fn evaluate_stack<'a>(
     EvaluatedStack { decision, ranked }
 }
 
+// Qualification rejection policy receives the exact evidence views
+// alongside the request and candidate so each refusal remains explicit.
 #[allow(clippy::too_many_arguments)]
 fn append_qualification_rejections(
     stack: &GraphicsStack,
@@ -1509,6 +1511,9 @@ mod tests {
         request.installer_bitness = BTreeSet::from([ProcessBitness::X86]);
         let report =
             resolve_graphics_stack(&catalogue, &resolver_capabilities(), &request, &evidence);
+        // Qualification evidence without an x86 installer must not be reused
+        // just because the DXVK runtime has a matching i386 helper/installer
+        // path.
         assert!(report.selected.is_none());
         let dxvk = catalogue
             .stacks

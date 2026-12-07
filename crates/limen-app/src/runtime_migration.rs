@@ -483,6 +483,7 @@ const ROOTS: &[&str] = &[
     // Icons for running app_ids, outside any icon index (refresh keeps
     // directory times, so GTK would trust a stale /usr/share index).
     "/usr/local/share/icons",
+    // Their older location; refresh removes these from older disks.
     "/usr/share/icons/hicolor/scalable/apps/steamwebhelper.svg",
     "/usr/share/icons/hicolor/scalable/apps/LimenTerminal.svg",
     "/usr/share/icons/hicolor/scalable/apps/limen-apps.svg",
@@ -602,9 +603,8 @@ enum Entry {
     Symlink(PathBuf),
 }
 
-/// An inode's numeric owner, which `Entry` deliberately leaves out: a file
-/// whose bytes and mode are unchanged must not be rewritten just to correct
-/// its ownership.
+/// An inode's numeric owner, which `Entry` leaves out: a file whose bytes and
+/// mode are unchanged must not be rewritten just to correct its ownership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Owner {
     uid: u32,
@@ -1833,11 +1833,10 @@ fn update_runtime5(
     let backup_size = crate::machine_storage::new_backup_budget(disks, &original)?;
     // Each later extraction checks its own real size before writing, and
     // only the replacement payload is kept: the old runtime and the
-    // verification passes keep hashes. A fixed 2 x 8 GiB payload bound here
-    // asked an 8 GB Air for 22.6 GB. Without a seed index the unpacked seed
-    // must also fit; with one the seed is never unpacked, and the changed
-    // files are sized once they are known. Requiring the seed's 4.9 GB
-    // regardless stopped a 1 MB update at 5.7 GB free.
+    // verification passes keep hashes. A fixed payload bound would ask a
+    // small Mac for far more space than an update needs. Without a seed
+    // index the unpacked seed must also fit; with one the seed is never
+    // unpacked, and the changed files are sized once they are known.
     let seed_requirement = seed_size
         .checked_add(backup_size)
         .and_then(|n| n.checked_add(STAGING_FLOOR_BYTES))
@@ -2293,7 +2292,7 @@ mod tests {
         "home/limen/.local/share/Steam/config/loginusers.vdf",
         "home/limen/.local/share/Steam/steamapps/libraryfolders.vdf",
         "home/limen/.local/share/Steam/steamapps/appmanifest_230410.acf",
-        "home/limen/.local/share/Steam/steamapps/common/Warframe/game.dat",
+        "home/limen/.local/share/Steam/steamapps/common/Skyhaven/game.dat",
         "home/limen/.local/share/Steam/steamapps/compatdata/230410/pfx/user.reg",
         "home/limen/.local/share/Steam/userdata/123/230410/remote/save.dat",
         "var/lib/limen/steam/steamapps/appmanifest_570.acf",
@@ -2336,9 +2335,9 @@ mod tests {
                     fs::create_dir_all(file.parent().unwrap()).unwrap();
                     fs::write(file, version).unwrap();
                 }
-                // Refresh must add the missing codecs, not merely verify the
-                // /opt payload it already knows about. Keep unrelated system
-                // and package state different in the seed to catch overreach.
+                // Refresh must add the missing codecs, not just verify the /opt
+                // payload it already knows about. Keep unrelated system and
+                // package state different in the seed to catch overreach.
                 for name in ["var/lib/dpkg/status", "usr/lib/player-library.so"] {
                     let file = tree.join(name);
                     fs::create_dir_all(file.parent().unwrap()).unwrap();

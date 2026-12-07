@@ -53,13 +53,22 @@ mod helper {
     /// Home's process, from its bootstrap name `dev.limen.vm.windows.<pid>`.
     static HOME_PID: OnceLock<i32> = OnceLock::new();
 
-    /// Let Home come forward: macOS honours an app's own activation only
-    /// when the app in use yields to it.
+    /// Bring Home forward: macOS honours an app's own activation only when
+    /// the app in use yields to it, so yield and, while this app is in use,
+    /// activate Home from here. Home's own request then can't lose to
+    /// the app macOS would pick once this window closes.
     fn yield_to_home(mtm: MainThreadMarker) {
         if let Some(home) = HOME_PID.get().and_then(|pid| {
             objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(*pid)
         }) {
-            NSApplication::sharedApplication(mtm).yieldActivationToApplication(&home);
+            let app = NSApplication::sharedApplication(mtm);
+            app.yieldActivationToApplication(&home);
+            if app.isActive() {
+                home.activateFromApplication_options(
+                    &objc2_app_kit::NSRunningApplication::currentApplication(),
+                    objc2_app_kit::NSApplicationActivationOptions::empty(),
+                );
+            }
         }
     }
 
@@ -717,8 +726,8 @@ mod helper {
                 let Some(window) = state.windows.get_mut(&id) else {
                     return;
                 };
-                // A window opened while the player is in another Mac
-                // app doesn't take the keyboard.
+                // A window opened while another Mac app is active doesn't
+                // take the keyboard.
                 if window.kind == WindowKind::Popup || !(app.isActive() || window.activate) {
                     window.window.orderFront(None);
                 } else {

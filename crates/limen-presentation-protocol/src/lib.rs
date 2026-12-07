@@ -46,7 +46,7 @@ pub enum MessageBody {
         generation: u64,
         frame: FrameDescription,
     },
-    /// Home consumed or intentionally discarded a completed generation.
+    /// Home consumed or discarded a completed generation.
     FrameConsumed {
         session_id: String,
         slot: u8,

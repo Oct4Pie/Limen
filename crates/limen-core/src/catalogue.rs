@@ -22,7 +22,7 @@ pub struct GraphicsCatalogue {
     pub venus_descriptor_batch_apps: BTreeMap<String, bool>,
     #[serde(default)]
     pub venus_loader_trace: bool,
-    /// Pipeline policy; title entries replace this for private A/B checks.
+    /// Pipeline policy; a title entry can replace it for one game.
     #[serde(default)]
     pub presentation_defaults: PresentationPolicy,
     /// Private, restart-only qualification choices keyed by canonical Steam `AppID`.
@@ -35,10 +35,10 @@ pub struct GraphicsCatalogue {
     #[serde(default)]
     pub host_vulkan_lanes: BTreeMap<String, HostVulkanLaneDefinition>,
     /// Version-specific translator capability contracts used while qualifying
-    /// candidates. These are deliberately not stacks and therefore do not make
-    /// a candidate user-selectable. Exact artifact/pin identity still comes
-    /// from the runtime/build manifest; the key binds this requirement set to
-    /// the audited candidate revision.
+    /// candidates. These are not stacks and therefore do not make a candidate
+    /// user-selectable. Exact artifact/pin identity still comes from the
+    /// runtime/build manifest; the key binds this requirement set to the
+    /// audited candidate revision.
     #[serde(default)]
     pub qualification_contracts: BTreeMap<String, BackendRequirements>,
     pub stacks: Vec<GraphicsStack>,
@@ -253,8 +253,8 @@ impl GraphicsCatalogue {
     }
 
     /// Report installation/translator availability for every catalogue stack.
-    /// Title/API/bitness/Vulkan eligibility is intentionally handled by the
-    /// selection resolver, which has the full request and unprojected probe.
+    /// Title/API/bitness/Vulkan eligibility is handled by the selection
+    /// resolver, which has the full request and unprojected probe.
     #[must_use]
     pub fn availability(&self, capabilities: &RuntimeCapabilities) -> GraphicsCatalogueReport {
         let stacks =
@@ -513,7 +513,7 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub metal_capture: Option<bool>,
     /// Internal draw-count scheduling policy. App keys are exact Vulkan
-    /// application names; overrides allow matched per-game A/B checks.
+    /// application names; overrides apply to one game.
     #[serde(default)]
     pub indirect_count_vertex: Option<bool>,
     #[serde(default)]

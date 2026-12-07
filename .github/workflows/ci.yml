@@ -52,7 +52,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Workspace CPU tests
-        # This one test submits real Metal work and belongs to Quiet GPU qualification.
+        # This test submits real Metal work and needs an otherwise idle GPU.
         run: >-
           cargo test --workspace --locked --no-fail-fast --
           --skip embedded_presentation::tests::embedded_gpu_read_wait_requires_signal_and_survives_owner_drop
