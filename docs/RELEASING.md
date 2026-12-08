@@ -165,7 +165,9 @@ runtime input changed.
 Before the first build, prepare a reviewed tar.gz pinned by
 `LIMEN_RELEASE_INPUTS_SHA256`, served over HTTPS from `LIMEN_RELEASE_INPUTS_URL`
 or kept on the release Mac at the path in its runner `.env` as
-`LIMEN_RELEASE_INPUTS_FILE`. It contains:
+`LIMEN_RELEASE_INPUTS_FILE` with the variable
+`LIMEN_RELEASE_INPUTS_ON_RUNNER=true`; release planning then leaves the check
+to the release Mac's jobs, which run it before any build. It contains:
 
 ```text
 initramfs-limen

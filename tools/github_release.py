@@ -179,7 +179,12 @@ def plan(tag, output):
     releases = github_json(f"repos/{repository}/releases?per_page=100")
     if any(r["tag_name"] == tag for page in releases for r in page):
         raise ValueError("a release already exists for this immutable tag")
-    prepare_inputs()
+    if os.environ.get("LIMEN_RELEASE_INPUTS_ON_RUNNER") == "true":
+        # The release Mac checks its own copy before any build.
+        if not re.fullmatch(r"[0-9a-f]{64}", os.environ.get("LIMEN_RELEASE_INPUTS_SHA256", "")):
+            raise ValueError("missing release input hash: LIMEN_RELEASE_INPUTS_SHA256")
+    else:
+        prepare_inputs()
     previous = previous_runtime(repository, tag, os.environ["LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH"],
                                 os.environ["LIMEN_RUNTIME_MANIFEST_KEY_ID"])
     json_file(output, dict(info, reuse_tag=previous, runtime_changed=not bool(previous)))

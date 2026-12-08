@@ -1,4 +1,5 @@
 """Release policy, cache integrity and notarization command regressions."""
+import base64
 import hashlib
 import io
 import json
@@ -124,6 +125,34 @@ class ReleasePolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "alpha"):
                 release.plan("v0.2.0", Path(temporary) / "plan.json")
             network.assert_not_called()
+
+    def test_plan_leaves_runner_held_inputs_to_the_release_mac(self):
+        key = base64.b64encode(bytes(32)).decode()
+        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "example/limen",
+               "LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY": key, "LIMEN_UPDATE_PUBLIC_KEY": key,
+               "LIMEN_RUNTIME_MANIFEST_KEY_ID": "runtime", "LIMEN_UPDATE_KEY_ID": "update",
+               "LIMEN_CODESIGN_IDENTITY": "a" * 40, "LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH": "key"}
+        commit = SimpleNamespace(stdout="c" * 40)
+        for on_runner, sha, prepared, error in (("true", "b" * 64, False, None),
+                                                ("true", "", False, "LIMEN_RELEASE_INPUTS_SHA256"),
+                                                ("", "b" * 64, True, None)):
+            with self.subTest(on_runner=on_runner, sha=bool(sha)), \
+                 tempfile.TemporaryDirectory() as temporary, \
+                 patch.dict(os.environ, dict(env, LIMEN_RELEASE_INPUTS_ON_RUNNER=on_runner,
+                                             LIMEN_RELEASE_INPUTS_SHA256=sha)), \
+                 patch.object(release, "require_clean_checkout"), \
+                 patch.object(release, "run", return_value=commit), \
+                 patch.object(release, "github_json", return_value=[[]]), \
+                 patch.object(release, "previous_runtime", return_value=None), \
+                 patch.object(release, "prepare_inputs") as prepare:
+                output = Path(temporary) / "plan.json"
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        release.plan("v0.2.0-alpha.1", output)
+                else:
+                    release.plan("v0.2.0-alpha.1", output)
+                    self.assertTrue(json.loads(output.read_text())["runtime_changed"])
+                self.assertEqual(prepare.called, prepared)
 
     def test_component_key_reuses_unrelated_changes_but_tracks_source_pin(self):
         with patch.object(build, "runtime_inputs", return_value={"files": {
