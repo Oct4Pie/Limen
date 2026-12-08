@@ -96,6 +96,18 @@ jobs:
           python3 tools/github_release.py runtime-receipt build/github/runtime
           mv build/github/runtime.tar.zst build/github/runtime/runtime.tar.zst
           python3 tools/github_build.py space --minimum-gib 50
+      - name: Keep the media gate's evidence of a failed build
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: media-gate-evidence
+          path: |
+            build/github/assembled/runtime/media-regression.log
+            build/github/assembled/runtime/media-regression.*/**/*.json
+            build/github/assembled/runtime/media-regression.*/**/*.txt
+            build/github/assembled/runtime/media-regression.*/**/*.log
+          retention-days: 7
+          if-no-files-found: ignore
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: build/github/runtime/runtime.tar.zst
