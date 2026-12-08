@@ -697,7 +697,10 @@ def guest(collector, arguments):
     manifest = tomllib.loads(manifest_path.read_text())
     embedded = {"memory-guard": "usr/share/doc/earlyoom/limen", "dependencies": "opt/limen/dependencies",
                 "media-client-probe": "opt/limen/media/vendor",
-                "frame-limiter": "opt/limen/frame-limiter"}
+                "frame-limiter": "opt/limen/frame-limiter",
+                # Debian's builds: notices from their packages, sources in the Debian set.
+                "proton-xkbregistry": "opt/limen/proton/files/share/doc/libxkbregistry0",
+                "xwayland": "usr/share/doc/xwayland"}
     for name, record in manifest["components"].items():
         artifacts = [item["path"] for item in record.get("artifacts", [])]
         if name in embedded:
@@ -901,6 +904,9 @@ def main():
     else:
         kernel(collector, args)
     data = collector.finish(args.kind)
+    for gap in data["gaps"]:
+        if gap["blocking"] and not args.allow_incomplete:
+            print(f"notice gap: {gap['component']}: {gap['kind']}: {gap['detail']}", file=sys.stderr)
     print(json.dumps(dict(components=len(data["components"]), gaps=len(data["gaps"]),
                           notices_complete=data["notices_complete"],
                           corresponding_source_delivery_complete=False)))

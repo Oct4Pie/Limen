@@ -112,13 +112,6 @@
       "repository": "https://github.com/ValveSoftware/Proton",
       "submodules": true
     },
-    "proton-xkbregistry": {
-      "sources": [
-        "build/upstream/libxkbcommon-1.7.0"
-      ],
-      "repository": "https://github.com/xkbcommon/libxkbcommon",
-      "submodules": false
-    },
     "fex-linux": {
       "sources": [
         "build/upstream/fex",
@@ -133,12 +126,12 @@
       "submodules": false
     },
     "proton-media-plugins": {
-      "sources": ["build/upstream/proton/gstreamer"],
+      "sources": ["build/upstream/proton/gstreamer", "build/upstream/proton-exp11-candidate/gstreamer"],
       "repository": "https://github.com/ValveSoftware/gstreamer",
       "submodules": false
     },
     "system-media-asf": {
-      "sources": ["build/upstream/proton/gstreamer"],
+      "sources": ["build/upstream/proton/gstreamer", "build/upstream/proton-exp11-candidate/gstreamer"],
       "repository": "https://github.com/ValveSoftware/gstreamer",
       "submodules": false
     },
