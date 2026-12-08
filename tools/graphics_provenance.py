@@ -13,10 +13,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import posixpath
 import re
 import subprocess
+import sys
 import tempfile
 import tomllib
 
@@ -318,11 +320,22 @@ def resolve_seed_path(debugfs: Path, seed: Path, guest: str) -> str:
     raise ValueError(f'too many symbolic links in guest graphics artifact: {guest}')
 
 
+def seed_debugfs() -> Path:
+    """The runtime builder's e2fsprogs, else the app's bundled tools."""
+    prefix = os.environ.get('LIMEN_E2FSPROGS_PREFIX')
+    if prefix:
+        return Path(prefix) / 'sbin/debugfs'
+    bundled = ROOT / 'build/runtime/ext4-tools/dev-bin/debugfs'
+    if bundled.is_file():
+        return bundled
+    return Path('/usr/sbin/debugfs' if sys.platform == 'linux' else '/opt/homebrew/opt/e2fsprogs/sbin/debugfs')
+
+
 def guest_seed(seed: Path) -> dict:
     # Read-only, offline, and small: extract only the signed manifest and its
     # graphics artifacts, not another full disk. The package gate separately
     # verifies the signature and complete desktop/runtime closure.
-    debugfs = ROOT / 'build/runtime/ext4-tools/dev-bin/debugfs'
+    debugfs = seed_debugfs()
     with tempfile.TemporaryDirectory(prefix='limen-graphics-') as directory:
         stage = Path(directory)
         manifest = stage / 'usr/local/share/limen/runtime-manifest.toml'
