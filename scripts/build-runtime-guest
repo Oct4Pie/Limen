@@ -1382,7 +1382,8 @@ install -m 0644 "$project_dir/guest/runtime/tint2rc" \
     "$stage/etc/xdg/tint2/limen.tint2rc"
 install -m 0644 "$project_dir/guest/runtime/asound.conf" \
     "$stage/etc/asound.conf"
-install -D -m 0644 "$project_dir/guest/runtime/limen-libinput.quirks" \
+install -d "$stage/etc/libinput"
+install -m 0644 "$project_dir/guest/runtime/limen-libinput.quirks" \
     "$stage/etc/libinput/local-overrides.quirks"
 install -d "$stage/etc/pipewire/pipewire.conf.d" "$stage/etc/wireplumber/wireplumber.conf.d"
 install -m 0644 "$project_dir/guest/runtime/pipewire-limen.conf" \
