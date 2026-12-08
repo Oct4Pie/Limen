@@ -89,6 +89,7 @@ def neutral_lock(text):
 
 def guest_locks(root):
     """Normalize only build records before the guest manifest hashes them."""
+    rewritten = {}
     for path in sorted((root / "opt/limen").rglob("*")):
         if path.is_file() and path.name in {"build.lock", "pe32.build.lock", "build.json"}:
             text = path.read_text()
@@ -98,11 +99,25 @@ def guest_locks(root):
                 clean = neutral_lock(text)
                 if not re.search(r"^source_build_record_sha256=", clean, re.MULTILINE):
                     clean += "source_build_record_sha256=" + hashlib.sha256(text.encode()).hexdigest() + "\n"
-                path.write_text(clean)
             else:
                 clean = provenance(record)
                 clean.setdefault("source_build_record_sha256", hashlib.sha256(text.encode()).hexdigest())
-                path.write_text(neutral_lock(json.dumps(clean, indent=2)))
+                clean = neutral_lock(json.dumps(clean, indent=2))
+            path.write_text(clean)
+            rewritten[path.resolve()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    # Checksum lists that cover a rewritten record must name its new bytes.
+    for listing in sorted((root / "opt/limen").rglob("artifacts.sha256")):
+        lines, changed = [], False
+        for line in listing.read_text().splitlines():
+            digest, sep, name = line.partition("  ")
+            for base in (listing.parent, root):
+                target = (base / name).resolve() if sep else None
+                if target in rewritten and digest != rewritten[target]:
+                    line, changed = rewritten[target] + sep + name, True
+                    break
+            lines.append(line)
+        if changed:
+            listing.write_text("\n".join(lines) + "\n")
 
 
 def main():
