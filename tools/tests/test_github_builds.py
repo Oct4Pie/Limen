@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tarfile
 import tempfile
 from types import SimpleNamespace
@@ -326,7 +327,8 @@ class PrivateSdkTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=False), \
                  patch.object(macos, "location", return_value=root / "work"), \
                  patch.object(macos.msc_sdk, "verify") as verify, \
-                 patch.object(macos, "fetch") as fetch:
+                 patch.object(macos, "fetch") as fetch, \
+                 patch.object(macos, "run", side_effect=lambda *a: shutil.copytree(a[-2], a[-1])):
                 os.environ.pop("LIMEN_RELEASE_RUNNER", None)
                 with self.assertRaises(ValueError):
                     macos.sdk()
