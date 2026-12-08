@@ -187,6 +187,29 @@ class ReleasePolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "corresponding-source"):
                     release.prepare_inputs()
 
+    def test_runner_release_inputs_file_is_hash_checked_and_runner_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / "input.tar.gz"
+            with tarfile.open(archive, "w:gz") as output:
+                info = tarfile.TarInfo("source-delivery.json")
+                body = json.dumps({"schema_version": 1,
+                                   "corresponding_source_delivery_complete": False}).encode()
+                info.size = len(body)
+                output.addfile(info, io.BytesIO(body))
+            for runner, sha, error in (("0", build.digest(archive), "only read on the release Mac"),
+                                       ("1", "0" * 64, "checksum mismatch"),
+                                       ("1", build.digest(archive), "corresponding-source")):
+                with self.subTest(runner=runner, sha=sha[:4]), \
+                     patch.object(release, "CACHE", root / f"cache-{runner}-{sha[:4]}"), \
+                     patch.object(release, "fetch") as fetch, \
+                     patch.dict(os.environ, {"LIMEN_RELEASE_INPUTS_FILE": str(archive),
+                                             "LIMEN_RELEASE_RUNNER": runner,
+                                             "LIMEN_RELEASE_INPUTS_SHA256": sha}):
+                    with self.assertRaisesRegex(ValueError, error):
+                        release.prepare_inputs()
+                    fetch.assert_not_called()
+
     def test_workflows_are_pinned_and_isolate_releases(self):
         source = (ROOT / ".github/workflows/ci.yml").read_text()
         workflow = (ROOT / ".github/workflows/release.yml").read_text()

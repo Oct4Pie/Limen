@@ -6,6 +6,13 @@ project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 source_dir="$project_dir/build/upstream/virtio-win-mesa"
 host_protocol="$project_dir/build/upstream/virglrenderer/src/neptune/neptune-protocol"
 guest_protocol="$source_dir/src/virtio/neptune/neptune-protocol"
+# The host renderer source build-venus-host builds; only its protocol
+# headers are read here, and they must equal the guest's.
+if test ! -d "$project_dir/build/upstream/virglrenderer/.git"; then
+    host_revision=$(sed -n 's/^revision=//p' "$project_dir/scripts/build-venus-host")
+    git clone -q https://github.com/utmapp/virglrenderer "$project_dir/build/upstream/virglrenderer"
+    git -C "$project_dir/build/upstream/virglrenderer" -c advice.detachedHead=false checkout -q "$host_revision"
+fi
 build_dir=${LIMEN_NEPTUNE_BUILD_DIR:-"$project_dir/build/build/neptune-arm64ec"}
 patched_source_dir="$build_dir/source"
 meson_build_dir="$build_dir/meson"

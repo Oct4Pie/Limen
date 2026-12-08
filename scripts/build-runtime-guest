@@ -4,7 +4,11 @@ set -eu
 # CI restores only hash-verified component archives from this release's jobs.
 # Local builds keep the existing build-and-verify path.
 build_component() {
-    if test "${LIMEN_RUNTIME_COMPONENTS_PREPARED:-0}" != 1; then "$@"; fi
+    if test "${LIMEN_RUNTIME_COMPONENTS_PREPARED:-0}" != 1; then
+        eval "component=\${$#}"
+        printf '== %s %s\n' "$(date +%T)" "${component##*/}"
+        "$@"
+    fi
 }
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
@@ -210,14 +214,9 @@ done
 if test "${LIMEN_RUNTIME_COMPONENTS_PREPARED:-0}" = 1; then
     python3 "$project_dir/tools/github_build.py" verify-components
 fi
-if test "$runtime_variant" = fex-2610-candidate || test "$proton_profile" = exp11-candidate; then
-    if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-proton-guest"; fi
-fi
-build_component "$project_dir/scripts/build-fex-guest"
-if test -z "$neptune_frozen"; then build_component "$project_dir/scripts/build-neptune-guest"; fi
 reuse_mesa=${LIMEN_RUNTIME_REUSE_MESA:-0}
 case "$reuse_mesa" in
-    0) LIMEN_VENUS_DESKTOP_WSI="$desktop_zink" LIMEN_VENUS_VARIANT="$venus_variant" build_component "$project_dir/scripts/build-venus-guest" ;;
+    0) ;;
     1)
         test "$runtime_variant" = mesa-26.2-stable || {
             echo 'Mesa reuse is limited to the explicit stable candidate' >&2; exit 2
@@ -277,11 +276,6 @@ case "$reuse_mesa" in
         ;;
     *) echo 'LIMEN_RUNTIME_REUSE_MESA must be 0 or 1' >&2; exit 2 ;;
 esac
-build_component "$project_dir/scripts/build-d3d11-smoke"
-build_component "$project_dir/scripts/build-d3d12-smoke"
-build_component "$project_dir/scripts/build-device-smoke"
-build_component "$project_dir/scripts/build-legacy-compat"
-if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-proton-guest"; fi
 media_runtime="$project_dir/build/runtime/proton-media-4.4.8"
 media_plugins="$project_dir/build/runtime/proton-media-plugins"
 media_wine="$project_dir/build/runtime/proton-media-wine"
@@ -304,22 +298,62 @@ if test -n "$media_frozen"; then
     media_runtime="$media_frozen/ffmpeg"
     media_plugins="$media_frozen/plugins"
     media_wine="$media_frozen/wine"
-else
-    build_component "$project_dir/scripts/build-proton-media"
-    build_component "$project_dir/scripts/build-proton-media-plugins"
-    build_component "$project_dir/scripts/build-proton-media-wine"
 fi
-build_component "$project_dir/scripts/build-media-probes"
-build_component "$project_dir/scripts/build-native-media"
-build_component "$project_dir/scripts/build-native-media-probes"
+# Three independent chains: Proton and what reads its tree, Mesa, and the
+# rest. LIMEN_RUNTIME_COMPONENT_LANES=1 runs them side by side.
+proton_lane() {
+    if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-proton-guest"; fi
+    # exp11 and fex-2610 FEX builds clone the FEX gitlink of that Proton.
+    build_component "$project_dir/scripts/build-fex-guest"
+    if test -z "$media_frozen"; then
+        build_component "$project_dir/scripts/build-proton-media"
+        build_component "$project_dir/scripts/build-proton-media-plugins"
+        build_component "$project_dir/scripts/build-proton-media-wine"
+    fi
+    build_component "$project_dir/scripts/build-native-media"
+    build_component "$project_dir/scripts/build-native-media-probes"
+}
+mesa_lane() {
+    test "$reuse_mesa" = 0 || return 0
+    LIMEN_VENUS_DESKTOP_WSI="$desktop_zink" LIMEN_VENUS_VARIANT="$venus_variant" build_component "$project_dir/scripts/build-venus-guest"
+    LIMEN_ZINK_DESKTOP="$desktop_zink" LIMEN_ZINK_DESKTOP_SHADOW="$desktop_zink" build_component "$project_dir/scripts/build-zink-guest"
+}
+tools_lane() {
+    if test -z "$neptune_frozen"; then build_component "$project_dir/scripts/build-neptune-guest"; fi
+    build_component "$project_dir/scripts/build-d3d11-smoke"
+    build_component "$project_dir/scripts/build-d3d12-smoke"
+    build_component "$project_dir/scripts/build-device-smoke"
+    build_component "$project_dir/scripts/build-legacy-compat"
+    build_component "$project_dir/scripts/build-media-probes"
+}
+run_lanes() {
+    case "${LIMEN_RUNTIME_COMPONENT_LANES:-0}" in
+        0) for lane in "$@"; do "$lane"; done; return 0 ;;
+        1) ;;
+        *) echo 'LIMEN_RUNTIME_COMPONENT_LANES must be 0 or 1' >&2; exit 2 ;;
+    esac
+    lane_logs=$(mktemp -d "${TMPDIR:-/tmp}/limen-component-lanes.XXXXXX")
+    lane_pids=
+    for lane in "$@"; do
+        ( "$lane" ) > "$lane_logs/$lane.log" 2>&1 &
+        lane_pids="$lane_pids $!:$lane"
+    done
+    lanes_failed=
+    for entry in $lane_pids; do
+        wait "${entry%%:*}" || lanes_failed="$lanes_failed ${entry#*:}"
+    done
+    for lane in "$@"; do cat "$lane_logs/$lane.log"; done
+    rm -rf "$lane_logs"
+    test -z "$lanes_failed" || { printf '%s\n' "component lanes failed:$lanes_failed" >&2; exit 1; }
+}
+run_lanes proton_lane mesa_lane tools_lane
 # The media gate uses the same pinned, public client snapshot on every rebuild.
 # It stays out of the guest seed; first-use delivery remains unchanged.
 mkdir -p "$runtime_dir"
 "$project_dir/scripts/stage-steam-arm64" > "$runtime_dir/steam-media-probe-stage.log" 2>&1
-build_component "$project_dir/scripts/build-dxvk-compat"
-if test "$reuse_mesa" = 0; then
-    LIMEN_ZINK_DESKTOP="$desktop_zink" LIMEN_ZINK_DESKTOP_SHADOW="$desktop_zink" build_component "$project_dir/scripts/build-zink-guest"
-fi
+# Alone: its compile fails above about 6 jobs (#pragma once misses under load).
+build_component /usr/bin/env LIMEN_BUILD_JOBS="${LIMEN_DXVK_COMPAT_JOBS:-${LIMEN_BUILD_JOBS:-2}}" \
+    "$project_dir/scripts/build-dxvk-compat"
 python3 "$project_dir/tools/steam_arm64_stage.py" \
     --lock "$project_dir/config/steam-client-linuxarm64.lock.toml" verify-manifest \
     --manifest "$project_dir/config/steam-client-linuxarm64.manifest.vdf"

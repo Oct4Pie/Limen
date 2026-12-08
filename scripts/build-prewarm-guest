@@ -1,8 +1,32 @@
 #!/bin/sh
+# Builds the prewarm tools into build/runtime/prewarm for a later assembly
+# with LIMEN_RUNTIME_PREWARM_ROOT. The builder checks every source pin.
 set -eu
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 image=limen-release-prewarm:arm64
+fossilize="$project_dir/build/upstream/fossilize"
+headers="$project_dir/build/upstream/vulkan-headers"
+headers_revision=e3b1eec08173d6b825cd3ac88c885a63b621504a
+fossilize_revision=$(cd "$project_dir/tools" && python3 -B -c 'import msc_runtime_profile as r; print(r.REVISION)')
+fetch() {
+    test -d "$1/.git" && return 0
+    git init -q "$1"
+    git -C "$1" fetch -q --depth 1 "$2" "$3"
+    git -C "$1" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+}
+fetch "$fossilize" https://github.com/ValveSoftware/Fossilize "$fossilize_revision"
+git -C "$fossilize" submodule update -q --init --depth 1 -- \
+    cli/SPIRV-Cross cli/SPIRV-Headers cli/SPIRV-Tools cli/dirent cli/volk rapidjson
+fetch "$headers" https://github.com/KhronosGroup/Vulkan-Headers.git "$headers_revision"
+
 docker build --platform linux/arm64 --file "$project_dir/tools/fex-builder.Dockerfile" --tag "$image" "$project_dir/tools"
 prewarm_builder_id=$(docker image inspect "$image" --format '{{.Id}}')
+mkdir -p "$project_dir/build/results"
+work=$(mktemp -d "$project_dir/build/results/prewarm-guest-XXXXXX")
 python3 "$project_dir/tools/build_prewarm_guest.py" --image "$prewarm_builder_id" \
-    --output "$project_dir/build/runtime/prewarm" --jobs "${LIMEN_BUILD_JOBS:-2}"
+    --output "$work/component" --jobs "${LIMEN_BUILD_JOBS:-2}"
+rm -rf "$project_dir/build/runtime/prewarm"
+mkdir -p "$project_dir/build/runtime"
+mv "$work/component" "$project_dir/build/runtime/prewarm"
+rm -rf "$work"
+python3 -B "$project_dir/tools/build_prewarm_guest.py" --validate-package "$project_dir/build/runtime/prewarm"

@@ -174,6 +174,95 @@ def collect_source(collector, origin, commit, source):
     return paths
 
 
+LOCATOR_KEYS = frozenset({"path", "aports_directory", "aports_listing"})
+RECIPES = ("scripts/build-runtime-initrd", "scripts/lib/build-initrd",
+           "scripts/build-bootstrap-guest", "scripts/fetch-alpine-bootstrap")
+
+
+def public_inputs(value):
+    """Preparation record with local file locators reduced to build/input/<name>.
+
+    Hashes and URLs identify the inputs; where they sat on the preparing machine
+    does not belong in a published inventory.
+    """
+    if isinstance(value, dict):
+        return {key: ("build/input/" + PurePosixPath(Path(item).as_posix()).name
+                      if key in LOCATOR_KEYS and isinstance(item, str) else public_inputs(item))
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [public_inputs(item) for item in value]
+    return value
+
+
+def snapshot_recipes(output, root):
+    """Copy the initrd recipes from `root`, e.g. the release's public source tree."""
+    for relative in RECIPES:
+        target = output / "recipes/limen" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((root / relative).read_bytes())
+
+
+def write_inventory(output, data, local_roots):
+    encoded = json.dumps(data, indent=2)
+    for root in local_roots:
+        if str(root) in encoded:
+            raise ValueError("inventory names a local path")
+    (output / "inventory.json").write_text(encoded + "\n")
+
+
+def kernel_settings(data):
+    settings = {}
+    for line in data.decode().splitlines():
+        match = re.fullmatch(r"(CONFIG_\w+)=(.*)", line) or re.fullmatch(r"# (CONFIG_\w+) is not set", line)
+        if match:
+            settings[match[1]] = match[2] if match.lastindex == 2 else "n"
+    return settings
+
+
+def kernel_packaging(collector, record, modloop_sha256, releases):
+    """Bind modloop modules to one aports linux-<flavor> packaging state.
+
+    Kernel APKs are absent from Alpine's release media and removed from the
+    mirrors once superseded. The release image instead carries the build's own
+    configuration beside the identical modloop; pkgver/pkgrel name one state.
+    """
+    image = Path(record["release_image"]["path"])
+    if digest(image) != record["release_image"]["sha256"]:
+        raise ValueError("Alpine release image differs from its recorded identity")
+    def member(name):
+        return subprocess.check_output(["7z", "x", "-so", str(image), name], stderr=subprocess.PIPE)
+    flavor, arch = record["flavor"], record["arch"]
+    safe_name(flavor)
+    safe_name(arch)
+    if hashlib.sha256(member(f"boot/modloop-{flavor}")).hexdigest() != modloop_sha256:
+        raise ValueError("release image modloop differs from the selected modloop")
+    directory = Path(record["aports_directory"])
+    recipe = (directory / "APKBUILD").read_text()
+    pkgver = re.search(r"^pkgver=(\S+)$", recipe, re.M)[1]
+    pkgrel = re.search(r"^pkgrel=(\d+)$", recipe, re.M)[1]
+    release = f"{pkgver}-{pkgrel}-{flavor}"
+    if releases != [release]:
+        raise ValueError("initrd module release differs from the pinned kernel packaging")
+    config = member(f"boot/config-{release}")
+    built = kernel_settings(config)
+    for key, value in kernel_settings((directory / f"{flavor}.{arch}.config").read_bytes()).items():
+        if built.get(key, "n") != value:
+            raise ValueError("released kernel configuration differs from the pinned recipe: " + key)
+    notices = collect_source(collector, record["origin"], record["aports_commit"], record)
+    for item in record.get("source_patches", []):
+        path = Path(item["path"])
+        if not re.search(r"^" + re.escape(item["sha512"]) + r"  " + re.escape(path.name) + r"$", recipe, re.M):
+            raise ValueError("kernel patch digest is not in the pinned APKBUILD")
+        if hashlib.sha512(path.read_bytes()).hexdigest() != item["sha512"]:
+            raise ValueError("kernel patch differs from its pinned APKBUILD")
+    target = collector.output / "build-records/kernel" / f"config-{release}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(config)
+    return notices, dict(aports_commit=record["aports_commit"], origin=record["origin"],
+                         flavor=flavor, release=release, release_image=public_inputs(record["release_image"]),
+                         config=dict(artifact(config, str(target.relative_to(collector.output)))))
+
+
 def collect(arguments):
     image = read_newc(arguments.image)
     if digest(arguments.base_initrd) != arguments.base_sha256:
@@ -212,7 +301,7 @@ def collect(arguments):
         collector.components.append(dict(id=origin, version=rows[0]["pkgver"],
             source_repository="https://gitlab.alpinelinux.org/alpine/aports",
             source_revision=commit, notices=notices, packages=records,
-            source_preparation=sources.get(origin), source_delivery="local inputs prepared; not delivered"))
+            source_preparation=public_inputs(sources.get(origin)), source_delivery="local inputs prepared; not delivered"))
     modules = {name: data for name, data in regular.items() if name.startswith("usr/lib/modules/")}
     def match_module(item):
         name, data = item
@@ -224,14 +313,24 @@ def collect(arguments):
         return artifact(data, name)
     with ThreadPoolExecutor(max_workers=4) as pool:
         module_records = list(pool.map(match_module, modules.items()))
-    kernel_notices = collector.tar_notices("alpine-linux-modules", arguments.linux_source)
-    collector.components.append(dict(id="alpine-linux-modules", notices=kernel_notices,
-        version=sorted({PurePosixPath(name).parts[3] for name in modules}),
-        source_archive=arguments.linux_source.name, artifacts=module_records,
-        binary_origin=dict(path=arguments.modloop.name, sha256=arguments.modloop_sha256),
-        source_delivery="upstream Linux archive prepared; exact Alpine packaging revision remains unconfirmed"))
-    collector.gap("alpine-linux-modules", "matching_alpine_kernel_packaging_unconfirmed",
-                  "Module bytes match the pinned Alpine modloop, but its exact APK packaging/config/patch provenance has not been established.")
+    releases = sorted({PurePosixPath(name).parts[3] for name in modules})
+    kernel = json.loads(arguments.source_inputs.read_text()).get("kernel")
+    row = dict(id="alpine-linux-modules", version=releases, artifacts=module_records,
+               binary_origin=dict(path=arguments.modloop.name, sha256=arguments.modloop_sha256))
+    if kernel:
+        row["notices"], row["packaging"] = kernel_packaging(collector, kernel, arguments.modloop_sha256, releases)
+        row.update(source_repository="https://gitlab.alpinelinux.org/alpine/aports",
+                   source_revision=kernel["aports_commit"], source_preparation=public_inputs(kernel),
+                   source_delivery="local inputs prepared; not delivered")
+    elif arguments.linux_source:
+        row.update(notices=collector.tar_notices("alpine-linux-modules", arguments.linux_source),
+                   source_archive=arguments.linux_source.name,
+                   source_delivery="upstream Linux archive prepared; exact Alpine packaging revision remains unconfirmed")
+        collector.gap("alpine-linux-modules", "matching_alpine_kernel_packaging_unconfirmed",
+                      "Module bytes match the pinned Alpine modloop, but its exact APK packaging/config/patch provenance has not been established.")
+    else:
+        raise ValueError("kernel modules need --linux-source or a kernel packaging record")
+    collector.components.append(row)
     matched.update(modules)
     local = b"#!/bin/sh\necho LIMEN_DIRECT_BOOT_OK\nexec /bin/sh\n"
     if regular.get("direct-init") == local:
@@ -260,22 +359,17 @@ def collect(arguments):
         if not stat.S_ISREG(member["mode"]) and not stat.S_ISDIR(member["mode"]):
             if original.get(name) != member:
                 collector.gap("alpine-initramfs", "changed_special_member", name)
-    for relative in ("scripts/build-bootstrap-guest", "scripts/fetch-alpine-bootstrap"):
-        target = collector.output / "recipes/limen" / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((arguments.project / relative).read_bytes())
+    snapshot_recipes(collector.output, arguments.recipe_root or arguments.project)
     data = collector.finish("alpine-initrd")
     data["artifacts"] = [dict(path="initrd/initramfs-limen", size=arguments.image.stat().st_size,
                               sha256=digest(arguments.image))]
     data["original_initrd"] = dict(path=arguments.base_initrd.name, sha256=arguments.base_sha256)
-    data["recipe_snapshot_status"] = "current snapshot only; selected initrd lacks later GPU-module additions"
+    data["recipe_snapshot_status"] = "current recipe snapshot; base_delta records the actual change from the original initrd"
     data["base_delta"] = dict(
         added=sorted(image.keys() - original.keys()),
         removed=sorted(original.keys() - image.keys()),
         changed=sorted(name for name in image.keys() & original.keys() if image[name] != original[name]))
-    # Local paths are preparation locators, not public corresponding-source URLs.
-    encoded = json.dumps(data, indent=2).replace(str(arguments.project.resolve()), "$PROJECT")
-    (arguments.output / "inventory.json").write_text(encoded + "\n")
+    write_inventory(arguments.output, data, {str(arguments.project.resolve()), str(Path.home())})
     return data
 
 
@@ -288,9 +382,11 @@ def main():
     parser.add_argument("--base-sha256", required=True)
     parser.add_argument("--modloop", type=Path, required=True)
     parser.add_argument("--modloop-sha256", required=True)
-    parser.add_argument("--linux-source", type=Path, required=True)
+    parser.add_argument("--linux-source", type=Path)
     parser.add_argument("--apks", type=Path, required=True)
     parser.add_argument("--source-inputs", type=Path, required=True)
+    parser.add_argument("--recipe-root", type=Path,
+                        help="tree to copy the initrd recipes from, such as the release's public source tree")
     parser.add_argument("--allow-incomplete", action="store_true")
     args = parser.parse_args()
     data = collect(args)

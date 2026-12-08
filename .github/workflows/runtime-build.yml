@@ -12,8 +12,6 @@ permissions:
   contents: read
 env:
   EXPECTED_RUNTIME_INPUT_HASH: ${{ inputs.input-hash }}
-  # Six jobs: the DXVK compatibility build fails at higher parallelism.
-  LIMEN_BUILD_JOBS: '6'
   CARGO_TARGET_DIR: ${{ github.workspace }}/build/cargo-target
   LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY: ${{ vars.LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY }}
   LIMEN_RUNTIME_MANIFEST_KEY_ID: ${{ vars.LIMEN_RUNTIME_MANIFEST_KEY_ID }}
@@ -48,6 +46,9 @@ jobs:
           docker info --format '{{.OSType}}/{{.Architecture}}'
           python3 tools/github_build.py space --minimum-gib 250
           python3 tools/github_build.py check-inputs
+          # Proton checks for GNU make; its DLL audits use llvm@15's llvm-readobj.
+          brew install make
+          python3 tools/github_macos.py toolchains
       - name: Prepare release inputs and public trust
         run: |
           python3 tools/github_release.py prepare-inputs
@@ -55,13 +56,21 @@ jobs:
           echo "LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH=$RUNNER_TEMP/runtime-public-key" >> "$GITHUB_ENV"
           echo "LIMEN_E2FSPROGS_PREFIX=$(brew --prefix e2fsprogs)" >> "$GITHUB_ENV"
       - name: Build Linux components
+        env:
+          # Every CPU of Docker's VM; the DXVK compatibility build fails above 6.
+          LIMEN_BUILD_JOBS: '14'
+          LIMEN_DXVK_COMPAT_JOBS: '6'
+          LIMEN_RUNTIME_COMPONENT_LANES: '1'
         run: |
+          python3 tools/release_runner_cache.py restore
           scripts/build-linux-4k
           scripts/build-prewarm-guest
           LIMEN_RUNTIME_COMPONENTS_ONLY=1 scripts/build-runtime-guest
+          python3 tools/release_runner_cache.py save
           python3 tools/github_build.py space --minimum-gib 100
       - name: Assemble and sign the native ARM64 guest
         env:
+          LIMEN_BUILD_JOBS: '14'
           LIMEN_RUNTIME_MANIFEST_SIGNING_KEY: ${{ secrets.LIMEN_RUNTIME_MANIFEST_SIGNING_KEY }}
         run: |
           export LIMEN_RUNTIME_PREWARM_ROOT="$GITHUB_WORKSPACE/build/runtime/prewarm"

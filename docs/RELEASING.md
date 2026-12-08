@@ -101,15 +101,17 @@ runner: no personal files, keys or signed-in accounts. Prepare that account:
 
 - Xcode 27.0 selected with `xcode-select -s`, its licence accepted and first
   launch completed; `xcrun --show-sdk-version` must print `27.0`.
-- Homebrew at `/opt/homebrew` with `colima docker docker-buildx e2fsprogs` and
-  the formulae the app job installs.
+- Homebrew at `/opt/homebrew` with `colima docker docker-buildx e2fsprogs make`
+  and the formulae the app job installs. Both jobs install the pinned LLVM
+  formulae with `tools/github_macos.py toolchains`.
 - Rust 1.98.1 through rustup, with the `aarch64-unknown-linux-musl` target,
   and Python 3.14 first on `PATH`.
 - The reviewed lz4 1.10.0 and zstd 1.5.7_1 kegs in one directory. The app
   bundles them and checks their hashes.
-- A Colima ARM64 `vz` VM with at least 12 CPUs, 24 GiB memory and a 400 GiB
-  disk, using Docker as its runtime. The Debian x86 compatibility root builds
-  in an emulated amd64 container inside that VM; Rosetta is not used.
+- A Colima ARM64 `vz` VM with every CPU of the Mac, 24 GiB memory and a
+  400 GiB disk, using Docker as its runtime. The Debian x86 compatibility
+  root builds in an emulated amd64 container inside that VM; Rosetta is not
+  used.
 
 Install the official `actions/runner` osx-arm64 release after checking its
 SHA-256 against the release notes, and install it as a launchd agent with
@@ -119,6 +121,7 @@ SHA-256 against the release notes, and install it as a launchd agent with
 | --- | --- |
 | `LIMEN_RELEASE_RUNNER` | `1`; credential setup refuses other self-hosted runners |
 | `LIMEN_HOST_TOOLS_DIR` | the reviewed keg directory |
+| `LIMEN_RUNNER_CACHE` | the release cache, outside the work directory |
 | `DOCKER_HOST` | Colima's socket |
 | `PATH` | Python 3.14, Cargo, `/opt/homebrew/bin`, system paths |
 | `ACTIONS_RUNNER_HOOK_JOB_STARTED` | a script run before every job |
@@ -130,22 +133,39 @@ tag push, or a manual run from the protected branch), the workflow file
 (`release.yml`) and the triggering account all match the runner's
 configuration. It then empties the workspace and `RUNNER_TEMP`, checks free
 space, waits for any other VM workload on the Mac to finish, and starts
-Docker's VM for the runtime job. The completion hook prunes Docker, stops its
-VM, deletes keychains left in the work directory and empties the workspace
-again. Checkout never persists the token.
+Docker's VM for the runtime job. The completion hook removes stopped
+containers, empties Docker only when its data passes `DOCKER_KEEP_GIB` and the
+release cache when it passes `RUNNER_CACHE_KEEP_GIB`, stops the VM, deletes
+keychains left in the work directory and empties the workspace again.
+Checkout never persists the token.
 
 In Settings > Actions > General, require approval for fork pull-request
 workflows from all external contributors. The workflow checks also fail if a
 job outside the release workflows names the runner.
 
 The runtime job allows 900 minutes and needs 250 GiB free when it starts; the
-app job allows 360 minutes and needs 100 GiB. Each job builds cold: there is
-no component cache between jobs. Signed-runtime reuse is the saving between
-releases.
+app job allows 360 minutes and needs 100 GiB. Builds use every CPU
+(`LIMEN_BUILD_JOBS` per step in the workflows); the DXVK compatibility build
+is held to 6 jobs (`LIMEN_DXVK_COMPAT_JOBS`), above which its compile fails.
+
+Between jobs the Mac keeps Docker's images and build layers, and the release
+cache. Only the runtime job writes the cache, after its Linux components
+built, with `tools/release_runner_cache.py`: the `build/upstream` sources, the
+Steam client packages, and the kernel, Proton (with its build tree, which the
+media builders read) and FFmpeg outputs. Each is saved with a SHA-256 manifest
+and every byte is checked against it on restore; builders then check their
+own source pins and output identities. An output is restored only when its
+recipe key matches: its builder scripts, the repository files they read and
+the build settings. The other components have no output identity and build
+in every job. Signed-runtime reuse still skips the whole runtime job when no
+runtime input changed.
 
 ## Prepared source and notice input
 
-Before the first build, prepare a reviewed, hash-pinned HTTPS tar.gz containing:
+Before the first build, prepare a reviewed tar.gz pinned by
+`LIMEN_RELEASE_INPUTS_SHA256`, served over HTTPS from `LIMEN_RELEASE_INPUTS_URL`
+or kept on the release Mac at the path in its runner `.env` as
+`LIMEN_RELEASE_INPUTS_FILE`. It contains:
 
 ```text
 initramfs-limen
@@ -178,9 +198,11 @@ so each complete archive stays below GitHub's 2 GiB asset limit.
  Keep source filenames distinct from
 `Limen.dmg`, `runtime-inputs.json` and other generated assets.
 
-The existing Alpine collector reports an unresolved matching-kernel-packaging
-gap. Resolve that gap before marking an input complete. Release planning
-rejects incomplete input before expensive builds.
+Alpine publishes no kernel APK with its release media. The collector binds
+the modloop to its aports `linux-lts` revision through the release image's
+own kernel configuration and modloop; give it that `kernel` record in the
+source inputs, or it reports the packaging gap. Release planning rejects
+incomplete input before expensive builds.
 
 ## Build stages and runtime reuse
 

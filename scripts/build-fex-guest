@@ -121,7 +121,11 @@ docker build --platform linux/arm64 \
     --file "$project_dir/tools/fex-builder.Dockerfile" \
     "$project_dir/tools"
 mkdir -p "$build_dir" "$output_dir"
-docker run --rm --platform linux/arm64 --cpus 2 --memory 3g \
+jobs=${LIMEN_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'LIMEN_BUILD_JOBS must be a positive integer' >&2; exit 2 ;; esac
+# About 1 GiB per clang job, as the original 2 jobs in 3 GiB.
+docker run --rm --platform linux/arm64 --cpus "$jobs" --memory "$((jobs + 1))g" \
+    --env JOBS="$jobs" \
     --volume "$source_dir:/source:ro" \
     --volume "$build_dir:/build" \
     --volume "$output_dir:/output" \
@@ -145,7 +149,7 @@ docker run --rm --platform linux/arm64 --cpus 2 --memory 3g \
             -DTUNE_CPU=generic \
             -DUSE_LINKER=lld \
             -DX86_DEV_ROOTFS=/
-        cmake --build /build --parallel 2
+        cmake --build /build --parallel "$JOBS"
         rm -rf /output/root
         DESTDIR=/output/root cmake --install /build
         dpkg-query -W -f="${Package}\t${Version}\n" | sort > /output/builder-packages.lock

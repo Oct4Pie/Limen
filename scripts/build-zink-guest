@@ -88,18 +88,25 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-printf '%s  %s\n' "$vertex_patch_sha256" "$vertex_patch" | shasum -a 256 -c -
+# Pins are patch identities: the code change, not the description.
+check_patch() {
+    test "$(python3 "$project_dir/tools/patch_identity.py" "$2" | awk '{print $1}')" = "$1" || {
+        printf '%s\n' "patch identity mismatch: $2" >&2
+        exit 1
+    }
+}
+check_patch "$vertex_patch_sha256" "$vertex_patch"
 git -C "$worktree" apply --check "$vertex_patch"
 git -C "$worktree" apply "$vertex_patch"
 tc_map_patch="$project_dir/patches/mesa/0014-tc-failed-buffer-map.patch"
 tc_map_patch_sha256=6f092b0966e8b7ff0d42e970256e409345d8e30b9894d93d661318f68d4b94d9
-printf '%s  %s\n' "$tc_map_patch_sha256" "$tc_map_patch" | shasum -a 256 -c -
+check_patch "$tc_map_patch_sha256" "$tc_map_patch"
 git -C "$worktree" apply --check "$tc_map_patch"
 git -C "$worktree" apply "$tc_map_patch"
 sync_patch="$project_dir/patches/mesa/0009-upstream-zink-ordered-read-sync.patch"
 sync_patch_sha256=2d3e867e38d1ae8c39f11e4f57c6f488c70aa71ea23d5184883a90996c5eb182
 if test "$mesa_variant" = baseline; then
-    printf '%s  %s\n' "$sync_patch_sha256" "$sync_patch" | shasum -a 256 -c -
+    check_patch "$sync_patch_sha256" "$sync_patch"
     git -C "$worktree" apply --check "$sync_patch"
     git -C "$worktree" apply "$sync_patch"
 else
@@ -114,13 +121,13 @@ fi
 
 desktop_patch="$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch"
 if test "$desktop" = 1; then
-    printf '%s  %s\n' 1acd2ccd158015024707f976ff441417b99e84aec4f828c90a7c469c96096f6a "$desktop_patch" | shasum -a 256 -c -
+    check_patch 1acd2ccd158015024707f976ff441417b99e84aec4f828c90a7c469c96096f6a "$desktop_patch"
     git -C "$worktree" apply --check "$desktop_patch"
     git -C "$worktree" apply "$desktop_patch"
     if test "$desktop_shadow" = 1; then
         shadow_patch="$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch"
         shadow_patch_sha256=00caf646237fd811e991208e782183d0b9ed51570e8c6f6a59f985ac8fd19fdb
-        printf '%s  %s\n' "$shadow_patch_sha256" "$shadow_patch" | shasum -a 256 -c -
+        check_patch "$shadow_patch_sha256" "$shadow_patch"
         git -C "$worktree" apply --check "$shadow_patch"
         git -C "$worktree" apply "$shadow_patch"
     fi
@@ -141,8 +148,10 @@ Cflags: -I/build/wayland-egl/include
 EOF
 fi
 
+jobs=${LIMEN_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'LIMEN_BUILD_JOBS must be a positive integer' >&2; exit 2 ;; esac
 docker run --rm --read-only --platform linux/arm64 --entrypoint sh \
-    --tmpfs /tmp:rw,size=512m \
+    --tmpfs /tmp:rw,size=512m -e JOBS="$jobs" \
     -e CCACHE_DISABLE=1 -e CC=/usr/bin/gcc -e CXX=/usr/bin/g++ \
     -e XDG_CACHE_HOME=/tmp/cache \
     -e PKG_CONFIG_PATH=/build/wayland-egl/pkgconfig \
@@ -171,8 +180,8 @@ docker run --rm --read-only --platform linux/arm64 --entrypoint sh \
             -Db_lto=false \
             -Dtools=zink \
             -Dglvnd=disabled
-        ninja -C /build -j 2 src/gallium/drivers/zink/libzink.a
-        meson compile -C /build -j 2
+        ninja -C /build -j "$JOBS" src/gallium/drivers/zink/libzink.a
+        meson compile -C /build -j "$JOBS"
     '
 
 install -d "$root/opt/limen/zink/bin" \

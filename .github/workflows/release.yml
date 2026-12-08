@@ -126,7 +126,8 @@ jobs:
       LIMEN_RELEASE_BUILD: '1'
       LIMEN_BUNDLE_CGL: '1'
       LIMEN_EMBED_RUNTIME_PACKAGE: '0'
-      LIMEN_BUILD_JOBS: '8'
+      # Every core of the release Mac; Docker's VM is stopped for this job.
+      LIMEN_BUILD_JOBS: '14'
       # Unset: the app never uploads session summaries.
       LIMEN_TELEMETRY_ENDPOINT: ${{ vars.LIMEN_TELEMETRY_ENDPOINT }}
       HOMEBREW_NO_AUTO_UPDATE: '1'

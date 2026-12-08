@@ -146,3 +146,93 @@ class AlpineNoticeTests(unittest.TestCase):
         collector = notices.Collector(self.root, self.root / "output", {"components": {}})
         with self.assertRaisesRegex(ValueError, "recorded original bytes"):
             alpine.collect_source(collector, "fixture", commit, source)
+
+    def kernel_fixture(self, pkgrel="0", built=b"CONFIG_A=y\n# CONFIG_B is not set\nCONFIG_C=m\n"):
+        import shutil
+        import zipfile
+        if not shutil.which("7z"):
+            self.skipTest("7z is required to read the release image")
+        directory = self.root / "linux-lts"
+        directory.mkdir()
+        commit = "b" * 40
+        source = self.root / "linux-1.0.tar.gz"
+        with tarfile.open(source, "w:gz") as archive:
+            member = tarfile.TarInfo("linux-1.0/COPYING")
+            member.size = 8
+            archive.addfile(member, io.BytesIO(b"GPL-2.0\n"))
+        sha512 = hashlib.sha512(source.read_bytes()).hexdigest()
+        files = {"APKBUILD": f"pkgver=1.0\npkgrel={pkgrel}\nsha512sums=\"\n{sha512}  linux-1.0.tar.gz\n\"\n".encode(),
+                 "virt.aarch64.config": b"CONFIG_A=y\n# CONFIG_B is not set\n"}
+        listing = []
+        for name, data in files.items():
+            (directory / name).write_bytes(data)
+            listing.append(dict(name=name, type="file",
+                sha=hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest(),
+                download_url=f"https://raw.githubusercontent.com/alpinelinux/aports/{commit}/main/linux-lts/{name}"))
+        (self.root / "listing.json").write_text(json.dumps(listing))
+        modloop = b"squashfs fixture"
+        image = self.root / "release.iso"
+        with zipfile.ZipFile(image, "w") as archive:
+            archive.writestr("boot/modloop-virt", modloop)
+            archive.writestr("boot/config-1.0-0-virt", built)
+        record = dict(origin="linux-lts", flavor="virt", arch="aarch64", aports_commit=commit,
+                      aports_directory=str(directory), aports_listing=str(self.root / "listing.json"),
+                      source_archives=[dict(path=str(source), url="https://example.test/linux-1.0.tar.gz",
+                                            sha512=sha512)], release_image=dict(path=str(image),
+                      sha256=hashlib.sha256(image.read_bytes()).hexdigest()))
+        return record, hashlib.sha256(modloop).hexdigest()
+
+    def test_kernel_packaging_binds_release_config_and_modloop(self):
+        record, modloop = self.kernel_fixture()
+        collector = notices.Collector(self.root, self.root / "output", {"components": {}})
+        _, packaging = alpine.kernel_packaging(collector, record, modloop, ["1.0-0-virt"])
+        self.assertEqual(packaging["release"], "1.0-0-virt")
+        self.assertEqual((collector.output / packaging["config"]["path"]).read_bytes(),
+                         b"CONFIG_A=y\n# CONFIG_B is not set\nCONFIG_C=m\n")
+        self.assertEqual(collector.gaps, [])
+        self.assertEqual(packaging["release_image"]["path"], "build/input/release.iso")
+
+    def test_kernel_packaging_rejects_other_state(self):
+        cases = ((dict(), "b" * 64, ["1.0-0-virt"], "modloop"),
+                 (dict(pkgrel="1"), None, ["1.0-0-virt"], "module release"),
+                 (dict(built=b"CONFIG_A=m\n"), None, ["1.0-0-virt"], "CONFIG_A"))
+        for index, (options, modloop, releases, message) in enumerate(cases):
+            with self.subTest(message=message):
+                self.root = self.root.parent / f"{self.root.name}-{index}"
+                self.root.mkdir()
+                self.addCleanup(__import__("shutil").rmtree, self.root)
+                record, actual = self.kernel_fixture(**options)
+                collector = notices.Collector(self.root, self.root / "output", {"components": {}})
+                with self.assertRaisesRegex(ValueError, message):
+                    alpine.kernel_packaging(collector, record, modloop or actual, releases)
+
+
+    def test_inventory_inputs_use_neutral_locators(self):
+        record = dict(aports_commit="a" * 40, aports_directory=str(self.root / "work/aports/busybox"),
+                      aports_listing=str(self.root / "work/aports/busybox-aaaa.json"),
+                      source_archives=[dict(path=str(self.root / "distfiles/busybox-1.37.0.tar.bz2"),
+                                            url="https://busybox.net/downloads/busybox-1.37.0.tar.bz2",
+                                            sha512="b" * 128)],
+                      release_image=dict(path="/elsewhere/alpine-virt.iso", sha256="c" * 64))
+        public = alpine.public_inputs(record)
+        self.assertEqual(public["aports_directory"], "build/input/busybox")
+        self.assertEqual(public["aports_listing"], "build/input/busybox-aaaa.json")
+        self.assertEqual(public["source_archives"][0]["path"], "build/input/busybox-1.37.0.tar.bz2")
+        self.assertEqual(public["source_archives"][0]["url"], record["source_archives"][0]["url"])
+        self.assertEqual(public["release_image"], dict(path="build/input/alpine-virt.iso", sha256="c" * 64))
+        self.assertEqual(record["aports_directory"], str(self.root / "work/aports/busybox"))
+        output = self.root / "output"
+        output.mkdir()
+        alpine.write_inventory(output, dict(components=[dict(source_preparation=public)]), {str(self.root)})
+        self.assertNotIn(str(self.root), (output / "inventory.json").read_text())
+        with self.assertRaisesRegex(ValueError, "local path"):
+            alpine.write_inventory(output, dict(components=[dict(source_preparation=record)]), {str(self.root)})
+
+    def test_recipe_snapshot_reads_the_selected_tree(self):
+        tree = self.root / "public"
+        for index, relative in enumerate(alpine.RECIPES):
+            (tree / relative).parent.mkdir(parents=True, exist_ok=True)
+            (tree / relative).write_bytes(b"public %d\n" % index)
+        alpine.snapshot_recipes(self.root / "output", tree)
+        for index, relative in enumerate(alpine.RECIPES):
+            self.assertEqual((self.root / "output/recipes/limen" / relative).read_bytes(), b"public %d\n" % index)

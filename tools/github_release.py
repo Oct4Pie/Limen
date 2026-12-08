@@ -67,8 +67,16 @@ def prepare_inputs():
     root = CACHE / "github/release-inputs"
     archive = CACHE / "github/release-inputs.tar.gz"
     if not archive.exists():
-        fetch(os.environ["LIMEN_RELEASE_INPUTS_URL"], archive,
-              os.environ["LIMEN_RELEASE_INPUTS_SHA256"])
+        local = os.environ.get("LIMEN_RELEASE_INPUTS_FILE", "")
+        if local:
+            # Kept on the release Mac itself; the pinned hash is checked below.
+            if os.environ.get("LIMEN_RELEASE_RUNNER") != "1":
+                raise ValueError("LIMEN_RELEASE_INPUTS_FILE is only read on the release Mac")
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(local, archive)
+        else:
+            fetch(os.environ["LIMEN_RELEASE_INPUTS_URL"], archive,
+                  os.environ["LIMEN_RELEASE_INPUTS_SHA256"])
     if digest(archive) != os.environ["LIMEN_RELEASE_INPUTS_SHA256"]:
         raise ValueError("release source bundle checksum mismatch")
     root.mkdir(parents=True, exist_ok=True)

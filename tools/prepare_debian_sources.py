@@ -93,19 +93,26 @@ def fetch(url, destination, expected=None, maximum=32 * 1024 * 1024):
         temporary.unlink(missing_ok=True)
 
 
-def signed_index(base, suite, directory, keyring):
-    safe_relative(suite)
-    release = directory / suite / "InRelease"
-    fetch(base + "/dists/" + suite + "/InRelease", release)
+def verified_release(release, suite, keyring, status=None):
+    """Fields of a Debian InRelease that gpgv verifies with the archive keyring."""
     verification = subprocess.run(["gpgv", "--keyring", str(keyring.resolve()),
                                    "--status-fd", "1", str(release)],
                                   capture_output=True, text=True)
-    (release.parent / "gpgv-status.txt").write_text(verification.stdout + verification.stderr)
+    if status:
+        status.write_text(verification.stdout + verification.stderr)
     if verification.returncode or "[GNUPG:] VALIDSIG " not in verification.stdout:
         raise ValueError("Debian InRelease signature verification failed: " + suite)
     record = next(paragraphs(cleartext(release.read_bytes())))
     if record.get("Codename") != suite:
         raise ValueError("signed release codename differs from requested suite")
+    return record
+
+
+def signed_index(base, suite, directory, keyring):
+    safe_relative(suite)
+    release = directory / suite / "InRelease"
+    fetch(base + "/dists/" + suite + "/InRelease", release)
+    record = verified_release(release, suite, keyring, release.parent / "gpgv-status.txt")
     index_name = "main/source/Sources.xz"
     expected = checksums(record["SHA256"])[index_name]
     index = release.parent / "Sources.xz"
