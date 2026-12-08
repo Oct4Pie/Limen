@@ -52,10 +52,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Workspace CPU tests
-        # This test submits real Metal work and needs an otherwise idle GPU.
+        # These need a physical, otherwise idle Apple GPU; hosted VMs have a
+        # paravirtual one without utilization statistics.
         run: >-
           cargo test --workspace --locked --no-fail-fast --
           --skip embedded_presentation::tests::embedded_gpu_read_wait_requires_signal_and_survives_owner_drop
+          --skip telemetry_gpu::tests::apple_gpu_reports_a_busy_share
       - name: Compile native view checks
         run: cargo build --locked -p limen-app --bin Limen --features developer-tools
       - name: Native views with inert temporary resources

@@ -5,7 +5,7 @@ use limen_core::{
     RuntimeManifest, RuntimeManifestSignature, decode_manifest_public_key,
     encode_manifest_public_key,
 };
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use std::{fs, path::PathBuf};
 
 #[derive(Debug, Parser)]
@@ -158,7 +158,9 @@ fn generate_development_key(secret: &PathBuf, public: &PathBuf) -> Result<()> {
         .parent()
         .context("development runtime-manifest public key has no parent directory")?;
     fs::create_dir_all(public_parent)?;
-    let key = SigningKey::generate(&mut OsRng);
+    let mut seed = [0_u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    let key = SigningKey::from_bytes(&seed);
     let secret_contents =
         base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key.to_bytes());
     let public_contents = encode_manifest_public_key(&key.verifying_key());
