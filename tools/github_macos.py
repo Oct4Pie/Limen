@@ -77,12 +77,20 @@ def sdk():
     root = location()
     archive = root / "limen-private-sdk.tar.gz"
     destination = root / "limen-private-sdk"
-    fetch(os.environ["LIMEN_MSC_SDK_URL"], archive, os.environ["LIMEN_MSC_SDK_SHA256"])
-    destination.mkdir()
-    with tarfile.open(archive, "r:gz") as source:
-        source.extractall(destination, filter="data")
+    local = os.environ.get("LIMEN_MSC_SDK_DIR", "")
+    if local:
+        # Kept on the release Mac itself; the pin still checks every file.
+        if os.environ.get("LIMEN_RELEASE_RUNNER") != "1":
+            raise ValueError("LIMEN_MSC_SDK_DIR is only read on the release Mac")
+        msc_sdk.verify(local)
+        run("/usr/bin/ditto", "--rsrc", "--extattr", local, destination)
+    else:
+        fetch(os.environ["LIMEN_MSC_SDK_URL"], archive, os.environ["LIMEN_MSC_SDK_SHA256"])
+        destination.mkdir()
+        with tarfile.open(archive, "r:gz") as source:
+            source.extractall(destination, filter="data")
+        archive.unlink()
     msc_sdk.verify(destination)
-    archive.unlink()
     with open(os.environ["GITHUB_ENV"], "a") as output:
         output.write(f"LIMEN_KOSMICKRISP_MSC_SDK={destination}\n")
         output.write(f"LIMEN_KOSMICKRISP_SOURCE_DIR={CACHE}/results/msc-backend-github/source\n")

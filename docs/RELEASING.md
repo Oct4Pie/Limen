@@ -67,7 +67,12 @@ imported Developer ID Application certificate's 40-digit SHA-1 fingerprint,
 so personal certificate labels do not appear in environment logs. The runtime and update
 public keys must match the respective signing seeds.
 
-The converter URL must provide a private, access-controlled HTTPS download
+The release Mac can hold the SDK instead: put the normalized SDK directory on
+it, set `LIMEN_MSC_SDK_DIR` to that directory in the runner's `.env` and the
+repository variable `LIMEN_MSC_SDK_ON_RUNNER` to `true`. The URL secret and its
+SHA-256 variable are then not needed; the same verifier checks the directory.
+
+Otherwise the converter URL must provide a private, access-controlled HTTPS download
 (for example, a short-lived signed object URL). Its SHA-256 pins the complete
 normalized SDK tar.gz. Archive members are rooted directly at the SDK directory,
 including `LICENSE-EA1844.txt`, `bin/`, `lib/`, `include/` and `docs/`.

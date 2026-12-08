@@ -48,7 +48,7 @@ jobs:
             secrets.LIMEN_UPDATE_SIGNING_KEY != '' && secrets.LIMEN_DEVELOPER_ID_P12 != '' &&
             secrets.LIMEN_DEVELOPER_ID_PASSWORD != '' && secrets.LIMEN_NOTARY_KEY_P8 != '' &&
             secrets.LIMEN_NOTARY_KEY_ID != '' && secrets.LIMEN_NOTARY_ISSUER_ID != '' &&
-            secrets.LIMEN_MSC_SDK_URL != '' }}
+            (secrets.LIMEN_MSC_SDK_URL != '' || vars.LIMEN_MSC_SDK_ON_RUNNER == 'true') }}
         run: |
           if test "$RELEASE_SECRETS_READY" != true; then
             echo 'Configure all required release environment secrets; see docs/RELEASING.md.' >&2
@@ -157,6 +157,7 @@ jobs:
         with:
           name: runtime
           path: build/github/runtime
+      # LIMEN_MSC_SDK_DIR in the release Mac's runner settings replaces the download.
       - name: Fetch and verify the private Apple SDK
         env:
           LIMEN_MSC_SDK_URL: ${{ secrets.LIMEN_MSC_SDK_URL }}

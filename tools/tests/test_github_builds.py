@@ -260,3 +260,30 @@ class NotaryApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrivateSdkTests(unittest.TestCase):
+    def test_runner_sdk_directory_is_verified_and_limited_to_the_release_mac(self):
+        from tools import github_macos as macos
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            local = root / "sdk"
+            local.mkdir()
+            (local / "LICENSE-EA1844.txt").write_text("fixture")
+            env = {"LIMEN_MSC_SDK_DIR": str(local), "GITHUB_ENV": str(root / "env")}
+            with patch.dict(os.environ, env, clear=False), \
+                 patch.object(macos, "location", return_value=root / "work"), \
+                 patch.object(macos.msc_sdk, "verify") as verify, \
+                 patch.object(macos, "fetch") as fetch:
+                os.environ.pop("LIMEN_RELEASE_RUNNER", None)
+                with self.assertRaises(ValueError):
+                    macos.sdk()
+                verify.assert_not_called()
+                os.environ["LIMEN_RELEASE_RUNNER"] = "1"
+                (root / "work").mkdir()
+                macos.sdk()
+                fetch.assert_not_called()
+                self.assertEqual([Path(c.args[0]) for c in verify.call_args_list],
+                                 [local, root / "work/limen-private-sdk"])
+                self.assertTrue((root / "work/limen-private-sdk/LICENSE-EA1844.txt").is_file())
+                self.assertIn("LIMEN_KOSMICKRISP_MSC_SDK=", (root / "env").read_text())
