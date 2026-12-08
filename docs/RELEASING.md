@@ -218,8 +218,8 @@ The Debian x86 compatibility root is exported from an emulated amd64
 container; assembly uses that archive and package inventory as data. PE
 cross-compilation runs in ARM64 containers.
 
-Assembly builds the pinned zstd 1.5.7 encoder with `scripts/build-zstd-host`
-and prepends `build/runtime/zstd-host/bin` to PATH. Canonical seed archives
+Assembly uses the reviewed zstd 1.5.7_1 keg from `LIMEN_HOST_TOOLS_DIR`, the
+encoder the app bundles. Canonical seed archives
 use GNU tar, level 9, a 128 MiB window and one worker. Do not substitute the
 runner's system encoder: exact bytes matter when the app reconstructs an
 update. The app bundles the reviewed ARM64 macOS encoder at the same version.

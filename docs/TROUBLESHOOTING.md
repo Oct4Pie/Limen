@@ -364,6 +364,15 @@ own settings. After you leave full screen in a game, Limen keeps the window
 the way you chose. With **Window resizing** set to **Match Window Size**, a
 larger Limen window gives the desktop room for a bigger game window.
 
+### Retina makes Steam or a game look wrong
+
+**Retina (2×)** is experimental. Steam and Windows programs such as game
+launchers may open at half size, and the pointer may look small over them.
+A game set to exclusive full screen at your display's full resolution may
+show a black screen; choose borderless or windowed mode in the game instead.
+To go back, set **Interface scale** to **Standard (1×)** in Settings → Display and
+restart Limen.
+
 ### The pointer is stuck inside Limen
 
 Press **Command–Escape**, then use the Limen toolbar. If a game stops

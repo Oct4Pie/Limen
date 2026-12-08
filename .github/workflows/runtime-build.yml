@@ -74,8 +74,10 @@ jobs:
           LIMEN_RUNTIME_MANIFEST_SIGNING_KEY: ${{ secrets.LIMEN_RUNTIME_MANIFEST_SIGNING_KEY }}
         run: |
           export LIMEN_RUNTIME_PREWARM_ROOT="$GITHUB_WORKSPACE/build/runtime/prewarm"
-          scripts/build-zstd-host
-          export PATH="$GITHUB_WORKSPACE/build/runtime/zstd-host/bin:$PATH"
+          # The reviewed zstd 1.5.7 keg the app bundles; Homebrew's may be newer.
+          export LIMEN_ZSTD_HOST_BINARY="$LIMEN_HOST_TOOLS_DIR/zstd-1.5.7_1/bin/zstd"
+          export PATH="$LIMEN_HOST_TOOLS_DIR/zstd-1.5.7_1/bin:$PATH"
+          zstd --version | grep -F v1.5.7,
           scripts/build-runtime-guest
           export LIMEN_GUEST_SEED="$LIMEN_RUNTIME_OUTPUT_ROOT/guest/runtime-root.ext4"
           export LIMEN_INITRD_NOTICES="$GITHUB_WORKSPACE/build/github/release-inputs/initrd-notices"

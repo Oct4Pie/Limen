@@ -469,8 +469,11 @@ program.
   Picture**; the window returns to its earlier size and full screen.
   Size, position and opacity are kept for next time.
 - Retina: **Interface scale** → **Retina (2×)** makes text and controls
-  sharper. A game's own resolution and scaling can differ. **Standard (1×)**
-  is the default.
+  sharper and lets games use your display's full resolution. It is
+  experimental: Steam and Windows programs may look small, and games need
+  borderless or windowed mode at full resolution. **Standard (1×)** is the
+  default. See
+  [Retina makes Steam or a game look wrong](TROUBLESHOOTING.md#retina-makes-steam-or-a-game-look-wrong).
 - Refresh rate: **Display refresh** (30, 60 or 120 Hz) applies right away.
   It doesn't change your Mac display's own setting.
 - Limen shows one desktop in one window; multiple displays aren't supported.
@@ -652,7 +655,7 @@ Privacy. Hover over an unavailable control for a short explanation.
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **Resolution** | Desktop size, from 1280 × 720 up to your Mac display's own resolution, marked **(This Display)**. Limen starts at 1280 × 720 on M-series base chips and 1920 × 1080 on Pro and Max chips. Applies right away; a size larger than your display applies after a restart. | Choose a larger size for a large display, especially with **Fixed Resolution**. |
-| **Interface scale** | **Standard (1×)** (default) or **Retina (2×)**. After a restart. | Retina for sharper text and controls. |
+| **Interface scale** | **Standard (1×)** (default) or **Retina (2×)**, experimental. After a restart. | Retina for sharper text and controls; Steam and Windows programs may look small. |
 | **Start in** | **Windowed** (default) or **Full Screen**. Used when Limen starts. | If you always play full screen. |
 | **Window resizing** | **Match Window Size** (default) or **Fixed Resolution**. Applies right away. | **Fixed Resolution** if a game misbehaves when the desktop size changes. |
 | **Display refresh** | 30, 60 (default) or 120 Hz. Applies right away. | 120 Hz on a ProMotion display; 30 Hz to save power. |

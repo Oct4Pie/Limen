@@ -78,6 +78,7 @@ jobs:
       id-token: write
       attestations: write
     uses: ./.github/workflows/runtime-build.yml
+    secrets: inherit
     with:
       input-hash: ${{ needs.plan.outputs.input-hash }}
       release-tag: ${{ inputs.alpha-tag || github.ref_name }}
