@@ -557,15 +557,17 @@ def homebrew(collector, formula, files, prefix, source_cache, fetch, bundle=None
 
     kegs = homebrew_kegs(collector.project, formula, prefix)
     rebuild = collector.catalog.get("homebrew_rebuilds", {}).get(formula)
+    build_archive = rebuild.get("source_archive") if rebuild else None
     root = binaries = None
     if rebuild:
         binaries = collector.project / rebuild["output"]
         lock_path = binaries / "build.lock"
         lock = json.loads(lock_path.read_text()) if lock_path.is_file() else {}
-        root = next((keg for keg in kegs if keg_version(keg, formula) == lock.get("version")), None)
+        if not build_archive:
+            root = next((keg for keg in kegs if keg_version(keg, formula) == lock.get("version")), None)
     else:
         root = binaries = next((keg for keg in kegs if all(built(keg, a) for a in files)), None)
-    if root is None:
+    if root is None and not build_archive:
         collector.gap(name, "package_keg_missing", "no installed or pinned keg built the bundled binary")
     receipt_path = root / "INSTALL_RECEIPT.json" if root else None
     receipt = json.loads(receipt_path.read_text()) if receipt_path and receipt_path.is_file() else {}
@@ -581,7 +583,17 @@ def homebrew(collector, formula, files, prefix, source_cache, fetch, bundle=None
     url_match = re.search(r'^\s*url "([^"]+)"', text, re.MULTILINE)
     sha_match = re.search(r'^\s*sha256 "([a-f0-9]{64})"', text, re.MULTILINE)
     archive = None
-    if url_match and sha_match and "#{" not in url_match[1]:
+    if build_archive:
+        builder = collector.project / rebuild["builder"]
+        version = lock.get("version")
+        if not version or lock.get("builder_sha256") != digest(builder):
+            raise ValueError("rebuilt binary lacks a lock from the current builder")
+        archive = collector.project / build_archive["path"]
+        url, expected = build_archive["url"], lock.get("source_sha256")
+        if not archive.is_file() or digest(archive) != expected:
+            raise ValueError("rebuilt binary's source archive does not match its build lock")
+        notices += collector.tar_notices(name, archive)
+    elif url_match and sha_match and "#{" not in url_match[1]:
         url, expected = url_match[1], sha_match[1]
         if rebuild and expected != lock.get("source_sha256"):
             collector.gap(name, "rebuild_source_differs", rebuild["builder"])
@@ -609,8 +621,8 @@ def homebrew(collector, formula, files, prefix, source_cache, fetch, bundle=None
                                  installed_uuid_matches=same))
         if not same:
             collector.gap(name, "binary_source_association_unverified", artifact.name)
-    if root and not notices:
-        collector.gap(name, "notices_missing", "installed package has no licence text; prepare the exact source archive")
+    if (root or build_archive) and not notices:
+        collector.gap(name, "notices_missing", "no licence text available from the package or its source archive")
     row = dict(id=name, version=version, notices=notices,
         formula_tap=receipt.get("source", {}).get("tap"), source_archive_url=url,
         source_archive_sha256=expected, source_archive_prepared=bool(archive and archive.is_file()),

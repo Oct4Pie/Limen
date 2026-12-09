@@ -81,6 +81,29 @@ class BuildCheckoutTests(unittest.TestCase):
             with self.assertRaisesRegex(CheckoutError, "alpha"):
                 require_main_checkout(self.primary)
 
+    def test_self_hosted_release_requires_runner_and_clean_matching_tag(self):
+        self.git("-C", str(self.primary), "tag", "v0.2.0-alpha.3")
+        self.git("-C", str(self.primary), "checkout", "-q", "--detach")
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="self-hosted",
+                        GITHUB_EVENT_NAME="push", RELEASE_TAG="v0.2.0-alpha.3",
+                        LIMEN_RELEASE_RUNNER="0", LIMEN_RELEASE_BUILD="1"):
+            with self.assertRaisesRegex(CheckoutError, "branch main"):
+                require_main_checkout(self.primary)
+            with patch.dict(os.environ, LIMEN_RELEASE_RUNNER="1", LIMEN_RELEASE_BUILD="0"):
+                with self.assertRaisesRegex(CheckoutError, "branch main"):
+                    require_main_checkout(self.primary)
+            with patch.dict(os.environ, LIMEN_RELEASE_RUNNER="1"):
+                self.assertEqual(require_main_checkout(self.primary), self.primary)
+                app_builder = self.primary / "scripts/build-macos-app"
+                original = app_builder.read_bytes()
+                app_builder.write_text("changed")
+                with self.assertRaisesRegex(CheckoutError, "tracked changes"):
+                    require_main_checkout(self.primary)
+                app_builder.write_bytes(original)
+                self.git("-C", str(self.primary), "commit", "--allow-empty", "-qm", "other commit")
+                with self.assertRaisesRegex(CheckoutError, "release tag does not match"):
+                    require_main_checkout(self.primary)
+
     def test_linked_main_is_rejected(self):
         with self.assertRaisesRegex(CheckoutError, "linked worktree"):
             require_main_checkout(self.linked_main())

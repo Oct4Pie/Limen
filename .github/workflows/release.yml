@@ -148,7 +148,7 @@ jobs:
           test "$(uname -sm)" = 'Darwin arm64'
           test "$(xcrun --show-sdk-version)" = 27.0
           python3 tools/github_build.py space --minimum-gib 100
-          brew install bash cmake meson ninja pkgconf bison flex python@3.14 libslirp zstd glslang spirv-tools
+          brew install bash cmake meson ninja pkgconf bison flex python@3.14 libslirp zstd glslang spirv-tools ripgrep
           python3 tools/github_macos.py toolchains
           # Reviewed lz4 and zstd kegs the app bundles; the builder checks their hashes.
           test -d "${LIMEN_HOST_TOOLS_DIR:?the release runner must set LIMEN_HOST_TOOLS_DIR}"

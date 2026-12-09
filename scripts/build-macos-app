@@ -577,6 +577,9 @@ fi
 phase "collecting notices"
 set -- python3 -B "$project_dir/tools/third_party_notices.py" \
     --project "$project_dir" --output "$resources/third-party/notices"
+if test -n "${LIMEN_KOSMICKRISP_SOURCE_DIR:-}"; then
+    set -- "$@" --source-root "kosmickrisp=$LIMEN_KOSMICKRISP_SOURCE_DIR"
+fi
 case "${LIMEN_ALLOW_INCOMPLETE_NOTICES:-0}" in
     0) ;;
     1)

@@ -204,6 +204,13 @@
     "libjson-c.5.dylib": "json-c"
   },
   "homebrew_rebuilds": {
-    "glib": {"builder": "scripts/build-glib-host", "output": "build/runtime/glib-host"}
+    "glib": {
+      "builder": "scripts/build-glib-host",
+      "output": "build/runtime/glib-host",
+      "source_archive": {
+        "path": "build/upstream/glib-2.90.1.tar.xz",
+        "url": "https://download.gnome.org/sources/glib/2.90/glib-2.90.1.tar.xz"
+      }
+    }
   }
 }
