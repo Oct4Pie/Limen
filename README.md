@@ -18,7 +18,8 @@ has the details.
 
 ## Get started
 
-Public downloads aren't available yet. When an official pre-release is out,
+Download `Limen.dmg` from the latest alpha on the project's GitHub Releases
+page.
 [Getting started](docs/GETTING_STARTED.md) takes you from download to your
 first game. To compile Limen yourself, see
 [Building from source](docs/BUILDING.md).
