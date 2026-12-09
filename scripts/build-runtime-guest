@@ -1738,10 +1738,7 @@ else
         { printf '== %s (first attempt)\n' "$consumer"; cat "$media_logs/$consumer.log" 2>/dev/null || true; } \
             >> "$runtime_dir/media-regression.log"
         mv "$media_gate/.run-$consumer" "$media_gate/first-attempt-$consumer" 2>/dev/null || true
-        # Alone it can have more cores: on a 10+4-core release Mac four
-        # weren't enough to play DirectShow's audio without dropouts.
-        LIMEN_MEDIA_GATE_CPUS=${LIMEN_MEDIA_GATE_RETRY_CPUS:-8} \
-            sh "$project_dir/tools/media_gate_container.sh" "$consumer" || media_gate_status=$?
+        sh "$project_dir/tools/media_gate_container.sh" "$consumer" || media_gate_status=$?
     done
     for consumer in $media_consumers; do
         { printf '== %s\n' "$consumer"; cat "$media_logs/$consumer.log" 2>/dev/null || true; } \

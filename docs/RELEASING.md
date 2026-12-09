@@ -23,17 +23,19 @@ zeroes, other prerelease names and build metadata are rejected. A manual run
 requires an existing Alpha tag at the selected commit. Create a new tag after a
 failed build; do not move tags or replace published assets.
 
-Configure a ruleset denying tag updates and deletions for `v*`. Require reviewed
-changes to workflow files. Do not grant release write access to pull-request
-jobs. All external actions are pinned to reviewed commit SHAs.
+Configure a ruleset denying tag updates and deletions for `v*`, and one denying
+force pushes and deletion of the default branch. Do not grant release write
+access to pull-request jobs. All external actions are pinned to reviewed
+commit SHAs.
 
 ## GitHub settings and credentials
 
-Create an environment named `release` with at least one required reviewer,
-prevent self-review where another reviewer is available, and disable
-administrator bypass. Allow `v*` tags. If using manual Alpha runs from a branch,
-allow only a protected release branch too; the manual tag must resolve to its
-checked-out commit. Environment protections are settings, not YAML.
+Create an environment named `release` that allows only `v*` tags, with
+administrator bypass disabled. It has no required reviewers: pushing a tag
+starts the build, and only maintainers can push tags. If using manual Alpha
+runs from a branch, allow only a protected release branch too; the manual tag
+must resolve to its checked-out commit. Environment protections are settings,
+not YAML.
 
 Store these secrets only in that environment:
 
@@ -272,9 +274,9 @@ disk.
 
 1. Repository creation, the initial commit and publication are maintainer
    operations.
-2. Configure the environment, tag ruleset, variables and secrets above. For a
-   private staging repository, confirm Enterprise Cloud support for required
-   reviewers and artifact attestations before enabling releases.
+2. Configure the environment, rulesets, variables and secrets above. Artifact
+   attestations need a public repository unless the account has Enterprise
+   Cloud.
 3. Resolve and stage the source/notice bundle, then enter its pinned URL and
    hash. Provision the exact private converter SDK and public-key variables.
 4. Run the source checks on main and review the CPU and native results.
@@ -283,10 +285,10 @@ disk.
    `git tag -a v0.2.0-alpha.1 -m 'Limen 0.2.0 alpha 1'`, then
    `git push origin refs/tags/v0.2.0-alpha.1`.
    These are maintainer commands; automation does not move tags.
-6. Approve the protected jobs after checking the commit and workflow diff.
-   Record the release Mac's free disk before and after each job and the
-   elapsed times. Don't publish the first build; use it to check that the
-   time limits and space are enough.
+6. Check the commit and workflow diff before pushing the tag; the jobs run
+   without approval. Record the release Mac's free disk before and after each
+   job and the elapsed times. Don't publish the first build; use it to check
+   that the time limits and space are enough.
 7. Download the draft assets. Verify `SHA256SUMS`, production runtime/feed
    signatures, Developer ID signature, stapled tickets and attestations:
    `gh attestation verify Limen.dmg --repo OWNER/REPO`.
@@ -358,7 +360,7 @@ These apply to the hosted planning, reuse and draft jobs.
 | Release assets | Each file strictly below 2 GiB; up to 1,000 assets/release |
 | Nested virtualization on macOS ARM64 | Unsupported |
 | Linux ARM64 private availability | Available since 2026-01-29; private jobs consume included/billed minutes |
-| Signing protections in private repos | Required reviewers and attestations require the appropriate Enterprise plan |
+| Attestations in private repos | Require Enterprise Cloud |
 
 Standard hosted execution is free for public repositories. Budget artifact and
 cache storage separately; public execution does not remove service quotas.
