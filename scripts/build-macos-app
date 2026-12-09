@@ -57,9 +57,6 @@ ext4_tools_provenance="$ext4_tools/provenance.json"
 # which macOS 26 lacks, so the VMM could not load there. Bundle the pinned
 # build for the oldest supported macOS in its place (scripts/build-glib-host).
 glib_host_library="$project_dir/build/runtime/glib-host/lib/libglib-2.0.0.dylib"
-test -f "$glib_host_library" || {
-    echo "missing $glib_host_library; run scripts/build-glib-host" >&2; exit 1;
-}
 # Homebrew zstd 1.5.7_1, arm64_tahoe bottle
 # 628a4ef53428d0078e3d76d297171ce8d0294f5ec1de3f20305e08c4dd333565, poured
 # (install names relocated, ad hoc signed with 4 KiB pages). A different local
@@ -157,6 +154,9 @@ if test "$release_build" = 1; then
         --test-cache-root "$test_cache_root"
 fi
 
+test -f "$glib_host_library" || {
+    echo "missing $glib_host_library; run scripts/build-glib-host" >&2; exit 1;
+}
 # Check the bytes and every required patch before spending time on Cargo or
 # staging a bundle, but after the cheap release-configuration guards above.
 # Legacy locks are accepted only when they prove the complete

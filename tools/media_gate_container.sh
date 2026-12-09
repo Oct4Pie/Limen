@@ -25,6 +25,9 @@ exec docker run --rm --platform linux/arm64 --network none \
     -e LIMEN_MEDIA_INIT_SOURCE=/runtime-init-source \
     -v "$stage/sbin/limen-runtime-init:/runtime-init-source:ro" \
     -v "$stage/etc/security/limits.d/90-limen-audio.conf:/etc/security/limits.d/90-limen-audio.conf:ro" \
+    -v "$stage/etc/pipewire/pipewire.conf.d/90-limen.conf:/etc/pipewire/pipewire.conf.d/90-limen.conf:ro" \
+    -v "$stage/etc/wireplumber/wireplumber.conf.d/90-limen.conf:/etc/wireplumber/wireplumber.conf.d/90-limen.conf:ro" \
+    -v "$stage/usr/local/bin/limen-audio-session:/limen-audio-session:ro" \
     -v "$project_dir/tools/media_desktop_limits.py:/media-desktop-limits.py:ro" \
     -v "$stage/opt/limen/proton:/opt/limen/proton:ro" \
     -v "$stage/opt/limen/media:/opt/limen/media:ro" \

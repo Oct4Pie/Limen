@@ -1679,6 +1679,9 @@ media_key=$(python3 "$project_dir/tools/build_cache.py" digest \
     --text "limits=6 cpus 6g" \
     --text "init=$(grep -o '/bin/busybox setsid [^ ]* -s /bin/sh "\$desktop_user" -c' "$stage/sbin/limen-runtime-init" | LC_ALL=C sort)" \
     "$stage/etc/security/limits.d/90-limen-audio.conf" \
+    "$stage/etc/pipewire/pipewire.conf.d/90-limen.conf" \
+    "$stage/etc/wireplumber/wireplumber.conf.d/90-limen.conf" \
+    "$stage/usr/local/bin/limen-audio-session" \
     "$project_dir/tools/media_desktop_limits.py" \
     "$stage/opt/limen/proton" "$stage/opt/limen/media" "$stage/opt/limen/x86-rootfs" \
     "$stage/usr/bin/FEX" "$stage/usr/bin/FEXServer" "$stage/usr/share/fex-emu" \
@@ -1687,7 +1690,8 @@ media_key=$(python3 "$project_dir/tools/build_cache.py" digest \
     "$stage/opt/limen/chromium" \
     "$project_dir/build/runtime/steam-linuxarm64/1790380355" \
     "$stage/usr/local/bin/limen-browser" \
-    "$project_dir/tools/media_container_session.sh" "$project_dir/tools/media_build_gate.sh")
+    "$project_dir/tools/media_container_session.sh" "$project_dir/tools/media_build_gate.sh" \
+    "$project_dir/tools/media_gate_container.sh")
 if python3 "$project_dir/tools/build_cache.py" passed media-regression "$media_key"; then
     phase "media regression gate: inputs unchanged since a recorded pass ($media_key), not rerun"
 else

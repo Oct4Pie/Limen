@@ -168,6 +168,7 @@ jobs:
         run: python3 tools/github_macos.py sdk
       - name: Build host libraries
         run: |
+          scripts/build-glib-host
           scripts/build-ext4-tools-host
           scripts/build-venus-host
           scripts/build-dxmt-host
