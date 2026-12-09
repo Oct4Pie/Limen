@@ -10,6 +10,13 @@ def listing(*paths, base):
     return "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(base)}\n" for p in paths)
 
 
+class ProvenanceTest(unittest.TestCase):
+    def test_compiler_identity_omits_install_path(self):
+        version = "Apple clang version 24.0.0\nTarget: arm64-apple-darwin26\nThread model: posix"
+        record = {"toolchain": {"compiler": version + "\nInstalledDir: /opt/xcode/usr/bin"}}
+        self.assertEqual(public_material.provenance(record), {"toolchain": {"compiler": version}})
+
+
 class GuestLocksTest(unittest.TestCase):
     def test_checksum_lists_follow_rewritten_locks(self):
         with tempfile.TemporaryDirectory() as temporary:

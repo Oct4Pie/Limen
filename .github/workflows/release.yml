@@ -239,6 +239,7 @@ jobs:
         run: python3 tools/github_macos.py cleanup
   draft:
     needs: [plan, app]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.app.result == 'success' }}
     environment: release
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20

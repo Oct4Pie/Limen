@@ -63,6 +63,9 @@ def provenance(value):
                 }
         elif key in {"built_at", "inspection_date", "approval", "decision"}:
             continue
+        elif key == "compiler" and isinstance(item, str):
+            result[key] = "\n".join(line for line in item.split("\n")
+                                    if not line.lstrip().startswith("InstalledDir:"))
         elif key == "artifacts" and isinstance(item, dict):
             # Host artifact records use absolute build paths as dictionary keys.
             for name, digest in item.items():
